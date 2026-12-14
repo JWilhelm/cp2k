@@ -9,12 +9,12 @@ MODULE cp_dbcsr_contrib
    USE OMP_LIB,                         ONLY: omp_get_num_threads
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_clear, dbcsr_create, dbcsr_distribution_get, dbcsr_distribution_type, &
-        dbcsr_finalize, dbcsr_get_data_size, dbcsr_get_info, dbcsr_get_num_blocks, &
-        dbcsr_get_occupation, dbcsr_get_readonly_block_p, dbcsr_get_stored_coordinates, &
-        dbcsr_has_symmetry, dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, &
-        dbcsr_iterator_readonly_start, dbcsr_iterator_start, dbcsr_iterator_stop, &
-        dbcsr_iterator_type, dbcsr_p_type, dbcsr_put_block, dbcsr_reserve_blocks, dbcsr_type, &
-        dbcsr_work_create
+        dbcsr_finalize, dbcsr_get_block_p, dbcsr_get_data_size, dbcsr_get_info, &
+        dbcsr_get_num_blocks, dbcsr_get_occupation, dbcsr_get_readonly_block_p, &
+        dbcsr_get_stored_coordinates, dbcsr_has_symmetry, dbcsr_iterator_blocks_left, &
+        dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, dbcsr_iterator_start, &
+        dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_p_type, dbcsr_put_block, &
+        dbcsr_reserve_blocks, dbcsr_type, dbcsr_work_create
    USE dbm_tests,                       ONLY: generate_larnv_seed
    USE kinds,                           ONLY: default_string_length,&
                                               dp
@@ -26,6 +26,7 @@ MODULE cp_dbcsr_contrib
    PRIVATE
 
    PUBLIC :: dbcsr_hadamard_product
+   PUBLIC :: dbcsr_hadamard_product_inplace
    PUBLIC :: dbcsr_maxabs
    PUBLIC :: dbcsr_frobenius_norm
    PUBLIC :: dbcsr_gershgorin_norm
@@ -57,7 +58,8 @@ MODULE cp_dbcsr_contrib
 CONTAINS
 
 ! **************************************************************************************************
-!> \brief Hadamard product: C = A . B (C needs to be different from A and B)
+!> \brief Hadamard product: C = A . B (C needs to be different from A and B). C gets the blocks present
+!>        in both A and B; see dbcsr_hadamard_product_inplace for the in-place product A = factor A . B.
 !> \param matrix_a ...
 !> \param matrix_b ...
 !> \param matrix_c ...
@@ -101,6 +103,41 @@ CONTAINS
       CALL dbcsr_finalize(matrix_c)
       CALL timestop(handle)
    END SUBROUTINE dbcsr_hadamard_product
+
+! **************************************************************************************************
+!> \brief Form A = factor * (A element-wise B) in place, without changing A's block structure: blocks of A
+!>        without a partner in B are set to zero. Unlike dbcsr_hadamard_product, no third matrix C.
+!> \param matrix_A First factor, overwritten by the product.
+!> \param matrix_B Second factor; a missing block represents zero.
+!> \param factor Product scale factor.
+! **************************************************************************************************
+   SUBROUTINE dbcsr_hadamard_product_inplace(matrix_A, matrix_B, factor)
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix_A, matrix_B
+      REAL(KIND=dp), INTENT(IN)                          :: factor
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'dbcsr_hadamard_product_inplace'
+
+      INTEGER                                            :: handle, icol, irow
+      LOGICAL                                            :: found
+      REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block_A, block_B
+      TYPE(dbcsr_iterator_type)                          :: iterator
+
+      CALL timeset(routineN, handle)
+
+      CALL dbcsr_iterator_start(iterator, matrix_A)
+      DO WHILE (dbcsr_iterator_blocks_left(iterator))
+         CALL dbcsr_iterator_next_block(iterator, irow, icol, block_A)
+         CALL dbcsr_get_block_p(matrix_B, irow, icol, block_B, found)
+         IF (found) THEN
+            block_A(:, :) = factor*block_A(:, :)*block_B(:, :)
+         ELSE
+            block_A(:, :) = 0.0_dp
+         END IF
+      END DO
+      CALL dbcsr_iterator_stop(iterator)
+
+      CALL timestop(handle)
+   END SUBROUTINE dbcsr_hadamard_product_inplace
 
 ! **************************************************************************************************
 !> \brief Compute the maxabs norm of a dbcsr matrix
