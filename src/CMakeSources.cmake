@@ -263,6 +263,7 @@ list(
   gw_ri_rs_evgw0.F
   gw_ri_rs_kp.F
   gw_ri_rs_kp_q0_corr.F
+  gw_ri_rs_kp_sigma_x_steep_terms.F
   gw_ri_rs_kp_types.F
   gw_ri_rs_kp_utils.F
   gw_ri_rs_setup.F
