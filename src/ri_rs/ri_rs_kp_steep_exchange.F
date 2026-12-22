@@ -151,12 +151,15 @@ CONTAINS
 !>        place of the occupied bands of steep_env
 !> \param second_moments Hartree-Fock: M_μν(k) = Σ_a ∫ d³r |r - R_a|² [ρˢ_a - ĝ_a] of the pair
 !>        densities ρ = ϕ*_μk ϕ_νk, for the k of this rank. The caller, which has the overlap S,
-!>        subtracts the K = 0 component; without second_moments it is subtracted here
+!>        subtracts the K = 0 component; without second_moments it is subtracted here. Forces of
+!>        Hartree-Fock: m_nm(k) = Σ_μν D_μn(k)* M_μν(k) D_νm(k)
+!> \param orbital_overlap forces of Hartree-Fock (one spin per call): Σ_μν D_μn(k)* S_μν(k) D_νm(k) for the k
+!>        of this rank; dE_dR and virial then contain the K = 0 component at fixed S
 ! **************************************************************************************************
    SUBROUTINE add_sigma_x_of_steep_functions(steep_env, potential_of_compensation, first_own_point, &
                                              sigma_x_bands, sigma_x_matrices, virial, dE_dR, xi_own, &
                                              potential_adjoint, density_matrix_orbitals, &
-                                             second_moments)
+                                             second_moments, orbital_overlap)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN) :: potential_of_compensation(:, :, :)
       INTEGER, INTENT(IN)                                :: first_own_point
@@ -167,6 +170,7 @@ CONTAINS
                                                             potential_adjoint(:, :, :)
       COMPLEX(KIND=dp), INTENT(IN), OPTIONAL :: density_matrix_orbitals(:, :, :, :)
       COMPLEX(KIND=dp), INTENT(OUT), OPTIONAL            :: second_moments(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: orbital_overlap(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'add_sigma_x_of_steep_functions'
 
@@ -198,6 +202,7 @@ CONTAINS
       env => steep_env%para_env
       n_atom = steep_env%ri_rs%n_atom
       n_mo = steep_env%n_ao
+      IF (PRESENT(orbital_overlap)) n_mo = SIZE(density_matrix_orbitals, 2)
       n_comp = n_lm_compensation*n_atom
       n_kp = steep_env%nkp
       n_kp_scf = steep_env%ri_rs_kp%nkp
@@ -249,8 +254,12 @@ CONTAINS
       END DO
 
       ! C_μn(k) of the AO function μ of each valence and steep function; in Hartree-Fock δ_μν, the
-      ! coefficients of the AO functions ν themselves
-      IF (PRESENT(density_matrix_orbitals)) THEN
+      ! coefficients of the AO functions ν themselves, for its matrix, and D_μn(k) for its forces
+      IF (PRESENT(orbital_overlap)) THEN
+         ALLOCATE (own_coeff(n_function, n_mo, (n_kp - env%mepos + env%num_pe - 1)/env%num_pe, &
+                             steep_env%n_spin))
+         own_coeff(:, :, :, :) = density_matrix_orbitals(ao_of_function, :, env%mepos + 1:n_kp:env%num_pe, :)
+      ELSE IF (PRESENT(density_matrix_orbitals)) THEN
          ALLOCATE (own_coeff(n_function, n_mo, (n_kp - env%mepos + env%num_pe - 1)/env%num_pe, &
                              steep_env%n_spin), SOURCE=z_zero)
          DO i_function = 1, n_function
@@ -339,7 +348,7 @@ CONTAINS
                                                  ch_function, ch_comp, sigma_terms(:, :, 1), &
                                                  matrices, multipole_occ, multipole_own, zero_K_factor, &
                                                  multipole_all_occ, one_centre_adjoint, virial, &
-                                                 second_moments)
+                                                 second_moments, orbital_overlap)
          CALL env%sum(multipole_occ)
          IF (PRESENT(dE_dR)) CALL env%sum(multipole_all_occ)
          ! the adjoints are allocated only for forces (absent otherwise)
@@ -371,8 +380,9 @@ CONTAINS
          IF (PRESENT(sigma_x_matrices)) THEN
             sigma_x_matrices(:, :, :, ispin) = sigma_x_matrices(:, :, :, ispin) + matrices
          END IF
-         ! E_head = -(s/2) v_M n_occ of this spin, once over the ranks
-         IF (PRESENT(virial) .AND. env%mepos == 0) THEN
+         ! E_head = -(s/2) v_M n_occ of this spin, once over the ranks; the caller has this term in
+         ! Hartree-Fock
+         IF (PRESENT(virial) .AND. env%mepos == 0 .AND. .NOT. PRESENT(density_matrix_orbitals)) THEN
             virial(:, :) = virial + 0.5_dp*steep_env%spin_degeneracy*REAL(n_occ, dp)*madelung_shifted_strain
          END IF
          IF (PRESENT(sigma_x_bands)) THEN
@@ -487,13 +497,15 @@ CONTAINS
 !>        rank, is added: 2s/N_k Σ_(n occupied) [(X - zero_K_factor W) G(k)]*_cn C_λn(k)
 !> \param virial -dE/dε of the factor 1/Ω of the K = 0 component is added
 !> \param second_moments M_pq(k) = G(k)† W G(k) of all atoms is added (second_moment_operator)
+!> \param orbital_overlap see add_sigma_x_of_steep_functions
 ! **************************************************************************************************
    SUBROUTINE one_centre_exchange_and_multipoles(steep_env, atom_positions, is_steep, &
                                                  first_function_of_atom, own_coeff, coeff_occ, &
                                                  ch_function, ch_comp, &
                                                  sigma_one_centre, matrices, multipole_occ, &
                                                  multipole_own, zero_K_factor, multipole_all_occ, &
-                                                 one_centre_adjoint, virial, second_moments)
+                                                 one_centre_adjoint, virial, second_moments, &
+                                                 orbital_overlap)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
       REAL(KIND=dp), INTENT(IN)                          :: atom_positions(:, :)
       LOGICAL, INTENT(IN)                                :: is_steep(:)
@@ -509,6 +521,7 @@ CONTAINS
       TYPE(cp_3d_c_p_type), INTENT(INOUT), OPTIONAL      :: one_centre_adjoint(:)
       REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: virial(3, 3)
       COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL          :: second_moments(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: orbital_overlap(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'one_centre_exchange_and_multipoles'
       REAL(KIND=dp), PARAMETER                           :: elements_per_batch = 1.0E7_dp
@@ -535,7 +548,7 @@ CONTAINS
 
       env => steep_env%para_env
       n_function = SIZE(is_steep)
-      n_mo = steep_env%n_ao
+      n_mo = SIZE(own_coeff, 2)
       n_occ = SIZE(coeff_occ, 2)
       n_kp_scf = SIZE(coeff_occ, 3)
       n_own = SIZE(own_coeff, 3)
@@ -695,7 +708,8 @@ CONTAINS
             !$OMP SHARED(adjoint_scale, atom_adjoint, atom_ch, exchange_stacked, f_k, first_k) &
             !$OMP SHARED(forces, hard_complex, matrices, multipole_columns, n_occ, own_kpoints) &
             !$OMP SHARED(multipole_own, n_c, n_ch_atom, n_function, n_k, n_mo, own_coeff) &
-            !$OMP SHARED(moment_operator, second_moments, sigma_one_centre, zero_K_factor) &
+            !$OMP SHARED(moment_operator, orbital_overlap, second_moments, sigma_one_centre) &
+            !$OMP SHARED(zero_K_factor) &
             !$OMP PRIVATE(exchange_g, g, g_split, i, i_kp, i_local, moment_bands, moment_g) &
             !$OMP PRIVATE(multipole_atom, y) REDUCTION(+:zero_K_energy)
             DO i_k = 1, n_k
@@ -728,6 +742,16 @@ CONTAINS
                              moment_bands, n_mo)
                   IF (PRESENT(second_moments)) THEN
                      second_moments(:, :, i_local) = second_moments(:, :, i_local) + moment_bands
+                     ! forces of Hartree-Fock: dE/dG* of the energy
+                     !
+                     !   -s/N_k Σ_k 2π/(3 Ω N_k) Σ_mn [D(k)† S(k) D(k)]_mn M_nm(k)
+                     !
+                     IF (PRESENT(orbital_overlap)) THEN
+                        zero_K_energy = zero_K_energy - zero_K_factor* &
+                                        REAL(SUM(TRANSPOSE(orbital_overlap(:, :, i_local))*moment_bands), dp)
+                        CALL zgemm('N', 'N', 2*n_c, n_mo, n_mo, CMPLX(-zero_K_factor, KIND=dp), moment_g, &
+                                   2*n_c, orbital_overlap(:, :, i_local), n_mo, z_one, exchange_g, 2*n_c)
+                     END IF
                   ELSE
                      DO i = 1, n_occ
                         sigma_one_centre(i, i_kp) = sigma_one_centre(i, i_kp) &
@@ -1027,7 +1051,7 @@ CONTAINS
 
       env => steep_env%para_env
       n_function = SIZE(own_coeff, 1)
-      n_mo = steep_env%n_ao
+      n_mo = SIZE(own_coeff, 2)
       n_occ = SIZE(coeff_occ, 2)
       n_kp_scf = SIZE(coeff_occ, 3)
       n_own = SIZE(own_coeff, 3)
@@ -1320,7 +1344,7 @@ CONTAINS
 
       env => steep_env%para_env
       n_function = SIZE(coeff_occ, 1)
-      n_mo = steep_env%n_ao
+      n_mo = SIZE(own_coeff, 2)
       n_occ = SIZE(coeff_occ, 2)
       n_kp_scf = SIZE(coeff_occ, 3)
       n_kp = steep_env%nkp
@@ -2220,7 +2244,7 @@ CONTAINS
          cell_start(i_R) = i_radial
          !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
          !$OMP SHARED(d_ll, f, f_gradient, i_radial, l_function, n_function, n_radial, with_gradients) &
-         !$OMP PRIVATE(a)
+         !$OMP PRIVATE(A)
          DO l = l_function, 0, -1
             DO a = l**2 + 1, (l + 1)**2
                CALL dsyrk('U', 'N', n_radial - i_radial + 1, n_function, 1.0_dp, f(i_radial, 1, a), &
@@ -2975,7 +2999,7 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Forces and stress of E through the Coulomb matrices W_ab(q) of compensation_coulomb_matrix
 !>        at the q = R/N of the mesh, dE = Re Σ_q Σ_ab Y_ab(q) dW_ab(q). Each K = q + G term
-!>        E_K = Re Σ_ab Y_ab κ g̃_a(K)* g̃_b(K), κ = 4π/(Ω K²), gives dE/dR_A from the phases
+!>        E_K = Re Σ_ab Y_ab κ g̃_a(K)* g̃_b(K), κ = v(K)/Ω, gives dE/dR_A from the phases
 !>        e^{-iK·R_A} of g̃ and adds δ_ij E_K + K_i ∂E_K/∂K_j at fixed phases to -dE/dε_ij.
 !> \param steep_env diffuse and steep parts of the AO functions, orbitals, k mesh and RI-RS data
 !> \param atom_positions ...
@@ -3011,7 +3035,7 @@ CONTAINS
          DO i_G = 1, SIZE(K_vectors, 2)
             K = NORM2(K_vectors(:, i_G))
             IF (K < K_zero_threshold) CYCLE
-            kappa = fourpi/(steep_env%ri_rs%cell%deth*K**2)
+            kappa = interaction_in_reciprocal_space(steep_env, K)/steep_env%ri_rs%cell%deth
             CALL compensation_gaussians_fourier(K_vectors(:, i_G), atom_positions, compensation_exponent, &
                                                 g_tilde, g_gradient)
             y_g(:) = MATMUL(coulomb_adjoint(:, :, cls), g_tilde)
@@ -3031,7 +3055,7 @@ CONTAINS
                gradient_K(j) = kappa*REAL(SUM(CONJG(g_gradient(:, j))*y_g) + &
                                           SUM(g_conjugate_y*g_gradient(:, j)), KIND=dp)
             END DO
-            CALL add_reciprocal_term_to_virial(K_vectors(:, i_G), energy_K, gradient_K, virial)
+            CALL add_reciprocal_term_to_virial(steep_env, K_vectors(:, i_G), energy_K, gradient_K, virial)
          END DO
       END DO
 
@@ -3146,12 +3170,13 @@ CONTAINS
                                      AIMAG(SUM(kernel_times_g_tilde(c + 1:c + n_lm_compensation, i_K)* &
                                                y_f(c + 1:c + n_lm_compensation)))
                END DO
-               ! ∂(κ g̃_c)/∂K_j at fixed phase, κ = 4π/(Ω K²)
-               kernel_gradient(:, :) = fourpi/(steep_env%ri_rs%cell%deth*K**2)*kernel_gradient
+               ! κ ∂g̃_c/∂K_j at fixed phase, κ = v(K)/Ω
+               kernel_gradient(:, :) = interaction_in_reciprocal_space(steep_env, K)/ &
+                                       steep_env%ri_rs%cell%deth*kernel_gradient
                DO j = 1, 3
                   gradient_K(j) = REAL(SUM(ri_gradient(:, j, i_K)*y_g) + SUM(kernel_gradient(:, j)*y_f), KIND=dp)
                END DO
-               CALL add_reciprocal_term_to_virial(K_vector, energy_K, gradient_K, virial)
+               CALL add_reciprocal_term_to_virial(steep_env, K_vector, energy_K, gradient_K, virial)
             END DO
             CALL zgemm('N', 'T', steep_env%ri_rs_kp%n_RI, n_comp, n_block, z_one, ri_fourier, steep_env%ri_rs_kp%n_RI, &
                        kernel_times_g_tilde, n_comp, z_one, coulomb(:, :, i_z), steep_env%ri_rs_kp%n_RI)
@@ -3163,22 +3188,28 @@ CONTAINS
    END SUBROUTINE coulomb_of_ri_functions_and_compensation_gaussians
 
 ! **************************************************************************************************
-!> \brief Adds the strain derivative of one reciprocal-space term E_K ∝ 1/(Ω K²) to -dE/dε:
-!>        δ_ij E_K + K_i ∂E_K/∂K_j, with ∂E_K/∂K_j = (∂E_K/∂K_j at fixed 1/K²) - 2 K_j/K² E_K.
+!> \brief Adds the strain derivative of one reciprocal-space term E_K ∝ v(K)/Ω to -dE/dε:
+!>        δ_ij E_K + K_i ∂E_K/∂K_j, with
+!>        ∂E_K/∂K_j = (∂E_K/∂K_j at fixed v(K)) + d ln v(K)/d ln K K_j/K² E_K.
+!> \param steep_env interaction v
 !> \param K_vector ...
 !> \param energy_K E_K
-!> \param gradient_K ∂E_K/∂K_j at fixed phases and fixed 1/K²
+!> \param gradient_K ∂E_K/∂K_j at fixed phases and fixed v(K)
 !> \param virial ...
 ! **************************************************************************************************
-   PURE SUBROUTINE add_reciprocal_term_to_virial(K_vector, energy_K, gradient_K, virial)
+   PURE SUBROUTINE add_reciprocal_term_to_virial(steep_env, K_vector, energy_K, gradient_K, virial)
+      TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
       REAL(KIND=dp), INTENT(IN)                          :: K_vector(3), energy_K, gradient_K(3)
       REAL(KIND=dp), INTENT(INOUT)                       :: virial(3, 3)
 
       INTEGER                                            :: j
+      REAL(KIND=dp)                                      :: K, radial_term
 
+      K = NORM2(K_vector)
+      radial_term = logarithmic_derivative_of_interaction(steep_env, K)*energy_K/K**2
       DO j = 1, 3
          virial(j, j) = virial(j, j) + energy_K
-         virial(:, j) = virial(:, j) + K_vector*(gradient_K(j) - 2.0_dp*K_vector(j)/DOT_PRODUCT(K_vector, K_vector)*energy_K)
+         virial(:, j) = virial(:, j) + K_vector*(gradient_K(j) + radial_term*K_vector(j))
       END DO
 
    END SUBROUTINE add_reciprocal_term_to_virial
@@ -3204,6 +3235,34 @@ CONTAINS
       END IF
 
    END FUNCTION interaction_in_reciprocal_space
+
+! **************************************************************************************************
+!> \brief Logarithmic derivative of the Fourier transform v(K) = 4π/K² [a + b exp(-K²/4ω²)] of the
+!>        interaction a/r + b erf(ω r)/r,
+!>
+!>           d ln v(K)/d ln K = -2 - 2π b/ω² exp(-K²/4ω²)/v(K).
+!>
+!> \param steep_env a, b and ω
+!> \param K |K| > 0
+!> \return d ln v(K)/d ln K, zero where v(K) = 0
+! **************************************************************************************************
+   PURE FUNCTION logarithmic_derivative_of_interaction(steep_env, K) RESULT(derivative)
+      TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
+      REAL(KIND=dp), INTENT(IN)                          :: K
+      REAL(KIND=dp)                                      :: derivative
+
+      REAL(KIND=dp)                                      :: v
+
+      v = interaction_in_reciprocal_space(steep_env, K)
+      derivative = 0.0_dp
+      IF (v == 0.0_dp) RETURN
+      derivative = -2.0_dp
+      IF (steep_env%scale_long_range /= 0.0_dp) THEN
+         derivative = derivative - steep_env%scale_long_range*twopi/steep_env%omega_long_range**2* &
+                      EXP(-(0.5_dp*K/steep_env%omega_long_range)**2)/v
+      END IF
+
+   END FUNCTION logarithmic_derivative_of_interaction
 
 ! **************************************************************************************************
 !> \brief All K = q + G with |K| < K_max, Cartesian.

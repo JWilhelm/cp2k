@@ -9,7 +9,8 @@
 # exchange-correlation functional); 10 HF energy with AUTO_RI%REBUILD_INTERVAL 3 and
 # REBUILD_EPS_SCF_FACTOR (one rebuild of the AUTO_RI basis on the grid of the start)
 # and OCC_EMPTY_FRONTIER_ORBITAL_WINDOW; 11 MIX_CL energy of an all-electron basis set with a contraction
-# of steep and diffuse Gaussians (SEPARATE_CORE_VALENCE_BASIS). ADMM: QS/regtest-kp-hfx-ri-rs-admm
+# of steep and diffuse Gaussians (SEPARATE_CORE_VALENCE_BASIS); 12 as 11 with two atoms, forces and
+# stress. ADMM: QS/regtest-kp-hfx-ri-rs-admm
 "01_RIRS_HF_Si_energy.inp"                    = [{matcher = "M011", tol = 1e-8, ref = -7.614258473}]
 "02_RIRS_PBE0_Si_UKS_GAPW_forces_stress.inp"  = [
   {matcher = "M011", tol = 1e-8, ref = -7.827075743},
@@ -48,3 +49,8 @@
 ]
 "10_RIRS_HF_Si_rebuild_auto_ri.inp"           = [{matcher = "M011", tol = 1e-8, ref = -7.582070912}]
 "11_RIRS_MIX_CL_He_all_electron_energy.inp"   = [{matcher = "M011", tol = 1e-8, ref = -2.23465773}]
+"12_RIRS_MIX_CL_He2_all_electron_forces.inp"  = [
+  {matcher = "M011", tol = 1e-8, ref = -3.866257931},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00554015673},
+  {matcher = "M031", tol = 1e-4, ref = 5634.33395575}
+]

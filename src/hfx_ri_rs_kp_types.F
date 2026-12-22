@@ -123,6 +123,9 @@ MODULE hfx_ri_rs_kp_types
       ! potential W_lc(q) of the compensation Gaussians c of the steep parts at the grid points l of
       ! this rank, the first of which is first_own_point, indexed (l, c, q)
       COMPLEX(KIND=dp), ALLOCATABLE                      :: potential_of_compensation(:, :, :)
+      ! forces: fit coefficients of this potential in the RI basis at the owned q points,
+      ! Σ_Q [M(q)⁺]_PQ (φ_Q|v|g_c)(q), indexed (P, c, owned q)
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: compensation_potential_fit(:, :, :)
       INTEGER                                            :: first_own_point = 0
    END TYPE hfx_ri_rs_kp_type
 
