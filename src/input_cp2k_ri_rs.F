@@ -109,9 +109,8 @@ CONTAINS
                           "not changed. Give one value for all angular momenta or one "// &
                           "value per angular momentum l = 0, 1, 2, ...; the last value "// &
                           "holds for all higher l; a set with several l uses the "// &
-                          "smallest of its values. RPA forces and stress stop for a "// &
-                          "set with exponents on both sides, Hartree-Fock forces and "// &
-                          "stress for any exponent above the value. A value above the "// &
+                          "smallest of its values. Hartree-Fock forces and stress stop "// &
+                          "for any exponent above the value. A value above the "// &
                           "largest AO exponent keeps every function on the RI-RS grid. "// &
                           "Hartree-Fock exchange without any all-electron element "// &
                           "splits the basis only if this keyword is given. "// &

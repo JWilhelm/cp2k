@@ -85,6 +85,7 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               compute_chi_z_adjoint,&
                                               compute_rpa_theta,&
                                               exchange_singular_weight_and_charge_derivative,&
+                                              forces_stress_from_valence_projection,&
                                               metric_coulomb_adjoint
    USE virial_types,                    ONLY: virial_type
 #include "../base/base_uses.f90"
@@ -169,7 +170,7 @@ CONTAINS
       !    AO values on the grid
       !
       CALL compute_rpa_theta(bs_env, gwkp_env, fs%one_body_mo, fs%theta, fs%theta_energy, fs%xi, &
-                             fs%projection_overlap)
+                             fs%projection_gradient)
 
       ! 4. Forces and stress of E_c^RPA + E^EXX at fixed orbitals (Eq. 56) from the AO
       !    values ϕ_μ(r_l) on the grid; the strain derivative moves the grid points with their atoms
@@ -199,6 +200,14 @@ CONTAINS
             bs_env%hmat, bs_env%periodic, bs_env%kpoints_chi_eps_W%xkp(1:3, 1:PRODUCT(bs_env%nkp_grid_chi_eps_W_orig)), &
             singular_weight, fs%virial)
       END IF
+
+      ! 7b. Core functions: E_c^RPA depends on the orbitals fitted by the diffuse parts v_μ of the
+      !     AO functions, C̃(k) = [Sᵛᵛ(k)]⁺ Sᵛᵠ(k) C(k); forces and stress from ∂Sᵛᵛ(k) and ∂Sᵛᵠ(k)
+      !
+      IF (ALLOCATED(bs_env%valence_aos)) THEN
+         CALL forces_stress_from_valence_projection(qs_env, bs_env, fs%projection_gradient, &
+                                                    fs%dE_dR, fs%virial)
+      END IF
       CALL add_forces_and_stress_to_qs_env(qs_env, bs_env, fs%dE_dR + dE_dR_steep, fs%virial + virial_steep)
 
       ! 8. Unrelaxed density matrices in the basis of the SCF orbitals ψ_pk of the k points of the
@@ -213,7 +222,7 @@ CONTAINS
                                    fs%mo_coeff)
       CALL unrelaxed_density_matrices_in_scf_orbitals(qs_env, bs_env, kpoints, fs%mo_coeff, &
                                                       fs%theta, fs%theta_energy, unrelaxed, &
-                                                      unrelaxed_energy_weighted, fs%projection_overlap)
+                                                      unrelaxed_energy_weighted)
       DEALLOCATE (fs)
       !    With smearing, E_c^RPA, E^EXX and E^xc depend on ε_p(k) - μ, and μ depends on all ε_p(k)
       !    through the fixed number of electrons. The energies do not change when all ε_p(k) and μ
@@ -379,13 +388,10 @@ CONTAINS
 !> \param theta_energy Θ̃_pq(k), same layout
 !> \param unrelaxed P⁰_pq(k), indexed (k point of the k-point group, spin), created here
 !> \param unrelaxed_energy_weighted W⁰_pq(k), same indices, created here
-!> \param projection_overlap core functions: Ω(k) + Ω(k)ᴴ with dE_c = Σ_k Tr[dS (Ω + Ωᴴ)] (AO basis,
-!>        layout of theta), added to W⁰ as -(N_k/s) S (Ω + Ωᴴ) S
 ! **************************************************************************************************
    SUBROUTINE unrelaxed_density_matrices_in_scf_orbitals(qs_env, bs_env, kpoints, coefficients, &
                                                          theta, theta_energy, unrelaxed, &
-                                                         unrelaxed_energy_weighted, &
-                                                         projection_overlap)
+                                                         unrelaxed_energy_weighted)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -394,12 +400,11 @@ CONTAINS
                                                             theta_energy(:, :, :, :)
       TYPE(cp_cfm_type), ALLOCATABLE, DIMENSION(:, :), &
          INTENT(OUT)                                     :: unrelaxed, unrelaxed_energy_weighted
-      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: projection_overlap(:, :, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'unrelaxed_density_matrices_in_scf_orbitals'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: ao_matrices(:, :, :), overlap(:, :), &
-                                                            s_omega_s(:, :), s_times_c(:, :)
+                                                            s_times_c(:, :)
       INTEGER                                            :: handle, ikp_local, ikp_mesh, ikp_scf, &
                                                             ispin, jkp_mesh, n_ao, nkp_scf, owner
       INTEGER, DIMENSION(2)                              :: kp_range
@@ -415,8 +420,7 @@ CONTAINS
       CALL orbital_basis_matrices_create(qs_env, kpoints, unrelaxed)
       CALL orbital_basis_matrices_create(qs_env, kpoints, unrelaxed_energy_weighted)
       scale = REAL(bs_env%nkp_scf_desymm, dp)/bs_env%spin_degeneracy
-      ALLOCATE (ao_matrices(n_ao, n_ao, 2), overlap(n_ao, n_ao), &
-                s_omega_s(n_ao, n_ao), s_times_c(n_ao, n_ao))
+      ALLOCATE (ao_matrices(n_ao, n_ao, 2), overlap(n_ao, n_ao), s_times_c(n_ao, n_ao))
       DO ikp_scf = 1, nkp_scf
          ! k point of the mesh of bs_env that equals the SCF k point
          ikp_mesh = 0
@@ -451,11 +455,6 @@ CONTAINS
                CALL similarity_transform(s_times_c, .FALSE., &
                                          theta_energy(:, :, ikp_local, ispin), &
                                          ao_matrices(:, :, 2))
-               IF (ALLOCATED(projection_overlap)) THEN
-                  CALL similarity_transform(overlap, .FALSE., projection_overlap(:, :, ikp_local, ispin), &
-                                            s_omega_s)
-                  ao_matrices(:, :, 2) = ao_matrices(:, :, 2) - s_omega_s
-               END IF
                ao_matrices(:, :, :) = scale*ao_matrices
             END IF
             CALL bs_env%para_env%bcast(ao_matrices, owner)
@@ -480,8 +479,7 @@ CONTAINS
             END ASSOCIATE
          END DO
       END DO
-      DEALLOCATE (ao_matrices, overlap, s_omega_s, s_times_c, theta, theta_energy)
-      IF (ALLOCATED(projection_overlap)) DEALLOCATE (projection_overlap)
+      DEALLOCATE (ao_matrices, overlap, s_times_c, theta, theta_energy)
 
       CALL timestop(handle)
 

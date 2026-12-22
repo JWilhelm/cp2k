@@ -1144,6 +1144,7 @@ CONTAINS
       CALL cp_cfm_get_info(c_tilde, nrow_local=n_row_local, ncol_local=n_col_local, &
                            col_indices=col_indices)
       ALLOCATE (bs_env%cfm_mo_coeff_kp_valence(bs_env%nkp_bs_and_DOS, bs_env%n_spin))
+      IF (bs_env%do_ri_rs_rpa) ALLOCATE (bs_env%cfm_s_valence_pinv_kp(bs_env%nkp_scf_desymm))
       DO i_kp = 1, bs_env%nkp_bs_and_DOS
          CALL overlap_at_kpoint(images_vv, image_map_vv, bs_env%kpoints_DOS%xkp(1:3, i_kp), &
                                 fm_re_vv, fm_im_vv, overlap_vv)
@@ -1154,6 +1155,11 @@ CONTAINS
          ! exponents is a combination of the other diffuse functions of its set
          CALL cp_cfm_to_cfm(overlap_vv, pinv_vv)
          CALL cp_cfm_power(pinv_vv, work=work_vv, exponent=-1.0_dp, threshold=eps_pseudo_inverse)
+         ! the RPA forces need [Sᵛᵛ(k)]⁺ on the k mesh of the SCF
+         IF (bs_env%do_ri_rs_rpa .AND. i_kp <= bs_env%nkp_scf_desymm) THEN
+            CALL cp_cfm_create(bs_env%cfm_s_valence_pinv_kp(i_kp), struct_vv)
+            CALL cp_cfm_to_cfm(pinv_vv, bs_env%cfm_s_valence_pinv_kp(i_kp))
+         END IF
 
          DO ispin = 1, bs_env%n_spin
             ! C̃(k) = [Sᵛᵛ(k)]⁺ Sᵛᵠ(k) C(k)

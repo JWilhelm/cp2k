@@ -106,6 +106,8 @@ MODULE ri_rs_kp_steep_exchange
    REAL(KIND=dp), PARAMETER, PRIVATE                    :: r_max = 12.0_dp, r_min = 1.0E-6_dp
    ! h² coefficient of the Euler-Maclaurin formula at the kink of the radial kernel
    REAL(KIND=dp), PARAMETER, PRIVATE                    :: euler_maclaurin_h2 = 1.0_dp/12.0_dp
+   ! largest distance (bohr) of two positions of the same atom
+   REAL(KIND=dp), PARAMETER, PRIVATE                    :: same_atom_distance = 1.0E-6_dp
 
 CONTAINS
 
@@ -558,7 +560,7 @@ CONTAINS
             is_hard(first:last) = is_steep(first:last)
          END ASSOCIATE
          IF (.NOT. ANY(is_hard)) CYCLE
-         IF (ASSOCIATED(steep_env%one_centre_expansions)) THEN
+         IF (ASSOCIATED(steep_env%one_centre_expansions) .AND. .NOT. forces) THEN
             expansion => steep_env%one_centre_expansions(i_atom)
          ELSE
             ALLOCATE (expansion)
@@ -566,7 +568,7 @@ CONTAINS
          IF (.NOT. ALLOCATED(expansion%hard)) THEN
             CALL one_centre_expansion_of_ao_functions( &
                steep_env, atom_positions(:, i_atom), is_steep, is_hard, first_function_of_atom, &
-               l_one_centre, n_radial_one_centre, expansion%radius, expansion%coulomb_kernel, &
+               l_one_centre, n_radial_one_centre, forces, expansion%radius, expansion%coulomb_kernel, &
                expansion%gaunt, expansion%n_rad, expansion%radial_basis, expansion%used_cells, &
                expansion%hard, expansion%valence_cells)
          END IF
@@ -774,7 +776,7 @@ CONTAINS
                virial(i, i) = virial(i, i) + 0.5_dp*adjoint_scale*zero_K_energy
             END DO
          END IF
-         IF (.NOT. ASSOCIATED(steep_env%one_centre_expansions)) DEALLOCATE (expansion)
+         IF (forces .OR. .NOT. ASSOCIATED(steep_env%one_centre_expansions)) DEALLOCATE (expansion)
       END DO
 
       CALL timestop(handle)
@@ -856,7 +858,8 @@ CONTAINS
          IF (.NOT. ANY(is_hard)) CYCLE
          CALL one_centre_expansion_of_ao_functions(steep_env, atom_positions(:, i_atom), is_steep, &
                                                    is_hard, first_function_of_atom, l_one_centre, &
-                                                   n_radial_one_centre, radius, coulomb_kernel, &
+                                                   n_radial_one_centre, .TRUE., radius, &
+                                                   coulomb_kernel, &
                                                    gaunt, n_rad, radial_basis, cell_3c, hard, &
                                                    grid_points=grid_points, &
                                                    y_lm_weighted=y_lm_weighted, first_shell=first_shell)
@@ -2105,6 +2108,12 @@ CONTAINS
 !>        stored in an orthonormal radial basis u_lp(r_i): the eigenvectors of Σ_μR,m f f^T with
 !>        eigenvalues above eps_radial_basis times the largest one. A local function is (lm, p),
 !>        lm = l² + l + m + 1 first.
+!>
+!>        For forces, the sum over f also has the radial functions of the derivative of ϕ_μ(r - R)
+!>        along the line from R_a to the atom of ϕ_μ: when an atom moves, the change of f_μR,lm is
+!>        not in the span of the f_μR,lm themselves, and the exchange matrix in the basis u_lp would
+!>        miss a part of the derivative. A displacement perpendicular to the line is a rotation
+!>        around R_a, which only mixes the m of the f_μR,lm.
 !> \param steep_env diffuse and steep parts of the AO functions, orbitals, k mesh and RI-RS data
 !> \param atom_position R_a
 !> \param is_steep steep functions of all atoms
@@ -2112,6 +2121,7 @@ CONTAINS
 !> \param first_function_of_atom first function of each atom
 !> \param l_function ...
 !> \param n_radial ...
+!> \param with_gradients the radial basis also represents the derivatives of the ϕ_μ (forces)
 !> \param radius r_i
 !> \param coulomb_kernel K_L(r_i, r_j), L <= 2 l_function
 !> \param gaunt ∫ Y_a Y_b Y_LM dΩ
@@ -2128,7 +2138,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE one_centre_expansion_of_ao_functions(steep_env, atom_position, is_steep, is_hard, &
                                                    first_function_of_atom, l_function, &
-                                                   n_radial, radius, &
+                                                   n_radial, with_gradients, radius, &
                                                    coulomb_kernel, gaunt, n_rad, radial_basis, &
                                                    used_cells, hard, valence_cells, grid_points, &
                                                    y_lm_weighted, first_shell)
@@ -2137,6 +2147,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: is_steep(:), is_hard(:)
       INTEGER, INTENT(IN)                                :: first_function_of_atom(:), l_function, &
                                                             n_radial
+      LOGICAL, INTENT(IN)                                :: with_gradients
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: radius(:), coulomb_kernel(:, :, :), &
                                                             gaunt(:, :, :)
       INTEGER, ALLOCATABLE, INTENT(OUT)                  :: n_rad(:)
@@ -2157,7 +2168,8 @@ CONTAINS
       REAL(KIND=dp)                                      :: ao_radius, distance, min_radius, &
                                                             translation(3)
       REAL(KIND=dp), ALLOCATABLE :: d_ll(:, :, :), eigenvalues(:, :), f(:, :, :), &
-         grid_points_atom(:, :), own_cells(:, :, :), unit_vectors(:, :), y_lm_atom(:, :)
+         f_gradient(:, :, :), grid_points_atom(:, :), own_cells(:, :, :), unit_vectors(:, :), &
+         y_lm_atom(:, :)
       REAL(KIND=dp), POINTER                             :: gaunt_coefficients(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: env
 
@@ -2185,6 +2197,7 @@ CONTAINS
       ! radial basis of every l
       ALLOCATE (d_ll(n_radial, n_radial, 0:l_function), eigenvalues(n_radial, 0:l_function), &
                 f(n_radial, n_function, n_a))
+      IF (with_gradients) ALLOCATE (f_gradient(n_radial, n_function, n_a))
       ALLOCATE (cell_start(steep_env%n_ao_images), n_rad(0:l_function))
       d_ll = 0.0_dp
       cell_start = 0
@@ -2201,15 +2214,25 @@ CONTAINS
          END DO
          IF (min_radius > radius(n_radial)) CYCLE
          i_radial = MAX(1, COUNT(radius < min_radius))
-         CALL radial_functions_of_cell(steep_env, grid_points_atom, i_R, is_steep, is_hard, &
-                                       first_function_of_atom, y_lm_atom, i_radial, f)
+         CALL radial_functions_of_cell(steep_env, atom_position, grid_points_atom, i_R, is_steep, &
+                                       is_hard, first_function_of_atom, y_lm_atom, i_radial, f, f_gradient)
          IF (ALL(f == 0.0_dp)) CYCLE
          cell_start(i_R) = i_radial
-         DO a = 1, n_a
-            l = INT(SQRT(REAL(a - 1, dp)))
-            CALL dsyrk('U', 'N', n_radial - i_radial + 1, n_function, 1.0_dp, f(i_radial, 1, a), &
-                       n_radial, 1.0_dp, d_ll(i_radial, i_radial, l), n_radial)
+         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
+         !$OMP SHARED(d_ll, f, f_gradient, i_radial, l_function, n_function, n_radial, with_gradients) &
+         !$OMP PRIVATE(a)
+         DO l = l_function, 0, -1
+            DO a = l**2 + 1, (l + 1)**2
+               CALL dsyrk('U', 'N', n_radial - i_radial + 1, n_function, 1.0_dp, f(i_radial, 1, a), &
+                          n_radial, 1.0_dp, d_ll(i_radial, i_radial, l), n_radial)
+               IF (with_gradients) THEN
+                  CALL dsyrk('U', 'N', n_radial - i_radial + 1, n_function, 1.0_dp, &
+                             f_gradient(i_radial, 1, a), n_radial, 1.0_dp, &
+                             d_ll(i_radial, i_radial, l), n_radial)
+               END IF
+            END DO
          END DO
+         !$OMP END PARALLEL DO
       END DO
       CALL env%sum(d_ll)
       DO l = 0, l_function
@@ -2235,8 +2258,8 @@ CONTAINS
       DO i_cell = 1, SIZE(used_cells)
          IF (.NOT. PRESENT(valence_cells) .AND. ANY(cells(:, i_cell) /= 0)) CYCLE
          i_own = MIN(i_cell, SIZE(own_cells, 3))
-         CALL radial_functions_of_cell(steep_env, grid_points_atom, used_cells(i_cell), is_steep, &
-                                       is_hard, first_function_of_atom, y_lm_atom, &
+         CALL radial_functions_of_cell(steep_env, atom_position, grid_points_atom, used_cells(i_cell), &
+                                       is_steep, is_hard, first_function_of_atom, y_lm_atom, &
                                        cell_start(used_cells(i_cell)), f)
          !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
          !$OMP SHARED(f, i_own, n_a, n_rad, own_cells, radial_basis) &
@@ -2273,6 +2296,7 @@ CONTAINS
 !>        of cell R on the grid of an atom: the valence functions, and in cell 0 the steep
 !>        functions of this atom.
 !> \param steep_env diffuse and steep parts of the AO functions, orbitals, k mesh and RI-RS data
+!> \param atom_position position of the atom
 !> \param grid_points points of the atom grid
 !> \param i_cell cell R, index of index_to_cell_3c
 !> \param is_steep steep functions of all atoms
@@ -2281,37 +2305,79 @@ CONTAINS
 !> \param y_lm_weighted 4π w_a Y_lm(r̂_a)
 !> \param first_shell first radial shell that can have nonzero values
 !> \param f f_μ,lm(r_i): (radial point, function, lm)
+!> \param f_gradient the same for the derivatives of the valence functions along the line from the
+!>        atom to their own atom
 ! **************************************************************************************************
-   SUBROUTINE radial_functions_of_cell(steep_env, grid_points, i_cell, is_steep, is_hard, &
-                                       first_function_of_atom, y_lm_weighted, first_shell, f)
+   SUBROUTINE radial_functions_of_cell(steep_env, atom_position, grid_points, i_cell, is_steep, &
+                                       is_hard, first_function_of_atom, y_lm_weighted, first_shell, &
+                                       f, f_gradient)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
-      REAL(KIND=dp), INTENT(IN)                          :: grid_points(:, :)
+      REAL(KIND=dp), INTENT(IN)                          :: atom_position(3), grid_points(:, :)
       INTEGER, INTENT(IN)                                :: i_cell
       LOGICAL, INTENT(IN)                                :: is_steep(:), is_hard(:)
       INTEGER, INTENT(IN)                                :: first_function_of_atom(:)
       REAL(KIND=dp), INTENT(IN)                          :: y_lm_weighted(:, :)
       INTEGER, INTENT(IN)                                :: first_shell
       REAL(KIND=dp), INTENT(OUT)                         :: f(:, :, :)
+      REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: f_gradient(:, :, :)
 
-      INTEGER                                            :: first_point, i_function, i_radial, n_a, &
-                                                            n_angular, n_function
-      REAL(KIND=dp), ALLOCATABLE                         :: phi(:, :)
-      REAL(KIND=dp) :: f_point(SIZE(f, 3), SIZE(is_steep))
+      INTEGER                                            :: first_point, i_atom, i_function, n_function
+      REAL(KIND=dp)                                      :: separation(3)
+      REAL(KIND=dp), ALLOCATABLE                         :: dphi(:, :, :), phi(:, :)
 
       n_function = SIZE(is_steep)
-      n_a = SIZE(f, 3)
-      n_angular = SIZE(y_lm_weighted, 2)
-      first_point = (first_shell - 1)*n_angular + 1
+      first_point = (first_shell - 1)*SIZE(y_lm_weighted, 2) + 1
       ALLOCATE (phi(SIZE(grid_points, 2) - first_point + 1, n_function))
+      IF (PRESENT(f_gradient)) ALLOCATE (dphi(3, SIZE(phi, 1), n_function))
       CALL values_of_valence_and_steep_functions(steep_env, first_function_of_atom, &
-                                                 grid_points(:, first_point:), i_cell, phi)
+                                                 grid_points(:, first_point:), i_cell, phi, dphi)
       DO i_function = 1, n_function
          IF (.NOT. is_steep(i_function)) CYCLE
          IF (is_hard(i_function) .AND. ALL(steep_env%ri_rs_kp%ao_image_cells(:, i_cell) == 0)) CYCLE
          phi(:, i_function) = 0.0_dp
       END DO
       f(:, :, :) = 0.0_dp
+      IF (PRESENT(f_gradient)) f_gradient(:, :, :) = 0.0_dp
       IF (ALL(phi == 0.0_dp)) RETURN
+      CALL project_onto_spherical_harmonics(phi, y_lm_weighted, first_shell, f)
+      IF (PRESENT(f_gradient)) THEN
+         phi(:, :) = 0.0_dp
+         DO i_atom = 1, steep_env%ri_rs%n_atom
+            separation(:) = pbc(steep_env%ri_rs%particle_set(i_atom)%r, steep_env%ri_rs%cell) + &
+                            MATMUL(steep_env%ri_rs%cell%hmat, &
+                                   REAL(steep_env%ri_rs_kp%ao_image_cells(:, i_cell), dp)) - atom_position
+            ! the functions of the atom itself move with its grid
+            IF (NORM2(separation) < same_atom_distance) CYCLE
+            DO i_function = first_function_of_atom(i_atom), first_function_of_atom(i_atom + 1) - 1
+               IF (is_steep(i_function)) CYCLE
+               phi(:, i_function) = MATMUL(separation/NORM2(separation), dphi(:, :, i_function))
+            END DO
+         END DO
+         CALL project_onto_spherical_harmonics(phi, y_lm_weighted, first_shell, f_gradient)
+      END IF
+
+   END SUBROUTINE radial_functions_of_cell
+
+! **************************************************************************************************
+!> \brief Radial functions f_μ,lm(r_i) = 4π Σ_a w_a Y_lm(r̂_a) ϕ_μ(r_i r̂_a) of functions given on
+!>        the grid of an atom.
+!> \param phi ϕ_μ at the points (i - first_shell) n_angular + a, indexed (point, function)
+!> \param y_lm_weighted 4π w_a Y_lm(r̂_a)
+!> \param first_shell first radial point with values, f is zero before
+!> \param f f_μ,lm(r_i): (radial point, function, lm)
+! **************************************************************************************************
+   SUBROUTINE project_onto_spherical_harmonics(phi, y_lm_weighted, first_shell, f)
+      REAL(KIND=dp), INTENT(IN)                          :: phi(:, :), y_lm_weighted(:, :)
+      INTEGER, INTENT(IN)                                :: first_shell
+      REAL(KIND=dp), INTENT(OUT)                         :: f(:, :, :)
+
+      INTEGER                                            :: i_radial, n_a, n_angular, n_function
+      REAL(KIND=dp) :: f_point(SIZE(f, 3), SIZE(f, 2))
+
+      n_function = SIZE(f, 2)
+      n_a = SIZE(f, 3)
+      n_angular = SIZE(y_lm_weighted, 2)
+      f(1:first_shell - 1, :, :) = 0.0_dp
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
       !$OMP SHARED(f, first_shell, n_a, n_angular, n_function, phi, y_lm_weighted) &
       !$OMP PRIVATE(f_point)
@@ -2323,7 +2389,7 @@ CONTAINS
       END DO
       !$OMP END PARALLEL DO
 
-   END SUBROUTINE radial_functions_of_cell
+   END SUBROUTINE project_onto_spherical_harmonics
 
 ! **************************************************************************************************
 !> \brief Values of the valence functions v_μ(r_l - R) and the steep functions h_μ(r_l - R) at the
