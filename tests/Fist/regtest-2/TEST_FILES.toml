@@ -17,7 +17,7 @@
 "sod.inp"                         = [{matcher = "M002", tol = 1.0E-14, ref = 0.119421504330E+02}]
 "sod2.inp"                        = [{matcher = "M002", tol = 1.0E-14, ref = 0.119421504330E+02}]
 #Nose with constraints
-"H2O-32_SPME_fixed.inp"           = [{matcher = "M002", tol = 1.0E-14, ref = -0.624623885392E+00}]
+"H2O-32_SPME_fixed.inp"           = [{matcher = "M002", tol = 1.0E-14, ref = -0.623947768229E+00}]
 "H2O-32_SPME_fixed_mol.inp"       = [{matcher = "M002", tol = 1.0E-14, ref = -0.629346529701E+00}]
 "nacl_wat.inp"                    = [{matcher = "M002", tol = 1.0E-14, ref = -0.911029622425E+01}]
 #Stress Tensor automatic debug

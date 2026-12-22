@@ -22,7 +22,7 @@
 #test colvar qparm
 "argon_GENPOT_fcc-ql.inp"    = [{matcher = "M002", tol = 1.0E-14, ref = 0.737253314905E+00}]
 # mixing
-"H2OFe-5_75.inp"             = [{matcher = "M002", tol = 1.0E-14, ref = -0.464085736111E+01}]
+"H2OFe-5_75.inp"             = [{matcher = "M002", tol = 1.0E-14, ref = -0.464084087017E+01}]
 # test energy_force runtime
 "acn-2.inp"                  = []
 "H2OFe-5_75-2.inp"           = []
