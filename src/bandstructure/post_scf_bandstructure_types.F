@@ -49,7 +49,8 @@ MODULE post_scf_bandstructure_types
    USE physcon,                         ONLY: evolt
    USE qs_tensors_types,                ONLY: neighbor_list_3c_type
    USE ri_rs_kp_types,                  ONLY: ri_rs_kp_release,&
-                                              ri_rs_kp_type
+                                              ri_rs_kp_type,&
+                                              steep_exchange_type
    USE ri_rs_types,                     ONLY: ri_rs_env,&
                                               ri_rs_release
    USE time_frequency_grids,            ONLY: time_frequency_grid_release,&
@@ -157,6 +158,9 @@ MODULE post_scf_bandstructure_types
 
       ! Fit coefficients and RI matrices of RI-RS with k-points
       TYPE(ri_rs_kp_type), POINTER                    :: ri_rs_kp => NULL()
+
+      ! All-electron GW and RPA with k-points: references for the exchange of the steep functions
+      TYPE(steep_exchange_type)                       :: steep_exchange
 
       ! Eigenvalue self-consistency settings
       INTEGER                                         :: evgw0_n_iter = 1

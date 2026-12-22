@@ -13,7 +13,9 @@
 ! **************************************************************************************************
 MODULE ri_rs_kp_types
    USE auto_ri_types,                   ONLY: auto_ri_type
-   USE basis_set_types,                 ONLY: gto_basis_set_type
+   USE basis_set_types,                 ONLY: gto_basis_set_p_type,&
+                                              gto_basis_set_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
@@ -26,6 +28,7 @@ MODULE ri_rs_kp_types
                                               lattice_fft_profile_type
    USE kpoint_types,                    ONLY: kpoint_type
    USE local_gemm_api,                  ONLY: local_gemm_pool_type
+   USE message_passing,                 ONLY: mp_para_env_type
    USE ri_rs_types,                     ONLY: ri_rs_env
 #include "../base/base_uses.f90"
 
@@ -38,7 +41,7 @@ MODULE ri_rs_kp_types
              X_ll_fft_batch_type, X_ll_fft_type, ll_segment_type, grid_blocks_type, &
              radial_interpolation_type, ri_matrix_of_q_type, ri_rs_kp_type, space_group_type, &
              d_lP_quadrature_grid_type, ri_rs_kp_release, ri_rs_translation_map_type, &
-             X_ll_fft_release
+             steep_exchange_type, X_ll_fft_release
 
    ! Fit coefficients Z_lP(q) and RI matrices of RI-RS with k-points
    TYPE ri_rs_kp_type
@@ -243,6 +246,31 @@ MODULE ri_rs_kp_types
       INTEGER              :: n_stored = 0
       LOGICAL              :: separate_gamma = .FALSE.
    END TYPE ri_rs_translation_map_type
+
+   ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
+   ! exactly, ϕ_μ = v_μ + h_μ, into a diffuse part v_μ (basis_set_AO of ri_rs, on the RI-RS grid) and
+   ! a steep part h_μ (basis_set_AO_steep). References to data of the caller, never released here.
+   TYPE steep_exchange_type
+      ! Fit coefficients Z_lP(q), q mesh, AO images, and the RI-RS grid, atoms and cell
+      TYPE(ri_rs_kp_type), POINTER              :: ri_rs_kp => NULL()
+      TYPE(ri_rs_env), POINTER                  :: ri_rs => NULL()
+      TYPE(mp_para_env_type), POINTER           :: para_env => NULL()
+      TYPE(gto_basis_set_p_type), POINTER       :: basis_set_AO_steep(:) => NULL()
+      ! AO functions μ of the i-th diffuse and of the i-th steep part; first and last AO function μ
+      ! of each atom
+      INTEGER, POINTER                          :: valence_aos(:) => NULL(), steep_aos(:) => NULL(), &
+                                                   i_ao_start_from_atom(:) => NULL(), &
+                                                   i_ao_end_from_atom(:) => NULL()
+      ! Orbital coefficients C_μn(k), indexed (k, spin), and number of occupied bands of each spin
+      TYPE(cp_cfm_type), POINTER                :: cfm_mo_coeff_kp(:, :) => NULL()
+      INTEGER, POINTER                          :: n_occ(:) => NULL()
+      ! k in units of the reciprocal lattice vectors: the k mesh N₁ x N₂ x N₃ of the density matrix
+      ! first, then the k points of a band structure
+      REAL(KIND=dp), POINTER                    :: xkp(:, :) => NULL()
+      INTEGER                                   :: mesh(3) = 0, nkp = 0
+      INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, unit_nr = -1
+      REAL(KIND=dp)                             :: spin_degeneracy = 0.0_dp, temperature = 0.0_dp
+   END TYPE steep_exchange_type
 
 CONTAINS
 

@@ -16,6 +16,7 @@ MODULE ri_rs_kp_setup
    USE kinds,                           ONLY: dp
    USE kpoint_types,                    ONLY: kpoint_create,&
                                               kpoint_type
+   USE mathlib,                         ONLY: inv_3x3
    USE ri_rs_ao_on_grid,                ONLY: compute_ao_and_ri_support_radii
    USE ri_rs_grid_setup,                ONLY: setup_ri_rs_grid
    USE ri_rs_kp_compute_Z_lP,           ONLY: compute_Z_lP_q
@@ -28,11 +29,16 @@ MODULE ri_rs_kp_setup
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_kp_setup'
 
-   PUBLIC :: eps_kpoint, full_k_mesh_of_scf, local_index_of_q_points_of_rank, indices_of_minus_q, &
-             ri_rs_kp_create
+   PUBLIC :: eps_equal_image_length, eps_kpoint, full_k_mesh_of_scf, &
+             local_index_of_q_points_of_rank, indices_of_minus_q, ri_rs_kp_create, &
+             supercell_images_of_cell
 
    ! Tolerance for a sum of fractional k-point coordinates to be a reciprocal lattice vector.
    REAL(KIND=dp), PARAMETER :: eps_kpoint = 1.0E-8_dp
+   ! Images q + G of a mesh point (or R + N·L of a cell) are equally short when their lengths
+   ! differ by less than eps_equal_image_length times the shortest length (at least 1 bohr⁻¹ or
+   ! 1 bohr), which also finds equal images in cells given with six or seven digits (0.866025).
+   REAL(KIND=dp), PARAMETER :: eps_equal_image_length = 1.0E-6_dp
 
 CONTAINS
 
@@ -243,5 +249,62 @@ CONTAINS
       kpoints%wkp(:) = 1.0_dp/REAL(kpoints%nkp, dp)
 
    END SUBROUTINE full_k_mesh_of_scf
+
+! **************************************************************************************************
+!> \brief Cartesian lattice vectors at which the zone integral of the Γ correction is taken for a
+!> cell R of the Born-von Karman supercell of the k mesh. The mesh sum and G(R) are periodic in the
+!> supercell, the zone integral is not. In 3D the cell is represented by its shortest images
+!> R + N L, which lie in the Wigner-Seitz supercell; cells on its boundary (always on even meshes)
+!> share their weight equally among all shortest images, so the correction keeps the point
+!> symmetry of the crystal. A 2D slab takes the cell R as it is.
+!> \param hmat lattice vectors a₁, a₂, a₃ as columns
+!> \param periodic 1 in the periodic directions, 0 else
+!> \param mesh N₁, N₂, N₃ of the k mesh
+!> \param cell integer lattice vector R of the cell
+!> \param cell_images Cartesian R + N L of the images
+!> \param cell_image_weights share of each image in the cell
+! **************************************************************************************************
+   SUBROUTINE supercell_images_of_cell(hmat, periodic, mesh, cell, cell_images, cell_image_weights)
+      REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
+      INTEGER, INTENT(IN)                                :: periodic(3), mesh(3), cell(3)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_images(:, :), cell_image_weights(:)
+
+      INTEGER                                            :: i_candidate, image(3), l1, l2, l3, &
+                                                            l_max(3)
+      LOGICAL, ALLOCATABLE                               :: shortest(:)
+      REAL(KIND=dp)                                      :: supercell(3, 3)
+      REAL(KIND=dp), ALLOCATABLE                         :: candidates(:, :), lengths(:)
+
+      IF (ALL(periodic == [1, 1, 0])) THEN
+         ALLOCATE (cell_images(3, 1), cell_image_weights(1))
+         cell_images(:, 1) = MATMUL(hmat, REAL(cell, dp))
+         cell_image_weights(1) = 1.0_dp
+         RETURN
+      END IF
+      ! the shortest R + N L has |N L| <= |R| + |N₁a₁|+|N₂a₂|+|N₃a₃|, also in a skewed cell
+      supercell(:, :) = hmat*SPREAD(REAL(mesh, dp), 1, 3)
+      l_max(:) = CEILING((NORM2(MATMUL(hmat, REAL(cell, dp))) + &
+                          SUM(NORM2(supercell, DIM=1)))*NORM2(inv_3x3(supercell), DIM=2))
+      ALLOCATE (candidates(3, PRODUCT(2*l_max + 1)), lengths(PRODUCT(2*l_max + 1)), &
+                shortest(PRODUCT(2*l_max + 1)))
+      i_candidate = 0
+      DO l1 = -l_max(1), l_max(1)
+         DO l2 = -l_max(2), l_max(2)
+            DO l3 = -l_max(3), l_max(3)
+               i_candidate = i_candidate + 1
+               image(:) = cell + mesh*[l1, l2, l3]
+               candidates(:, i_candidate) = MATMUL(hmat, REAL(image, dp))
+               lengths(i_candidate) = NORM2(candidates(:, i_candidate))
+            END DO
+         END DO
+      END DO
+      shortest(:) = lengths <= MINVAL(lengths) + eps_equal_image_length*MAX(1.0_dp, MINVAL(lengths))
+      ALLOCATE (cell_images(3, COUNT(shortest)), cell_image_weights(COUNT(shortest)))
+      cell_images(1, :) = PACK(candidates(1, :), shortest)
+      cell_images(2, :) = PACK(candidates(2, :), shortest)
+      cell_images(3, :) = PACK(candidates(3, :), shortest)
+      cell_image_weights(:) = 1.0_dp/REAL(COUNT(shortest), dp)
+      DEALLOCATE (candidates, lengths, shortest)
+   END SUBROUTINE supercell_images_of_cell
 
 END MODULE ri_rs_kp_setup
