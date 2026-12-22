@@ -156,7 +156,8 @@ CONTAINS
       REAL(KIND=dp)                                      :: charge_adjoint, madelung, &
                                                             madelung_shifted, &
                                                             madelung_shifted_strain(3, 3), &
-                                                            madelung_strain(3, 3)
+                                                            madelung_strain(3, 3), &
+                                                            zero_K_factor
       REAL(KIND=dp), ALLOCATABLE                         :: sigma_terms(:, :, :)
       TYPE(cp_3d_c_p_type), ALLOCATABLE                  :: one_centre_adjoint(:)
       TYPE(mp_para_env_type), POINTER                    :: env
@@ -184,6 +185,17 @@ CONTAINS
       CALL madelung_constant_of_bvk_supercell(steep_env, [0, 0, 0], madelung, madelung_strain)
       CALL madelung_constant_of_bvk_supercell(steep_env, shift_parity_of_q_mesh(steep_env), madelung_shifted, &
                                               madelung_shifted_strain)
+
+      ! The real-space one-centre terms contain the K = q + G = 0 component of the remainder
+      ! ρˢ_a - ĝ_a, 4π/K² (-K²/6) M = -(2π/3) M with its second moment M. On a Γ-centred q mesh
+      ! K = 0 is left out of all other terms, so it is subtracted:
+      !
+      !      Σˣ_pq(k) = Σˣ_pq(k) - 2π/(3 Ω N_k) [(S P M)_pq(k) + (M P S)_pq(k)]
+      !
+      zero_K_factor = 0.0_dp
+      IF (ALL(shift_parity_of_q_mesh(steep_env) == 0)) THEN
+         zero_K_factor = twopi/(3.0_dp*steep_env%ri_rs%cell%deth*REAL(n_kp_scf, dp))
+      END IF
 
       ! valence and steep functions of the atoms, the AO function μ of each, and the pairs
       ! (compensation Gaussian c of atom a, steep function h of atom a), ordered by c
@@ -281,8 +293,8 @@ CONTAINS
                                                  first_function_of_atom, &
                                                  own_coeff(:, :, :, ispin), coeff_occ, &
                                                  ch_function, ch_comp, sigma_terms(:, :, 1), &
-                                                 matrices, multipole_occ, multipole_own, &
-                                                 multipole_all_occ, one_centre_adjoint)
+                                                 matrices, multipole_occ, multipole_own, zero_K_factor, &
+                                                 multipole_all_occ, one_centre_adjoint, virial)
          CALL env%sum(multipole_occ)
          IF (PRESENT(dE_dR)) CALL env%sum(multipole_all_occ)
          ! the adjoints are allocated only for forces (absent otherwise)
@@ -422,15 +434,18 @@ CONTAINS
 !> \param matrices Σ_pq(k) = [G(k)† X G(k)]_pq is added, k of this rank (forces; zero size else)
 !> \param multipole_occ Σ_(λ valence) Q^c_hλ C_λm(k'), k' of this rank
 !> \param multipole_own Σ_λ Q^c_hλ C_λn(k), all λ, k of this rank
+!> \param zero_K_factor 2π/(3 Ω N_k), the factor of the K = 0 component; 0: not subtracted
 !> \param multipole_all_occ Σ_λ Q^c_hλ C_λm(k'), all λ, k' of this rank (forces)
 !> \param one_centre_adjoint forces: dE/dF_cλ(k) of E = s/2 Tr[D X(D)] for every atom, k of this
-!>        rank, is added: 2s/N_k Σ_(n occupied) [X G(k)]*_cn C_λn(k)
+!>        rank, is added: 2s/N_k Σ_(n occupied) [(X - zero_K_factor W) G(k)]*_cn C_λn(k)
+!> \param virial -dE/dε of the factor 1/Ω of the K = 0 component is added
 ! **************************************************************************************************
    SUBROUTINE one_centre_exchange_and_multipoles(steep_env, atom_positions, is_steep, &
                                                  first_function_of_atom, own_coeff, coeff_occ, &
                                                  ch_function, ch_comp, &
                                                  sigma_one_centre, matrices, multipole_occ, &
-                                                 multipole_own, multipole_all_occ, one_centre_adjoint)
+                                                 multipole_own, zero_K_factor, multipole_all_occ, &
+                                                 one_centre_adjoint, virial)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
       REAL(KIND=dp), INTENT(IN)                          :: atom_positions(:, :)
       LOGICAL, INTENT(IN)                                :: is_steep(:)
@@ -441,14 +456,17 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(INOUT)                    :: matrices(:, :, :), &
                                                             multipole_occ(:, :, :), &
                                                             multipole_own(:, :, :)
+      REAL(KIND=dp), INTENT(IN)                          :: zero_K_factor
       COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL          :: multipole_all_occ(:, :, :)
       TYPE(cp_3d_c_p_type), INTENT(INOUT), OPTIONAL      :: one_centre_adjoint(:)
+      REAL(KIND=dp), INTENT(INOUT), OPTIONAL             :: virial(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'one_centre_exchange_and_multipoles'
       REAL(KIND=dp), PARAMETER                           :: elements_per_batch = 1.0E7_dp
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: exchange_g(:, :), f_k(:, :, :), g(:, :), &
                                                             hard_complex(:, :), &
+                                                            moment_bands(:, :), moment_g(:, :), &
                                                             multipole_atom(:, :), &
                                                             multipole_columns(:, :)
       COMPLEX(KIND=dp), DIMENSION(:, :, :), POINTER      :: atom_adjoint
@@ -460,11 +478,12 @@ CONTAINS
                                                             used_cells(:)
       LOGICAL                                            :: forces
       LOGICAL, ALLOCATABLE                               :: is_hard(:)
-      REAL(KIND=dp)                                      :: adjoint_scale
+      REAL(KIND=dp)                                      :: adjoint_scale, zero_K_energy
       REAL(KIND=dp), ALLOCATABLE :: coulomb_kernel(:, :, :), density_matrix(:, :, :, :), &
          density_matrix_stacked(:, :), exchange(:, :, :, :), exchange_stacked(:, :), &
-         g_split(:, :), gaunt(:, :, :), hard(:, :), multipole_operator(:, :, :), &
-         radial_basis(:, :, :), radius(:), valence_cells(:, :, :), y(:, :)
+         g_split(:, :), gaunt(:, :, :), hard(:, :), moment_operator(:, :), &
+         multipole_operator(:, :, :), radial_basis(:, :, :), radius(:), valence_cells(:, :, :), &
+         y(:, :)
       TYPE(mp_para_env_type), POINTER                    :: env
 
       CALL timeset(routineN, handle)
@@ -600,7 +619,10 @@ CONTAINS
          ! Σ_n(k) = Re [G(k)† X G(k)]_nn, with real and imaginary part of G as columns of one real
          ! matrix;
          ! the k of a batch on the OpenMP threads
-         ALLOCATE (g_split(2*n_c, 2*n_mo), y(2*n_c, 2*n_mo), exchange_g(2*n_c, n_mo))
+         CALL second_moment_operator(n_c, n_rad, radial_basis, radius, moment_operator)
+         zero_K_energy = 0.0_dp
+         ALLOCATE (g_split(2*n_c, 2*n_mo), y(2*n_c, 2*n_mo), exchange_g(2*n_c, n_mo), &
+                   moment_g(2*n_c, n_mo), moment_bands(n_mo, n_mo))
          IF (forces) THEN
             IF (.NOT. ASSOCIATED(one_centre_adjoint(i_atom)%array)) THEN
                ALLOCATE (one_centre_adjoint(i_atom)%array(n_c, n_function, n_own))
@@ -617,8 +639,9 @@ CONTAINS
             !$OMP SHARED(adjoint_scale, atom_adjoint, atom_ch, exchange_stacked, f_k, first_k) &
             !$OMP SHARED(forces, hard_complex, matrices, multipole_columns, n_occ, own_kpoints) &
             !$OMP SHARED(multipole_own, n_c, n_ch_atom, n_function, n_k, n_mo, own_coeff) &
-            !$OMP SHARED(sigma_one_centre) &
-            !$OMP PRIVATE(exchange_g, g, g_split, i_kp, i_local, multipole_atom, y)
+            !$OMP SHARED(moment_operator, sigma_one_centre, zero_K_factor) &
+            !$OMP PRIVATE(exchange_g, g, g_split, i, i_kp, i_local, moment_bands, moment_g) &
+            !$OMP PRIVATE(multipole_atom, y) REDUCTION(+:zero_K_energy)
             DO i_k = 1, n_k
                i_local = first_k + i_k - 1
                i_kp = own_kpoints(i_local)
@@ -639,6 +662,26 @@ CONTAINS
                   CALL zgemm('C', 'N', n_mo, n_mo, 2*n_c, z_one, g, 2*n_c, exchange_g, 2*n_c, &
                              z_one, matrices(:, :, i_local), n_mo)
                END IF
+               ! K = 0 component: M_pq(k) = Σ_xy G_xp(k)* W_xy G_yq(k) of this atom; with the
+               ! coefficients of the bands, S P projects on the occupied bands
+               IF (zero_K_factor /= 0.0_dp) THEN
+                  CALL dgemm('N', 'N', 2*n_c, 2*n_mo, 2*n_c, 1.0_dp, moment_operator, 2*n_c, &
+                             g_split, 2*n_c, 0.0_dp, y, 2*n_c)
+                  moment_g(:, :) = CMPLX(y(:, 1:n_mo), y(:, n_mo + 1:), KIND=dp)
+                  CALL zgemm('C', 'N', n_mo, n_mo, 2*n_c, z_one, g, 2*n_c, moment_g, 2*n_c, z_zero, &
+                             moment_bands, n_mo)
+                  DO i = 1, n_occ
+                     sigma_one_centre(i, i_kp) = sigma_one_centre(i, i_kp) &
+                                                 - 2.0_dp*zero_K_factor*REAL(moment_bands(i, i), dp)
+                     zero_K_energy = zero_K_energy - zero_K_factor*REAL(moment_bands(i, i), dp)
+                     IF (SIZE(matrices) > 0) THEN
+                        matrices(:, i, i_local) = matrices(:, i, i_local) - zero_K_factor*moment_bands(:, i)
+                        matrices(i, :, i_local) = matrices(i, :, i_local) - zero_K_factor*moment_bands(i, :)
+                     END IF
+                  END DO
+                  ! dE/dG* of -s/N_k Σ_kn 2π/(3 Ω N_k) M_nn(k), with the factor adjoint_scale
+                  exchange_g(:, 1:n_occ) = exchange_g(:, 1:n_occ) - zero_K_factor*moment_g(:, 1:n_occ)
+               END IF
                IF (forces) THEN
                   CALL zgemm('N', 'T', n_c, n_function, n_occ, CMPLX(adjoint_scale, KIND=dp), &
                              CONJG(exchange_g(1:n_c, 1:n_occ)), n_c, own_coeff(:, :, i_local), &
@@ -656,8 +699,15 @@ CONTAINS
             DEALLOCATE (f_k)
          END DO
          DEALLOCATE (atom_ch, cells, density_matrix, density_matrix_stacked, exchange, exchange_g, &
-                     exchange_stacked, g, g_split, hard_complex, multipole_atom, multipole_columns, &
-                     multipole_operator, valence_cells, y)
+                     exchange_stacked, g, g_split, hard_complex, moment_bands, moment_g, &
+                     moment_operator, multipole_atom, multipole_columns, multipole_operator, &
+                     valence_cells, y)
+         ! E = s/N_k Σ_kn (-2π/(3 Ω N_k) M_nn(k)) and dE/dε = -E δ_ab from 1/Ω; virial = -dE/dε
+         IF (PRESENT(virial)) THEN
+            DO i = 1, 3
+               virial(i, i) = virial(i, i) + 0.5_dp*adjoint_scale*zero_K_energy
+            END DO
+         END IF
       END DO
 
       CALL timestop(handle)
@@ -3216,5 +3266,47 @@ CONTAINS
       END DO
       DEALLOCATE (k_cartesian)
    END SUBROUTINE bloch_phases_of_shortest_images
+
+! **************************************************************************************************
+!> \brief Second moment of the remainder ρˢ_a - ĝ_a of a pair density of atom a as a matrix of the
+!>        one-centre functions of its two factors,
+!>
+!>           M = ∫ d³r r² [ρˢ_a(r) - ĝ_a(r)] = Σ_xy G_x* W_xy G_y,
+!>           W_lmp,lmp' = ∫ dr r² u_lp(r) [r² - 3/(2α)] u_lp'(r),
+!>
+!>        where 3/(2α) is the second moment of the compensation Gaussian of unit charge (exponent
+!>        α). G has the diffuse functions first, then the steep functions of the atom; W is zero
+!>        between two diffuse functions, whose products are not part of ρˢ_a.
+!> \param n_c number of one-centre functions of the atom
+!> \param n_rad number of radial basis functions of l
+!> \param radial_basis u_lp(r_i)
+!> \param radius r_i
+!> \param moment_operator W, twice as large as the number of one-centre functions
+! **************************************************************************************************
+   SUBROUTINE second_moment_operator(n_c, n_rad, radial_basis, radius, moment_operator)
+      INTEGER, INTENT(IN)                                :: n_c, n_rad(0:)
+      REAL(KIND=dp), INTENT(IN)                          :: radial_basis(:, :, 0:), radius(:)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: moment_operator(:, :)
+
+      INTEGER                                            :: first, l, last, m
+      REAL(KIND=dp)                                      :: weight(SIZE(radius))
+      REAL(KIND=dp), ALLOCATABLE                         :: w_l(:, :)
+
+      ALLOCATE (moment_operator(2*n_c, 2*n_c), SOURCE=0.0_dp)
+      weight(:) = LOG(radius(2)/radius(1))*radius**3*(radius**2 - 1.5_dp/compensation_exponent)
+      first = 1
+      DO l = 0, l_one_centre
+         w_l = MATMUL(TRANSPOSE(radial_basis(:, 1:n_rad(l), l)*SPREAD(weight, 2, n_rad(l))), &
+                      radial_basis(:, 1:n_rad(l), l))
+         DO m = -l, l
+            last = first + n_rad(l) - 1
+            moment_operator(n_c + first:n_c + last, first:last) = w_l
+            moment_operator(first:last, n_c + first:n_c + last) = w_l
+            moment_operator(n_c + first:n_c + last, n_c + first:n_c + last) = w_l
+            first = last + 1
+         END DO
+      END DO
+
+   END SUBROUTINE second_moment_operator
 
 END MODULE ri_rs_kp_steep_exchange
