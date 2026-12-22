@@ -69,6 +69,12 @@ MODULE constraint
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'constraint'
    INTEGER, PARAMETER, PRIVATE :: Max_Shake_Iter = 1000
+   ! With a cell that changes, constraints that contradict each other would be iterated forever. Large, since slowly
+   ! converging runs were not limited before
+   INTEGER, PARAMETER, PRIVATE :: Max_Roll_Iter = 100000
+   CHARACTER(LEN=*), PARAMETER, PRIVATE :: roll_not_converged = &
+                                  "The constraints cannot be fulfilled while the cell changes. FIXED_ATOMS move with the cell, "// &
+                                          "which can contradict fixed distances. If nothing contradicts, increase BAROSTAT%TIMECON."
 
 CONTAINS
 
@@ -117,7 +123,7 @@ CONTAINS
                                                             nvsitecon
       LOGICAL                                            :: do_ext_constraint
       REAL(KIND=dp)                                      :: int_max_sigma, max_sigma
-      REAL(KIND=dp), DIMENSION(SIZE(pos, 2))             :: imass
+      REAL(KIND=dp), DIMENSION(3, SIZE(pos, 2))          :: imass
       TYPE(colvar_counters)                              :: ncolv
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
       TYPE(molecule_type), POINTER                       :: molecule
@@ -149,13 +155,13 @@ CONTAINS
                   ishake_int = ishake_int + 1
                   ! 3x3
                   IF (n3x3con /= 0) THEN
-                     CALL shake_3x3_int(molecule, particle_set, pos, vel, dt, ishake_int, &
-                                        int_max_sigma)
+                     CALL shake_3x3_int(molecule, pos, vel, dt, ishake_int, &
+                                        imass, int_max_sigma)
                   END IF
                   ! 4x6
                   IF (n4x6con /= 0) THEN
-                     CALL shake_4x6_int(molecule, particle_set, pos, vel, dt, ishake_int, &
-                                        int_max_sigma)
+                     CALL shake_4x6_int(molecule, pos, vel, dt, ishake_int, &
+                                        imass, int_max_sigma)
                   END IF
                   ! Collective Variables
                   IF (ncolv%ntot /= 0) THEN
@@ -176,13 +182,13 @@ CONTAINS
             CALL update_temporary_set(group, pos=pos, vel=vel)
             ! 3x3
             IF (gci%ng3x3 /= 0) THEN
-               CALL shake_3x3_ext(gci, particle_set, pos, vel, dt, ishake_ext, &
-                                  max_sigma)
+               CALL shake_3x3_ext(gci, pos, vel, dt, ishake_ext, &
+                                  imass, max_sigma)
             END IF
             ! 4x6
             IF (gci%ng4x6 /= 0) THEN
-               CALL shake_4x6_ext(gci, particle_set, pos, vel, dt, ishake_ext, &
-                                  max_sigma)
+               CALL shake_4x6_ext(gci, pos, vel, dt, ishake_ext, &
+                                  imass, max_sigma)
             END IF
             ! Collective Variables
             IF (gci%ncolv%ntot /= 0) THEN
@@ -250,7 +256,7 @@ CONTAINS
                                                             nconstraint, nkind, nmol_per_kind
       LOGICAL                                            :: do_ext_constraint
       REAL(KIND=dp)                                      :: int_max_sigma, max_sigma
-      REAL(KIND=dp), DIMENSION(SIZE(vel, 2))             :: imass
+      REAL(KIND=dp), DIMENSION(3, SIZE(vel, 2))          :: imass
       TYPE(colvar_counters)                              :: ncolv
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
       TYPE(molecule_type), POINTER                       :: molecule
@@ -281,11 +287,11 @@ CONTAINS
                   irattle_int = irattle_int + 1
                   ! 3x3
                   IF (n3x3con /= 0) THEN
-                     CALL rattle_3x3_int(molecule, particle_set, vel, dt)
+                     CALL rattle_3x3_int(molecule, particle_set, vel, dt, imass)
                   END IF
                   ! 4x6
                   IF (n4x6con /= 0) THEN
-                     CALL rattle_4x6_int(molecule, particle_set, vel, dt)
+                     CALL rattle_4x6_int(molecule, particle_set, vel, dt, imass)
                   END IF
                   ! Collective Variables
                   IF (ncolv%ntot /= 0) THEN
@@ -302,11 +308,11 @@ CONTAINS
             CALL update_temporary_set(group, vel=vel)
             ! 3x3
             IF (gci%ng3x3 /= 0) THEN
-               CALL rattle_3x3_ext(gci, particle_set, vel, dt)
+               CALL rattle_3x3_ext(gci, particle_set, vel, dt, imass)
             END IF
             ! 4x6
             IF (gci%ng4x6 /= 0) THEN
-               CALL rattle_4x6_ext(gci, particle_set, vel, dt)
+               CALL rattle_4x6_ext(gci, particle_set, vel, dt, imass)
             END IF
             ! Collective Variables
             IF (gci%ncolv%ntot /= 0) THEN
@@ -377,7 +383,7 @@ CONTAINS
       LOGICAL                                            :: do_ext_constraint, dump_lm
       REAL(KIND=dp)                                      :: int_max_sigma, max_sigma, shake_tol
       REAL(KIND=dp), DIMENSION(3, 3)                     :: r_shake, v_shake
-      REAL(KIND=dp), DIMENSION(SIZE(pos, 2))             :: imass
+      REAL(KIND=dp), DIMENSION(3, SIZE(pos, 2))          :: imass
       TYPE(colvar_counters)                              :: ncolv
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
       TYPE(molecule_type), POINTER                       :: molecule
@@ -395,6 +401,7 @@ CONTAINS
       ishake_ext = 0
       max_sigma = -1.0E+10_dp
       Shake_Inter_Loop: DO WHILE (ABS(max_sigma) >= shake_tol)
+         IF (ishake_ext == Max_Roll_Iter) CPABORT(roll_not_converged)
          max_sigma = 0.0_dp
          ishake_ext = ishake_ext + 1
          ! Intramolecular Constraints
@@ -411,17 +418,18 @@ CONTAINS
                ishake_int = MERGE(0, 1, ishake_ext == 1 .OR. .NOT. gci%joint_colvar_checks)
                int_max_sigma = -1.0E+10_dp
                Shake_Roll_Intra_Loop: DO WHILE (ABS(int_max_sigma) >= shake_tol)
+                  IF (ishake_int == Max_Roll_Iter) CPABORT(roll_not_converged)
                   int_max_sigma = 0.0_dp
                   ishake_int = ishake_int + 1
                   ! 3x3
                   IF (n3x3con /= 0) THEN
-                     CALL shake_roll_3x3_int(molecule, particle_set, pos, vel, r_shake, &
-                                             v_shake, dt, ishake_int, int_max_sigma)
+                     CALL shake_roll_3x3_int(molecule, pos, vel, r_shake, &
+                                             v_shake, dt, ishake_int, imass, int_max_sigma)
                   END IF
                   ! 4x6
                   IF (n4x6con /= 0) THEN
-                     CALL shake_roll_4x6_int(molecule, particle_set, pos, vel, r_shake, &
-                                             dt, ishake_int, int_max_sigma)
+                     CALL shake_roll_4x6_int(molecule, pos, vel, r_shake, &
+                                             dt, ishake_int, imass, int_max_sigma)
                   END IF
                   ! Collective Variables
                   IF (ncolv%ntot /= 0) THEN
@@ -442,13 +450,13 @@ CONTAINS
             CALL update_temporary_set(group, pos=pos, vel=vel)
             ! 3x3
             IF (gci%ng3x3 /= 0) THEN
-               CALL shake_roll_3x3_ext(gci, particle_set, pos, vel, r_shake, &
-                                       v_shake, dt, ishake_ext, max_sigma)
+               CALL shake_roll_3x3_ext(gci, pos, vel, r_shake, &
+                                       v_shake, dt, ishake_ext, imass, max_sigma)
             END IF
             ! 4x6
             IF (gci%ng4x6 /= 0) THEN
-               CALL shake_roll_4x6_ext(gci, particle_set, pos, vel, r_shake, &
-                                       dt, ishake_ext, max_sigma)
+               CALL shake_roll_4x6_ext(gci, pos, vel, r_shake, &
+                                       dt, ishake_ext, imass, max_sigma)
             END IF
             ! Collective Variables
             IF (gci%ncolv%ntot /= 0) THEN
@@ -524,7 +532,7 @@ CONTAINS
       LOGICAL                                            :: do_ext_constraint, dump_lm
       REAL(KIND=dp)                                      :: int_max_sigma, max_sigma, rattle_tol
       REAL(KIND=dp), DIMENSION(3, 3)                     :: r_rattle
-      REAL(KIND=dp), DIMENSION(SIZE(vel, 2))             :: imass
+      REAL(KIND=dp), DIMENSION(3, SIZE(vel, 2))          :: imass
       TYPE(colvar_counters)                              :: ncolv
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
       TYPE(molecule_type), POINTER                       :: molecule
@@ -543,6 +551,7 @@ CONTAINS
       irattle_ext = 0
       max_sigma = -1.0E+10_dp
       Rattle_Inter_Loop: DO WHILE (ABS(max_sigma) >= rattle_tol)
+         IF (irattle_ext == Max_Roll_Iter) CPABORT(roll_not_converged)
          max_sigma = 0.0_dp
          irattle_ext = irattle_ext + 1
          ! Intramolecular Constraints
@@ -559,17 +568,18 @@ CONTAINS
                int_max_sigma = -1.0E+10_dp
                irattle_int = MERGE(0, 1, irattle_ext == 1 .OR. .NOT. gci%joint_colvar_checks)
                Rattle_Roll_Intramolecular: DO WHILE (ABS(int_max_sigma) >= rattle_tol)
+                  IF (irattle_int == Max_Roll_Iter) CPABORT(roll_not_converged)
                   int_max_sigma = 0.0_dp
                   irattle_int = irattle_int + 1
                   ! 3x3
                   IF (n3x3con /= 0) THEN
                      CALL rattle_roll_3x3_int(molecule, particle_set, vel, r_rattle, dt, &
-                                              veps)
+                                              veps, imass)
                   END IF
                   ! 4x6
                   IF (n4x6con /= 0) THEN
                      CALL rattle_roll_4x6_int(molecule, particle_set, vel, r_rattle, dt, &
-                                              veps)
+                                              veps, imass)
                   END IF
                   ! Collective Variables
                   IF (ncolv%ntot /= 0) THEN
@@ -587,12 +597,12 @@ CONTAINS
             ! 3x3
             IF (gci%ng3x3 /= 0) THEN
                CALL rattle_roll_3x3_ext(gci, particle_set, vel, r_rattle, dt, &
-                                        veps)
+                                        veps, imass)
             END IF
             ! 4x6
             IF (gci%ng4x6 /= 0) THEN
                CALL rattle_roll_4x6_ext(gci, particle_set, vel, r_rattle, dt, &
-                                        veps)
+                                        veps, imass)
             END IF
             ! Collective Variables
             IF (gci%ncolv%ntot /= 0) THEN
@@ -634,7 +644,7 @@ CONTAINS
       TYPE(particle_type), POINTER                       :: particle_set(:)
       TYPE(cell_type), POINTER                           :: cell
       CLASS(mp_comm_type), INTENT(IN)                    :: group
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: pos(:, :), vel(:, :), rmat(:, :), &
                                                             veps(:, :)
