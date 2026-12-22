@@ -146,6 +146,7 @@ CONTAINS
                   END IF
                END DO
             END DO
+            npt_info(:, :)%v = 0.5_dp*(npt_info(:, :)%v + TRANSPOSE(npt_info(:, :)%v))
             CALL section_vals_val_get(work_section, "MASS%_DEFAULT_KEYWORD_", r_vals=buffer)
             ind = 0
             DO i = 1, SIZE(npt_info, 1)
