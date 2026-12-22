@@ -63,4 +63,9 @@
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3713048692},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0556768071}
 ]
+# RPA with the orbitals of a Hartree-Fock SCF with HF%RI_RS: E^EXX agrees with the HFX energy of the SCF (-0.83121 Ha)
+"12_RIRS_RPA_HF_periodic_H2_odd_k.inp"                = [
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8311784348},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0321772496}
+]
 #EOF

@@ -2654,6 +2654,8 @@ CONTAINS
       INTEGER                                            :: i_img, i_spin, irep
 
       DO irep = 1, SIZE(x_data, 1)
+         ! HF%RI_RS computes the exchange matrix from the full density matrix in every KS build
+         IF (.NOT. ASSOCIATED(x_data(irep, 1)%ri_data)) CYCLE
          DO i_img = 1, SIZE(x_data(irep, 1)%ri_data%ks_t, 2)
             DO i_spin = 1, SIZE(x_data(irep, 1)%ri_data%ks_t, 1)
                CALL dbt_clear(x_data(irep, 1)%ri_data%ks_t(i_spin, i_img))
