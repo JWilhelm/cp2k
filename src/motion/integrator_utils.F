@@ -741,7 +741,7 @@ CONTAINS
       IF (first) THEN
          CALL update_pv(gci, simpar, atomic_kind_set, vel, particle_set, &
                         local_molecules, molecule_set, molecule_kind_set, &
-                        local_particles, kin, pv_kin, virial, para_env)
+                        local_particles, kin, pv_kin, cell, virial, para_env)
          CALL update_veps(cell, npt, simpar, pv_kin, kin, virial, infree)
 
       END IF
@@ -787,6 +787,7 @@ CONTAINS
 !> \param local_particles ...
 !> \param kin ...
 !> \param pv_kin ...
+!> \param cell ...
 !> \param virial ...
 !> \param int_group ...
 !> \par History
@@ -795,7 +796,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE update_pv_particle_set(gci, simpar, atomic_kind_set, particle_set, &
                                      local_molecules, molecule_set, molecule_kind_set, &
-                                     local_particles, kin, pv_kin, virial, int_group)
+                                     local_particles, kin, pv_kin, cell, virial, int_group)
       TYPE(global_constraint_type), POINTER              :: gci
       TYPE(simpar_type), INTENT(IN)                      :: simpar
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind_set(:)
@@ -806,6 +807,7 @@ CONTAINS
       TYPE(distribution_1d_type), POINTER                :: local_particles
       REAL(KIND=dp), INTENT(OUT)                         :: kin
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(OUT)        :: pv_kin
+      TYPE(cell_type), POINTER                           :: cell
       TYPE(virial_type), INTENT(INOUT)                   :: virial
       CLASS(mp_comm_type), INTENT(IN)                    :: int_group
 
@@ -841,7 +843,7 @@ CONTAINS
       IF (simpar%constraint) CALL pv_constraint(gci, local_molecules, &
                                                 molecule_set, &
                                                 molecule_kind_set, &
-                                                particle_set, virial, &
+                                                particle_set, cell, virial, &
                                                 int_group)
 
    END SUBROUTINE update_pv_particle_set
@@ -860,6 +862,7 @@ CONTAINS
 !> \param local_particles ...
 !> \param kin ...
 !> \param pv_kin ...
+!> \param cell ...
 !> \param virial ...
 !> \param int_group ...
 !> \par History
@@ -868,7 +871,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE update_pv_velocity(gci, simpar, atomic_kind_set, vel, particle_set, &
                                  local_molecules, molecule_set, molecule_kind_set, &
-                                 local_particles, kin, pv_kin, virial, int_group)
+                                 local_particles, kin, pv_kin, cell, virial, int_group)
       TYPE(global_constraint_type), POINTER              :: gci
       TYPE(simpar_type), INTENT(IN)                      :: simpar
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind_set(:)
@@ -880,6 +883,7 @@ CONTAINS
       TYPE(distribution_1d_type), POINTER                :: local_particles
       REAL(KIND=dp), INTENT(OUT)                         :: kin
       REAL(KIND=dp), DIMENSION(:, :), INTENT(OUT)        :: pv_kin
+      TYPE(cell_type), POINTER                           :: cell
       TYPE(virial_type), INTENT(INOUT)                   :: virial
       CLASS(mp_comm_type), INTENT(IN)                    :: int_group
 
@@ -913,7 +917,7 @@ CONTAINS
       IF (simpar%constraint) CALL pv_constraint(gci, local_molecules, &
                                                 molecule_set, &
                                                 molecule_kind_set, &
-                                                particle_set, virial, &
+                                                particle_set, cell, virial, &
                                                 int_group)
 
    END SUBROUTINE update_pv_velocity
