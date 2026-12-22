@@ -674,9 +674,13 @@ CONTAINS
                      sigma_one_centre(i, i_kp) = sigma_one_centre(i, i_kp) &
                                                  - 2.0_dp*zero_K_factor*REAL(moment_bands(i, i), dp)
                      zero_K_energy = zero_K_energy - zero_K_factor*REAL(moment_bands(i, i), dp)
+                     ! forces: the energy -zero_K_factor Σ_n M_nn of orthonormal bands has no explicit
+                     ! overlap S, whose derivative would be a second term: the occupied-occupied block
+                     ! M_pq is subtracted once, the occupied-empty block and its adjoint once each
                      IF (SIZE(matrices) > 0) THEN
                         matrices(:, i, i_local) = matrices(:, i, i_local) - zero_K_factor*moment_bands(:, i)
-                        matrices(i, :, i_local) = matrices(i, :, i_local) - zero_K_factor*moment_bands(i, :)
+                        matrices(i, n_occ + 1:, i_local) = matrices(i, n_occ + 1:, i_local) - &
+                                                           zero_K_factor*moment_bands(i, n_occ + 1:)
                      END IF
                   END DO
                   ! dE/dG* of -s/N_k Σ_kn 2π/(3 Ω N_k) M_nn(k), with the factor adjoint_scale
@@ -3296,8 +3300,9 @@ CONTAINS
       weight(:) = LOG(radius(2)/radius(1))*radius**3*(radius**2 - 1.5_dp/compensation_exponent)
       first = 1
       DO l = 0, l_one_centre
-         w_l = MATMUL(TRANSPOSE(radial_basis(:, 1:n_rad(l), l)*SPREAD(weight, 2, n_rad(l))), &
-                      radial_basis(:, 1:n_rad(l), l))
+         ALLOCATE (w_l(n_rad(l), n_rad(l)))
+         w_l(:, :) = MATMUL(TRANSPOSE(radial_basis(:, 1:n_rad(l), l)*SPREAD(weight, 2, n_rad(l))), &
+                            radial_basis(:, 1:n_rad(l), l))
          DO m = -l, l
             last = first + n_rad(l) - 1
             moment_operator(n_c + first:n_c + last, first:last) = w_l
@@ -3305,6 +3310,7 @@ CONTAINS
             moment_operator(n_c + first:n_c + last, n_c + first:n_c + last) = w_l
             first = last + 1
          END DO
+         DEALLOCATE (w_l)
       END DO
 
    END SUBROUTINE second_moment_operator
