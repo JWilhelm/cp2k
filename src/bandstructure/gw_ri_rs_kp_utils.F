@@ -73,12 +73,11 @@ MODULE gw_ri_rs_kp_utils
         compute_K_q_from_metric_and_coulomb, compute_metric_inverse_at_q_zero, &
         coulomb_matrix_from_K_q, coulomb_of_ri_functions_and_compensation_gaussians, &
         coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
-        hermitian_columns_from_real, &
-        image_weights_of_ll, library_bytes, ll_batch_cols, ll_images_at_k_points, ll_images_batch, &
-        mo_coefficients_of_rank, neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, &
-        project_ri_matrix_to_X_ll, real_bytes, regularized_inverse_eigenvalues, &
-        ri_columns_per_batch, ri_matrix_of_q_type, ri_rs_kp_create, ri_rs_kp_release, &
-        unpack_ll_columns, write_ri_rs_progress
+        hermitian_columns_from_real, image_weights_of_ll, library_bytes, ll_batch_cols, &
+        ll_images_at_k_points, ll_images_batch, mo_coefficients_of_rank, &
+        neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, &
+        real_bytes, regularized_inverse_eigenvalues, ri_columns_per_batch, ri_matrix_of_q_type, &
+        ri_rs_kp_create, ri_rs_kp_release, unpack_ll_columns, write_ri_rs_progress
 
 !$ USE omp_lib, ONLY: omp_get_max_threads, omp_get_thread_num
 #include "../base/base_uses.f90"

@@ -2345,7 +2345,8 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT)                         :: f(:, :, :)
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: f_gradient(:, :, :)
 
-      INTEGER                                            :: first_point, i_atom, i_function, n_function
+      INTEGER                                            :: first_point, i_atom, i_function, &
+                                                            n_function
       REAL(KIND=dp)                                      :: separation(3)
       REAL(KIND=dp), ALLOCATABLE                         :: dphi(:, :, :), phi(:, :)
 
