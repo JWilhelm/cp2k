@@ -170,16 +170,11 @@ MODULE gw_utils
                                               distribution_3d_create,&
                                               distribution_3d_type,&
                                               neighbor_list_3c_type
-   USE ri_rs_api,                       ONLY: build_3c_integral_block,&
-                                              eps_pseudo_inverse,&
-                                              local_complex_power,&
-                                              min_screening_exponent,&
-                                              read_ri_rs_input,&
-                                              ri_2c_matrix_gamma,&
-                                              ri_rs_set_basis_and_parallel_environment,&
-                                              set_ri_rs_gamma_ri_metric,&
-                                              set_ri_rs_kp_defaults,&
-                                              split_ao_functions_into_diffuse_and_steep_parts
+   USE ri_rs_api,                       ONLY: &
+        build_3c_integral_block, eps_pseudo_inverse, local_complex_power, min_screening_exponent, &
+        read_ri_rs_input, read_separating_exponents, ri_2c_matrix_gamma, &
+        ri_rs_set_basis_and_parallel_environment, set_ri_rs_gamma_ri_metric, &
+        set_ri_rs_kp_defaults, split_ao_functions_into_diffuse_and_steep_parts
    USE rpa_gw,                          ONLY: continuation_pade
    USE rpa_gw_im_time_util,             ONLY: build_ao_propagator
    USE scf_control_types,               ONLY: scf_control_type
@@ -213,7 +208,6 @@ MODULE gw_utils
    ! grid points per order of magnitude of the energy range: numerically stable weights of the
    ! minimax Fourier integration
    INTEGER, PARAMETER, PRIVATE :: num_points_per_magnitude = 200
-
 
 CONTAINS
 
@@ -472,9 +466,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_gw_input_parameters'
 
-      INTEGER                                            :: handle, n_l
+      INTEGER                                            :: handle
       LOGICAL                                            :: cutoff_ri_explicit, do_evgw0
-      REAL(KIND=dp), DIMENSION(:), POINTER               :: threshold_per_l
       TYPE(section_vals_type), POINTER                   :: auto_ri_sec, chi_sec, cohsex_sec, &
                                                             evgw0_sec, gw_sec, input, ri_rs_sec, &
                                                             rtbse_sec
@@ -525,11 +518,7 @@ CONTAINS
       CALL section_vals_val_get(cohsex_sec, "SCALE_OCC", r_val=bs_env%cohsex_scale_occ)
       CALL section_vals_val_get(cohsex_sec, "SCALE_VIRT", r_val=bs_env%cohsex_scale_virt)
       CALL section_vals_val_get(chi_sec, "FROZEN_CORE_BELOW_VBM", r_val=bs_env%frozen_core_below_vbm)
-      CALL section_vals_val_get(chi_sec, "SEPARATE_CORE_VALENCE_BASIS", r_vals=threshold_per_l)
-      ! one value per l = 0, 1, ...; the last value holds for all higher l
-      n_l = MIN(SIZE(threshold_per_l), SIZE(bs_env%core_valence_exponent_threshold))
-      bs_env%core_valence_exponent_threshold(0:n_l - 1) = threshold_per_l(1:n_l)
-      bs_env%core_valence_exponent_threshold(n_l:) = threshold_per_l(n_l)
+      CALL read_separating_exponents(chi_sec, bs_env%core_valence_exponent_threshold)
       CALL read_ri_rs_input(bs_env%ri_rs, ri_rs_sec)
       ! k points: set_ri_rs_kp_defaults
       IF (bs_env%ri_rs%tikhonov < 0.0_dp .AND. bs_env%gw_implementation /= ri_rs_kp) THEN

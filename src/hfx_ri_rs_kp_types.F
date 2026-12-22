@@ -11,7 +11,8 @@
 ! **************************************************************************************************
 MODULE hfx_ri_rs_kp_types
    USE auto_ri_types,                   ONLY: auto_ri_type
-   USE basis_set_types,                 ONLY: gto_basis_set_p_type
+   USE basis_set_types,                 ONLY: deallocate_gto_basis_set,&
+                                              gto_basis_set_p_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
    USE cp_dbcsr_operations,             ONLY: dbcsr_deallocate_matrix_set
    USE cp_fm_struct,                    ONLY: cp_fm_struct_release,&
@@ -23,7 +24,8 @@ MODULE hfx_ri_rs_kp_types
                                               X_ll_fft_type,&
                                               ri_matrix_of_q_type,&
                                               ri_rs_kp_release,&
-                                              ri_rs_kp_type
+                                              ri_rs_kp_type,&
+                                              steep_exchange_type
    USE ri_rs_types,                     ONLY: ri_rs_env,&
                                               ri_rs_release
 #include "./base/base_uses.f90"
@@ -108,6 +110,20 @@ MODULE hfx_ri_rs_kp_types
       REAL(KIND=dp), ALLOCATABLE                         :: supercell_weights(:)
       ! cell s·R of every image block in units of the cell vectors, indexed (1:3, block)
       REAL(KIND=dp), ALLOCATABLE                         :: block_cells(:, :)
+      ! first and last AO ϕ_μ of every atom
+      INTEGER, ALLOCATABLE                               :: i_ao_start_from_atom(:), &
+                                                            i_ao_end_from_atom(:)
+      ! All-electron basis sets: diffuse and steep parts ϕ_μ = v_μ + h_μ of the AOs (allocated only
+      ! with exponents above HF%RI_RS%SEPARATE_CORE_VALENCE_BASIS). The RI-RS grid, ao_on_grid and
+      ! the AUTO_RI basis then have the diffuse parts only, valence_aos(i) is the AO μ of the i-th
+      TYPE(gto_basis_set_p_type), ALLOCATABLE            :: basis_set_AO_valence(:), &
+                                                            basis_set_AO_steep(:)
+      INTEGER, ALLOCATABLE                               :: valence_aos(:), steep_aos(:)
+      TYPE(steep_exchange_type)                          :: steep_exchange = steep_exchange_type()
+      ! potential W_lc(q) of the compensation Gaussians c of the steep parts at the grid points l of
+      ! this rank, the first of which is first_own_point, indexed (l, c, q)
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: potential_of_compensation(:, :, :)
+      INTEGER                                            :: first_own_point = 0
    END TYPE hfx_ri_rs_kp_type
 
 CONTAINS
@@ -138,6 +154,15 @@ CONTAINS
       END IF
       IF (ASSOCIATED(ri_rs_hfx%density_matrix_images)) THEN
          CALL dbcsr_deallocate_matrix_set(ri_rs_hfx%density_matrix_images)
+      END IF
+      IF (ALLOCATED(ri_rs_hfx%basis_set_AO_valence)) THEN
+         DO i = 1, SIZE(ri_rs_hfx%basis_set_AO_valence)
+            CALL deallocate_gto_basis_set(ri_rs_hfx%basis_set_AO_valence(i)%gto_basis_set)
+            CALL deallocate_gto_basis_set(ri_rs_hfx%basis_set_AO_steep(i)%gto_basis_set)
+         END DO
+      END IF
+      IF (ASSOCIATED(ri_rs_hfx%steep_exchange%one_centre_expansions)) THEN
+         DEALLOCATE (ri_rs_hfx%steep_exchange%one_centre_expansions)
       END IF
       IF (ASSOCIATED(ri_rs_hfx%basis_set_AO)) DEALLOCATE (ri_rs_hfx%basis_set_AO)
       IF (ASSOCIATED(ri_rs_hfx%basis_set_RI)) DEALLOCATE (ri_rs_hfx%basis_set_RI)

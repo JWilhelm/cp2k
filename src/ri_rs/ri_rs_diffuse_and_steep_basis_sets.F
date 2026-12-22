@@ -18,6 +18,8 @@ MODULE ri_rs_diffuse_and_steep_basis_sets
                                               gto_basis_set_p_type,&
                                               gto_basis_set_type,&
                                               init_cphi_and_sphi
+   USE input_section_types,             ONLY: section_vals_type,&
+                                              section_vals_val_get
    USE kinds,                           ONLY: dp
    USE mathlib,                         ONLY: get_pseudo_inverse_diag
    USE particle_types,                  ONLY: particle_type
@@ -28,13 +30,60 @@ MODULE ri_rs_diffuse_and_steep_basis_sets
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_diffuse_and_steep_basis_sets'
 
-   PUBLIC :: eps_pseudo_inverse, split_ao_functions_into_diffuse_and_steep_parts
+   PUBLIC :: eps_pseudo_inverse, has_steep_primitives, read_separating_exponents, &
+             split_ao_functions_into_diffuse_and_steep_parts
 
    ! eigenvalues of overlap matrices below this are left out of their pseudo-inverse (all-electron GW,
    ! diffuse parts of the AO functions)
    REAL(KIND=dp), PARAMETER :: eps_pseudo_inverse = 1.0E-10_dp
 
 CONTAINS
+
+! **************************************************************************************************
+!> \brief Reads SEPARATE_CORE_VALENCE_BASIS: one exponent per angular momentum l = 0, 1, ...; the
+!>        last value holds for all higher l
+!> \param section input section with the keyword
+!> \param separating_exponent largest exponent (bohr⁻²) of a diffuse primitive for each l
+! **************************************************************************************************
+   SUBROUTINE read_separating_exponents(section, separating_exponent)
+      TYPE(section_vals_type), POINTER                   :: section
+      REAL(KIND=dp), INTENT(OUT)                         :: separating_exponent(0:)
+
+      INTEGER                                            :: n_l
+      REAL(KIND=dp), DIMENSION(:), POINTER               :: values
+
+      CALL section_vals_val_get(section, "SEPARATE_CORE_VALENCE_BASIS", r_vals=values)
+      n_l = MIN(SIZE(values), SIZE(separating_exponent))
+      separating_exponent(0:n_l - 1) = values(1:n_l)
+      separating_exponent(n_l:) = values(n_l)
+
+   END SUBROUTINE read_separating_exponents
+
+! **************************************************************************************************
+!> \brief A basis set has a primitive with an exponent above the separating exponent of its l
+!> \param basis_set_AO AO basis set of each element
+!> \param separating_exponent largest exponent (bohr⁻²) of a diffuse primitive for each l
+!> \return ...
+! **************************************************************************************************
+   FUNCTION has_steep_primitives(basis_set_AO, separating_exponent) RESULT(has_steep)
+      TYPE(gto_basis_set_p_type), INTENT(IN)             :: basis_set_AO(:)
+      REAL(KIND=dp), INTENT(IN)                          :: separating_exponent(0:)
+      LOGICAL                                            :: has_steep
+
+      INTEGER                                            :: ikind, iset
+
+      has_steep = .FALSE.
+      DO ikind = 1, SIZE(basis_set_AO)
+         ASSOCIATE (basis => basis_set_AO(ikind)%gto_basis_set)
+            DO iset = 1, basis%nset
+               has_steep = has_steep .OR. &
+                           ANY(basis%zet(1:basis%npgf(iset), iset) > &
+                               MINVAL(separating_exponent(basis%lmin(iset):basis%lmax(iset))))
+            END DO
+         END ASSOCIATE
+      END DO
+
+   END FUNCTION has_steep_primitives
 
 ! **************************************************************************************************
 !> \brief Splits every contracted function exactly into a diffuse and a steep part, ϕ_μ = v_μ + h_μ.

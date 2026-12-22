@@ -524,6 +524,10 @@ CONTAINS
       IF (explicit) CALL cp_abort(__LOCATION__, &
                                   "DFT%XC%HF%RI_RS%RESTART_FILE_NAME is implemented only with "// &
                                   "DFT%KPOINTS; remove it")
+      CALL section_vals_val_get(ri_rs_section, "SEPARATE_CORE_VALENCE_BASIS", explicit=explicit)
+      IF (explicit) CALL cp_abort(__LOCATION__, &
+                                  "DFT%XC%HF%RI_RS%SEPARATE_CORE_VALENCE_BASIS is implemented "// &
+                                  "only with DFT%KPOINTS; remove it")
 
       CALL section_vals_val_get(ri_rs_section, "EPS_FILTER", r_val=ri_rs_hfx%ri_rs%eps_filter)
       CALL section_vals_val_get(ri_rs_section, "REGULARIZATION_RI", r_val=regularization_RI)

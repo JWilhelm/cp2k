@@ -44,6 +44,7 @@ MODULE input_cp2k_ri_rs
              add_minimax_keywords, &
              add_restart_file_name_keyword, &
              add_ri_keywords, &
+             add_separate_core_valence_basis_keyword, &
              create_ri_rs_rpa_section, &
              create_ri_rs_section
 
@@ -78,6 +79,21 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
+      CALL add_separate_core_valence_basis_keyword(section)
+
+   END SUBROUTINE add_frozen_core_keywords
+
+! **************************************************************************************************
+!> \brief Adds the keyword that splits the AO functions of all-electron basis sets into a diffuse
+!>        and a steep part
+!> \param section GW, RI_RS_RPA or HF%RI_RS input section
+! **************************************************************************************************
+   SUBROUTINE add_separate_core_valence_basis_keyword(section)
+      TYPE(section_type), POINTER                        :: section
+
+      TYPE(keyword_type), POINTER                        :: keyword
+
+      NULLIFY (keyword)
       CALL keyword_create(keyword, __LOCATION__, name="SEPARATE_CORE_VALENCE_BASIS", &
                           description="Gaussian exponent in bohr^-2 that splits every AO "// &
                           "function exactly into a diffuse part and a steep part. "// &
@@ -86,15 +102,19 @@ CONTAINS
                           "same angular momentum and exponents at or below this "// &
                           "value; the steep part is the rest. The weight keeps the "// &
                           "steep part close to its atom. "// &
-                          "All-electron GW and RPA with FROZEN_CORE_BELOW_VBM need "// &
+                          "All-electron GW and RPA with FROZEN_CORE_BELOW_VBM and "// &
+                          "all-electron Hartree-Fock exchange with k-points need "// &
                           "this split, because the real-space grid of RI-RS can only "// &
-                          "represent the diffuse parts; the SCF and its basis set are "// &
+                          "represent the diffuse parts; the basis set of the SCF is "// &
                           "not changed. Give one value for all angular momenta or one "// &
                           "value per angular momentum l = 0, 1, 2, ...; the last value "// &
                           "holds for all higher l; a set with several l uses the "// &
                           "smallest of its values. RPA forces and stress stop for a "// &
-                          "set with exponents on both sides. A value above the "// &
+                          "set with exponents on both sides, Hartree-Fock forces and "// &
+                          "stress for any exponent above the value. A value above the "// &
                           "largest AO exponent keeps every function on the RI-RS grid. "// &
+                          "Hartree-Fock exchange without any all-electron element "// &
+                          "splits the basis only if this keyword is given. "// &
                           "No value is best for all basis sets. For ZnO, start with 20 for "// &
                           "small sets such as def2-SVP or cc-pVDZ and with 5 for "// &
                           "quadruple-zeta sets, and check the band gap with a second value.", &
@@ -103,7 +123,7 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-   END SUBROUTINE add_frozen_core_keywords
+   END SUBROUTINE add_separate_core_valence_basis_keyword
 
 ! **************************************************************************************************
 !> \brief Adds the keywords of the minimax imaginary-time and imaginary-frequency grids

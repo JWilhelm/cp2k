@@ -41,7 +41,7 @@ MODULE ri_rs_kp_types
              X_ll_fft_batch_type, X_ll_fft_type, ll_segment_type, grid_blocks_type, &
              radial_interpolation_type, ri_matrix_of_q_type, ri_rs_kp_type, space_group_type, &
              d_lP_quadrature_grid_type, ri_rs_kp_release, ri_rs_translation_map_type, &
-             steep_exchange_type, X_ll_fft_release
+             one_centre_expansion_type, steep_exchange_type, X_ll_fft_release
 
    ! Fit coefficients Z_lP(q) and RI matrices of RI-RS with k-points
    TYPE ri_rs_kp_type
@@ -250,6 +250,20 @@ MODULE ri_rs_kp_types
    ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
    ! exactly, ϕ_μ = v_μ + h_μ, into a diffuse part v_μ (basis_set_AO of ri_rs, on the RI-RS grid) and
    ! a steep part h_μ (basis_set_AO_steep). References to data of the caller, never released here.
+   ! Expansion of the AO functions in local functions u_lp(r) Y_lm around one atom
+   ! (one_centre_expansion_of_ao_functions)
+   TYPE one_centre_expansion_type
+      ! radial grid r_i, K_L(r_i, r_j), ∫ Y_a Y_b Y_LM dΩ, and the radial basis u_lp(r_i) with the
+      ! number of its functions of every l
+      REAL(KIND=dp), ALLOCATABLE                :: radius(:), coulomb_kernel(:, :, :), &
+                                                   gaunt(:, :, :), radial_basis(:, :, :)
+      INTEGER, ALLOCATABLE                      :: n_rad(:)
+      ! coefficients (local function, function) of the steep functions of the atom and, with the
+      ! cells R of this rank as last index, of the diffuse functions
+      INTEGER, ALLOCATABLE                      :: used_cells(:)
+      REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
+   END TYPE one_centre_expansion_type
+
    TYPE steep_exchange_type
       ! Fit coefficients Z_lP(q), q mesh, AO images, and the RI-RS grid, atoms and cell
       TYPE(ri_rs_kp_type), POINTER              :: ri_rs_kp => NULL()
@@ -270,6 +284,13 @@ MODULE ri_rs_kp_types
       INTEGER                                   :: mesh(3) = 0, nkp = 0
       INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, unit_nr = -1
       REAL(KIND=dp)                             :: spin_degeneracy = 0.0_dp, temperature = 0.0_dp
+      ! interaction a/r + b erf(ω r)/r: a, b and ω
+      REAL(KIND=dp)                             :: scale_coulomb = 1.0_dp, &
+                                                   scale_long_range = 0.0_dp, &
+                                                   omega_long_range = 0.0_dp
+      ! Expansion around every atom, computed in the first step and kept for the next SCF steps of
+      ! the geometry; not associated: computed in every call
+      TYPE(one_centre_expansion_type), POINTER  :: one_centre_expansions(:) => NULL()
    END TYPE steep_exchange_type
 
 CONTAINS

@@ -1,0 +1,83 @@
+# Hartree-Fock exchange (a/r + b erf(w r)/r) of an all-electron basis set: the first contraction has
+# exponents above and below SEPARATE_CORE_VALENCE_BASIS, its steep part is treated on an atomic grid
+&GLOBAL
+  PRINT_LEVEL MEDIUM
+  PROJECT RIRS_MIX_CL_He_all_electron_energy
+  RUN_TYPE ENERGY
+&END GLOBAL
+
+&FORCE_EVAL
+  METHOD Quickstep
+  &DFT
+    &KPOINTS
+      PARALLEL_GROUP_SIZE -1
+      SCHEME MONKHORST-PACK 3 3 3
+    &END KPOINTS
+    &MGRID
+      CUTOFF 200
+      REL_CUTOFF 40
+    &END MGRID
+    &QS
+      EPS_DEFAULT 1.0E-10
+      METHOD GAPW
+    &END QS
+    &SCF
+      EPS_SCF 1.0E-5
+      MAX_SCF 20
+      SCF_GUESS ATOMIC
+      &MIXING
+        ALPHA 0.5
+        METHOD BROYDEN_MIXING
+      &END MIXING
+    &END SCF
+    &XC
+      &HF
+        &INTERACTION_POTENTIAL
+          OMEGA 0.33
+          POTENTIAL_TYPE MIX_CL
+          SCALE_COULOMB 0.19
+          SCALE_LONGRANGE 0.46
+        &END INTERACTION_POTENTIAL
+        &RI_RS
+          D_LP_COMPUTATION ANALYTIC
+          EPS_FILTER 1.0E-8
+          SEPARATE_CORE_VALENCE_BASIS 10.0
+          &AUTO_RI
+            RI_AO_RATIO 5
+          &END AUTO_RI
+          &GRID_OPTIMIZATION
+            RS_AO_RATIO 10
+          &END GRID_OPTIMIZATION
+        &END RI_RS
+      &END HF
+      &XC_FUNCTIONAL NONE
+      &END XC_FUNCTIONAL
+    &END XC
+  &END DFT
+  &SUBSYS
+    &CELL
+      ABC 2.6 2.7 2.8
+      ALPHA_BETA_GAMMA 90.0 90.0 80.0
+    &END CELL
+    &COORD
+      SCALED
+      He 0.1 0.2 0.3
+    &END COORD
+    &KIND He
+      LEBEDEV_GRID 50
+      POTENTIAL ALL
+      RADIAL_GRID 50
+      &BASIS ORB
+        3
+        1 0 0 3 1
+        38.354936737 0.023814288905
+        5.7689081479 0.15490906777
+        1.2399407035 0.46998096633
+        1 0 0 1 1
+        0.29757815953 1.0
+        1 1 1 1 1
+        1.0 1.0
+      &END BASIS
+    &END KIND
+  &END SUBSYS
+&END FORCE_EVAL

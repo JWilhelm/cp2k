@@ -13,6 +13,8 @@ MODULE ri_rs_api
    USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid,&
                                                    min_screening_exponent
    USE ri_rs_diffuse_and_steep_basis_sets,   ONLY: eps_pseudo_inverse,&
+                                                   has_steep_primitives,&
+                                                   read_separating_exponents,&
                                                    split_ao_functions_into_diffuse_and_steep_parts
    USE ri_rs_first_geometry_restart,         ONLY: auto_ri_basis_from_first_geometry,&
                                                    discard_auto_ri_basis_of_first_geometry,&
@@ -66,10 +68,11 @@ MODULE ri_rs_api
                                                    full_k_mesh_of_scf,&
                                                    ri_rs_kp_create,&
                                                    supercell_images_of_cell
-   USE ri_rs_kp_steep_exchange,              ONLY: &
-        add_sigma_x_of_steep_functions, compensation_potential_adjoint, &
-        coulomb_of_ri_functions_and_compensation_gaussians, coulomb_potential_at_grid_points, &
-        exchange_grid_blocks_and_columns
+   USE ri_rs_kp_steep_exchange,              ONLY: add_sigma_x_of_steep_functions,&
+                                                   compensation_potential_adjoint,&
+                                                   coulomb_of_ri_functions_and_compensation_gaussians,&
+                                                   coulomb_potential_at_grid_points,&
+                                                   exchange_grid_blocks_and_columns
    USE ri_rs_kp_types,                       ONLY: X_ll_fft_release,&
                                                    X_ll_fft_type,&
                                                    ri_matrix_of_q_type,&
@@ -112,7 +115,8 @@ MODULE ri_rs_api
    PUBLIC :: evaluate_ao_basis_on_grid, min_screening_exponent
 
    ! diffuse and steep parts of the AO functions of all-electron basis sets
-   PUBLIC :: eps_pseudo_inverse, split_ao_functions_into_diffuse_and_steep_parts
+   PUBLIC :: eps_pseudo_inverse, has_steep_primitives, read_separating_exponents, &
+             split_ao_functions_into_diffuse_and_steep_parts
 
    ! RI-RS grid
    PUBLIC :: rs_ao_ratio_of_kind
