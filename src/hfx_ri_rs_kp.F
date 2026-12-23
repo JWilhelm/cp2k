@@ -147,7 +147,7 @@ MODULE hfx_ri_rs_kp
         read_ri_rs_input, read_separating_exponents, real_bytes, ri_2c_integrals_of_all_cells, &
         ri_matrix_of_q_type, ri_rs_first_geometry_type, ri_rs_kp_create, set_ri_rs_kp_defaults, &
         split_ao_functions_into_diffuse_and_steep_parts, steep_exchange_type, &
-        store_grid_and_auto_ri_of_first_geometry
+        store_grid_and_auto_ri_of_first_geometry, zero_K_factor_of_second_moment
    USE util,                            ONLY: sort
    USE virial_types,                    ONLY: virial_type
 
@@ -1194,8 +1194,6 @@ CONTAINS
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_ao
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
-
-      IF (ri_rs_hfx%singular_energy_per_occupation == 0.0_dp) RETURN
 
       CALL get_qs_env(qs_env, natom=natom, ks_env=ks_env, dft_control=dft_control)
       CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
@@ -2790,9 +2788,8 @@ CONTAINS
          K_k(:, :, :, :) = K_k + sign_of_P*hf_fraction*ri_rs_hfx%spin_factor*sigma_x
       END DO
 
-      zero_K_factor = hf_fraction*ri_rs_hfx%spin_factor*twopi* &
-                      (steep_exchange%scale_coulomb + steep_exchange%scale_long_range)/ &
-                      (3.0_dp*ri_rs_hfx%ri_rs%cell%deth*REAL(nkp, dp))
+      zero_K_factor = hf_fraction*ri_rs_hfx%spin_factor* &
+                      zero_K_factor_of_second_moment(steep_exchange)
       IF (zero_K_factor /= 0.0_dp) THEN
          ALLOCATE (zero_K_term(n_ao, n_ao))
          DO ispin = 1, nspins
@@ -2960,8 +2957,7 @@ CONTAINS
       nkp_local = SIZE(P_k, 3)
       steep_exchange = ri_rs_hfx%steep_exchange
       steep_exchange%n_spin = 1
-      zero_K_factor = twopi*(steep_exchange%scale_coulomb + steep_exchange%scale_long_range)/ &
-                      (3.0_dp*ri_rs_hfx%ri_rs%cell%deth*REAL(nkp, dp))
+      zero_K_factor = zero_K_factor_of_second_moment(steep_exchange)
       ALLOCATE (overlap_adjoint(n_ao, n_ao, nkp_local), SOURCE=z_zero)
       ALLOCATE (xi_of_grid_block(SIZE(ri_rs_hfx%potential_of_compensation, 1), SIZE(xi, 2), nkp, 1), &
                 SOURCE=z_zero)

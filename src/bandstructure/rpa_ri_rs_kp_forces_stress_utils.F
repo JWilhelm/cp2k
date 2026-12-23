@@ -38,10 +38,10 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
                                               kpoint_type
    USE mathconstants,                   ONLY: gaussi,&
                                               twopi,&
-                                              z_mone,&
                                               z_one,&
                                               z_zero
-   USE mathlib,                         ONLY: inv_3x3
+   USE mathlib,                         ONLY: diag_complex,&
+                                              inv_3x3
    USE message_passing,                 ONLY: mp_mem_avail_per_rank_GB,&
                                               mp_para_env_type
    USE orbital_pointers,                ONLY: ncoset
@@ -63,14 +63,14 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
         X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, X_ll_k_to_cells, &
         accumulate_exchange_phi_z, add_exchange_singular_correction_orbital_energy_derivative, &
         add_exchange_singular_weight, add_hermitian_columns_to_real, &
-        add_ll_matrices_times_vectors, bloch_orbitals_on_grid, budget_after_reserve, &
+        add_ll_matrices_times_vectors, ao_bloch_sums_on_grid, budget_after_reserve, &
         columns_per_mpi_batch, complex_bytes, coulomb_interaction_of_ll, coulomb_matrix_from_K_q, &
-        exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
-        exchange_singular_mesh_sum, finish_exchange_derivatives, hermitian_columns_from_real, &
-        library_bytes, ll_batch_cols, mesh_points_in_exchange_order, metric_and_coulomb_adjoints, &
-        mo_coefficients_of_rank, project_ri_matrix_to_X_ll, real_bytes, &
-        regularized_inverse_eigenvalues, regularized_metric_inverse_adjoint, ri_matrix_of_q_type, &
-        similarity_transform
+        eps_pseudo_inverse, exchange_energy_and_derivative_from_Phi_PQ, &
+        exchange_operator_times_orbitals, exchange_singular_mesh_sum, finish_exchange_derivatives, &
+        hermitian_columns_from_real, library_bytes, ll_batch_cols, mesh_points_in_exchange_order, &
+        metric_and_coulomb_adjoints, mo_coefficients_of_rank, project_ri_matrix_to_X_ll, &
+        real_bytes, regularized_inverse_eigenvalues, regularized_metric_inverse_adjoint, &
+        ri_matrix_of_q_type, similarity_transform
    USE virial_methods,                  ONLY: virial_pair_force
 #include "../base/base_uses.f90"
 
@@ -203,7 +203,7 @@ CONTAINS
 !>        that belong to the diffuse parts v_μ; Ξ has the functions v_μ. A change of the overlap
 !>        matrices changes C̃ at fixed C (forces_stress_from_valence_projection).
 !> \param xi Ξ_lμ(k), indexed (l, μ, local k, spin); added to if already allocated
-!> \param projection_gradient with core functions Y_μn(k)*, Y(k) = [Sᵛᵛ(k)]⁺ ∂E_c/∂C̃(k)*, indexed
+!> \param projection_gradient with core functions D_μn(k)*, D(k) = ∂E_c/∂C̃(k)*, indexed
 !>        (diffuse part μ, n, local k, spin)
 ! **************************************************************************************************
    SUBROUTINE compute_rpa_theta(bs_env, gwkp_env, one_body_mo, theta, theta_energy, xi, &
@@ -218,7 +218,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_rpa_theta'
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: dual_functions(:, :, :, :), &
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: diffuse_functions(:, :, :), &
                                                             J_psi(:, :, :), values_k(:, :, :)
       COMPLEX(KIND=dp), ALLOCATABLE, TARGET :: mo_coeff(:, :, :, :), &
          mo_coeff_exchange_separate(:, :, :, :)
@@ -249,8 +249,8 @@ CONTAINS
       ALLOCATE (all_k(nkp), SOURCE=.TRUE.)
       CALL mesh_points_in_exchange_order(all_k, n_rank, 1, k_order, k_counts)
       nkp_local = k_counts(para_env%mepos)
-      ! A G ψ, Ξ, and the MO coefficients, Θ, Θ̃; with core functions also the dual functions, a
-      ! second set of MO coefficients and Y*. W_PQ_tau and ψ_nk(r_l) are already counted in the
+      ! A G ψ, Ξ, and the MO coefficients, Θ, Θ̃; with core functions also the diffuse parts, a
+      ! second set of MO coefficients and D*. W_PQ_tau and ψ_nk(r_l) are already counted in the
       ! available memory.
       with_core_functions = ALLOCATED(bs_env%valence_aos)
       fixed_bytes = complex_bytes*REAL(n_grid, dp)*REAL(n_ao, dp)* &
@@ -272,10 +272,8 @@ CONTAINS
          CALL mo_coefficients_of_rank(para_env, bs_env%cfm_mo_coeff_kp(1:nkp, :), &
                                       mo_coeff_exchange_separate, bs_env%valence_aos)
          mo_coeff_exchange => mo_coeff_exchange_separate
-         ! dual functions Σ_ν v_ν(k,r_l) [Sᵛᵛ(k)]⁺_νμ of the diffuse parts v_μ
-         CALL bloch_orbitals_on_grid(bs_env%ri_rs_kp, &
-                                     RESHAPE(bs_env%cfm_s_valence_pinv_kp, [nkp, 1]), &
-                                     dual_functions)
+         ! diffuse parts v_μ(k,r_l)
+         CALL ao_bloch_sums_on_grid(bs_env%ri_rs_kp, diffuse_functions)
          ALLOCATE (projection_gradient(n_ao_grid, n_ao, nkp_local, bs_env%n_spin), SOURCE=z_zero)
          psi_exchange => gwkp_env%psi_valence_rows_lm_k
       ELSE
@@ -349,7 +347,7 @@ CONTAINS
                                                band_weight_derivatives, J_psi, &
                                                gwkp_env%psi_lm_k(:, :, :, ispin), mo_coeff, &
                                                theta, theta_energy, xi, &
-                                               dual_functions=dual_functions, &
+                                               diffuse_functions=diffuse_functions, &
                                                projection_gradient=projection_gradient)
                   CALL count_time_loop_k_points(bs_env, INT(nkp, int_8))
                END DO
@@ -421,7 +419,7 @@ CONTAINS
                                                    band_weight_derivatives, mo_coeff, theta, &
                                                    theta_energy, xi)
       END IF
-      IF (with_core_functions) DEALLOCATE (dual_functions, mo_coeff_exchange_separate)
+      IF (with_core_functions) DEALLOCATE (diffuse_functions, mo_coeff_exchange_separate)
 
       DEALLOCATE (band_weights, band_weight_derivatives)
       DEALLOCATE (all_k, k_order, k_counts, coulomb_q, J_psi, mo_coeff, greens_function_norms, &
@@ -457,14 +455,13 @@ CONTAINS
 !> \param theta_energy Θ̃_pq(k), same layout as theta
 !> \param xi Ξ_lμ(k), indexed (l, μ, local k, spin)
 !> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin)
-!> \param dual_functions w_μ(k,r_l) = Σ_ν v_ν(k,r_l) [Sᵛᵛ(k)]⁺_νμ of the diffuse parts v_μ, indexed
-!>        (l, μ, local k, spin 1)
-!> \param projection_gradient Y_μn(k)* += (s/N_k) Σ_l w_μ(k,r_l) [J ψ_nk]_l* g_n, indexed
+!> \param diffuse_functions diffuse parts v_μ(k,r_l), indexed (l, μ, local k)
+!> \param projection_gradient D_μn(k)* += (s/N_k) Σ_l v_μ(k,r_l) [J ψ_nk]_l* g_n, indexed
 !>        (μ, n, local k, spin)
 ! **************************************************************************************************
    SUBROUTINE accumulate_theta_and_xi(bs_env, gwkp_env, ispin, band_weights, band_weight_derivatives, J_psi, &
                                       psi, mo_coeff, theta, theta_energy, xi, one_body_mo, &
-                                      dual_functions, projection_gradient)
+                                      diffuse_functions, projection_gradient)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(IN)                        :: gwkp_env
       INTEGER, INTENT(IN)                                :: ispin
@@ -476,7 +473,7 @@ CONTAINS
                                                             theta_energy(:, :, :, :), &
                                                             xi(:, :, :, :)
       COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: one_body_mo(:, :, :, :), &
-                                                            dual_functions(:, :, :, :)
+                                                            diffuse_functions(:, :, :)
       COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL :: projection_gradient(:, :, :, :)
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: J_pq(:, :), scaled_J_psi(:, :)
@@ -508,7 +505,7 @@ CONTAINS
                     xi(:, :, ikp_local, ispin), n_grid)
          IF (PRESENT(projection_gradient)) THEN
             CALL zgemm('T', 'N', n_ao_grid, n_ao, n_grid, z_one, &
-                       dual_functions(:, :, ikp_local, 1), n_grid, scaled_J_psi, n_grid, z_one, &
+                       diffuse_functions(:, :, ikp_local), n_grid, scaled_J_psi, n_grid, z_one, &
                        projection_gradient(:, :, ikp_local, ispin), n_ao_grid)
          END IF
          theta(:, :, ikp_local, ispin) = theta(:, :, ikp_local, ispin) + weight*divided*J_pq
@@ -1278,21 +1275,22 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Forces and stress of E_c^RPA from the fit of the orbitals by the diffuse parts v_μ of the
-!>        AO functions, C̃(k) = [Sᵛᵛ(k)]⁺ Sᵛᵠ(k) C(k) (project_mo_coeff_onto_valence_basis). At
-!>        fixed C,
+!>        AO functions (project_mo_coeff_onto_valence_basis),
 !>
-!>          dC̃(k) = [Sᵛᵛ(k)]⁺ (dSᵛᵠ(k) C(k) - dSᵛᵛ(k) C̃(k)),
+!>          C̃(k) = f(Sᵛᵛ(k)) b(k),   b(k) = Sᵛᵠ(k) C(k),
 !>
-!>        up to terms in the null space of Sᵛᵛ(k), which do not change ψ̃_n = Σ_μ v_μ C̃_μn. With
-!>        Y(k) = [Sᵛᵛ(k)]⁺ ∂E_c/∂C̃(k)*,
+!>        with f(s) = 1/s for the eigenvalues s >= eps_pseudo_inverse of Sᵛᵛ(k) and f(s) = 0 for
+!>        the others. At fixed C(k), with Sᵛᵛ(k) = U diag(s) U† and D(k) = ∂E_c/∂C̃(k)*,
 !>
-!>          dE_c = 2 Re Σ_k Σ_μλ dSᵛᵠ_μλ(k) Σ_n Y_μn(k)* C_λn(k)
-!>                 - 2 Re Σ_k Σ_μν dSᵛᵛ_μν(k) Σ_n Y_μn(k)* C̃_νn(k)   (derived here).
+!>          dE_c = 2 Re Σ_k Tr[D† f(Sᵛᵛ) dSᵛᵠ C] + 2 Re Σ_k Tr[dSᵛᵛ U (L ∘ U† b D† U) U†],
 !>
-!>        The response of C(k) enters through Θ and Θ̃, because C̃ is linear in C.
+!>          L_ij = [f(s_i) - f(s_j)]/(s_i - s_j):   -f(s_i) f(s_j) for two kept eigenvalues,
+!>                 f(s_i)/(s_i - s_j) for a kept s_i and a discarded s_j, 0 for two discarded ones
+!>
+!>        (Daleckii-Krein). The response of C(k) enters through Θ and Θ̃, because C̃ is linear in C.
 !> \param qs_env Quickstep environment: atoms, cell and distribution of the atom pairs
-!> \param bs_env C(k), C̃(k), basis sets of the ϕ_μ and v_μ, para_env that owns the k points
-!> \param projection_gradient Y_μn(k)* of compute_rpa_theta, released here
+!> \param bs_env C(k), b(k), Sᵛᵛ(k), basis sets of the ϕ_μ and v_μ, para_env that owns the k points
+!> \param projection_gradient D_μn(k)* of compute_rpa_theta, released here
 !> \param dE_dR dE/dR_A, added
 !> \param virial -dE/dε, added
 ! **************************************************************************************************
@@ -1305,12 +1303,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_valence_projection'
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: adjoint_vphi(:, :, :), &
-                                                            adjoint_vv(:, :, :), &
-                                                            coeff(:, :, :, :), &
-                                                            coeff_projected(:, :, :, :)
-      INTEGER                                            :: handle, ikp, ikp_local, ispin, n_ao, &
-                                                            n_val, nkp, nkp_local
+      COMPLEX(KIND=dp), ALLOCATABLE :: adjoint_vphi(:, :, :), adjoint_vv(:, :, :), &
+         coeff(:, :, :, :), eigenvectors(:, :), gradient_eig(:, :), gradient_times_coeff(:, :), &
+         mo_overlap(:, :, :, :), mo_overlap_eig(:, :), overlap_times_gradient(:, :), &
+         overlap_vv(:, :, :, :), work(:, :)
+      INTEGER                                            :: handle, i, ikp, ikp_local, ispin, j, &
+                                                            n_ao, n_val, nkp, nkp_local
+      REAL(KIND=dp)                                      :: divided_difference
+      REAL(KIND=dp), ALLOCATABLE                         :: eigenvalues(:), inverse(:)
 
       CALL timeset(routineN, handle)
 
@@ -1318,24 +1318,55 @@ CONTAINS
       n_val = SIZE(bs_env%valence_aos)
       nkp = bs_env%nkp_scf_desymm
       CALL mo_coefficients_of_rank(bs_env%para_env, bs_env%cfm_mo_coeff_kp(1:nkp, :), coeff)
-      CALL mo_coefficients_of_rank(bs_env%para_env, bs_env%cfm_mo_coeff_kp_valence(1:nkp, :), &
-                                   coeff_projected, bs_env%valence_aos)
+      CALL mo_coefficients_of_rank(bs_env%para_env, bs_env%cfm_mo_overlap_valence_kp, mo_overlap)
+      CALL mo_coefficients_of_rank(bs_env%para_env, RESHAPE(bs_env%cfm_s_valence_kp, [nkp, 1]), &
+                                   overlap_vv)
       nkp_local = SIZE(coeff, 3)
-      ALLOCATE (adjoint_vphi(n_val, n_ao, nkp_local), adjoint_vv(n_val, n_val, nkp_local), &
-                SOURCE=z_zero)
-      DO ispin = 1, bs_env%n_spin
-         DO ikp_local = 1, nkp_local
-            CALL zgemm('N', 'T', n_val, n_ao, n_ao, z_one, &
-                       projection_gradient(:, :, ikp_local, ispin), n_val, &
-                       coeff(:, :, ikp_local, ispin), n_ao, z_one, &
-                       adjoint_vphi(:, :, ikp_local), n_val)
-            CALL zgemm('N', 'T', n_val, n_val, n_ao, z_mone, &
-                       projection_gradient(:, :, ikp_local, ispin), n_val, &
-                       coeff_projected(:, :, ikp_local, ispin), n_val, z_one, &
-                       adjoint_vv(:, :, ikp_local), n_val)
+      ALLOCATE (adjoint_vphi(n_val, n_ao, nkp_local), adjoint_vv(n_val, n_val, nkp_local))
+      ALLOCATE (eigenvalues(n_val), inverse(n_val), eigenvectors(n_val, n_val), &
+                gradient_eig(n_val, n_ao), mo_overlap_eig(n_val, n_ao), &
+                gradient_times_coeff(n_val, n_ao), overlap_times_gradient(n_val, n_val), &
+                work(n_val, n_val))
+      DO ikp_local = 1, nkp_local
+         CALL diag_complex(overlap_vv(:, :, ikp_local, 1), eigenvectors, eigenvalues)
+         inverse(:) = 0.0_dp
+         WHERE (eigenvalues >= eps_pseudo_inverse) inverse = 1.0_dp/eigenvalues
+         gradient_times_coeff(:, :) = z_zero
+         overlap_times_gradient(:, :) = z_zero
+         DO ispin = 1, bs_env%n_spin
+            ! (U† D)* and U† b
+            CALL zgemm('T', 'N', n_val, n_ao, n_val, z_one, eigenvectors, n_val, &
+                       projection_gradient(:, :, ikp_local, ispin), n_val, z_zero, &
+                       gradient_eig, n_val)
+            CALL zgemm('C', 'N', n_val, n_ao, n_val, z_one, eigenvectors, n_val, &
+                       mo_overlap(:, :, ikp_local, ispin), n_val, z_zero, mo_overlap_eig, n_val)
+            CALL zgemm('N', 'T', n_val, n_ao, n_ao, z_one, gradient_eig, n_val, &
+                       coeff(:, :, ikp_local, ispin), n_ao, z_one, gradient_times_coeff, n_val)
+            CALL zgemm('N', 'T', n_val, n_val, n_ao, z_one, mo_overlap_eig, n_val, &
+                       gradient_eig, n_val, z_one, overlap_times_gradient, n_val)
          END DO
+         ! Σ_n Y_μn* C_λn with Y = f(Sᵛᵛ) D
+         DO i = 1, n_val
+            gradient_times_coeff(i, :) = inverse(i)*gradient_times_coeff(i, :)
+         END DO
+         CALL zgemm('N', 'N', n_val, n_ao, n_val, z_one, CONJG(eigenvectors), n_val, &
+                    gradient_times_coeff, n_val, z_zero, adjoint_vphi(:, :, ikp_local), n_val)
+         ! transpose of U (L ∘ U† b D† U) U†
+         DO j = 1, n_val
+            DO i = 1, n_val
+               divided_difference = -inverse(i)*inverse(j)
+               IF (inverse(i) > 0.0_dp .NEQV. inverse(j) > 0.0_dp) THEN
+                  divided_difference = (inverse(i) - inverse(j))/(eigenvalues(i) - eigenvalues(j))
+               END IF
+               overlap_times_gradient(i, j) = divided_difference*overlap_times_gradient(i, j)
+            END DO
+         END DO
+         CALL zgemm('N', 'T', n_val, n_val, n_val, z_one, CONJG(eigenvectors), n_val, &
+                    overlap_times_gradient, n_val, z_zero, work, n_val)
+         CALL zgemm('N', 'T', n_val, n_val, n_val, z_one, work, n_val, eigenvectors, n_val, &
+                    z_zero, adjoint_vv(:, :, ikp_local), n_val)
       END DO
-      DEALLOCATE (coeff, coeff_projected, projection_gradient)
+      DEALLOCATE (coeff, mo_overlap, overlap_vv, projection_gradient)
 
       ASSOCIATE (xkp => bs_env%kpoints_DOS%xkp(:, [(ikp, ikp=bs_env%para_env%mepos + 1, nkp, &
                                                     bs_env%para_env%num_pe)]))

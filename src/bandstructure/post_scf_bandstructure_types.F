@@ -451,9 +451,10 @@ MODULE post_scf_bandstructure_types
       ! by
       ! least squares (zero rows for the core functions), used by χ, W and Σᶜ
       TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_coeff_kp_valence
-      ! RPA with frozen core: pseudo-inverse [Sᵛᵛ(k)]⁺ of the overlap of the diffuse parts v_μ
-      ! on the k mesh of the SCF, for the forces
-      TYPE(cp_cfm_type), DIMENSION(:), ALLOCATABLE      :: cfm_s_valence_pinv_kp
+      ! forces of RPA with steep AO functions, k mesh of the SCF: overlap Sᵛᵛ_μν(k) of the diffuse
+      ! parts v_μ and Sᵛᵠ(k) C(k), the overlap ⟨v_μ|ψ_n(k)⟩ with the orbitals (k, spin)
+      TYPE(cp_cfm_type), DIMENSION(:), ALLOCATABLE      :: cfm_s_valence_kp
+      TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_overlap_valence_kp
       TYPE(cp_fm_type), DIMENSION(:), ALLOCATABLE       :: fm_G_S, &
                                                            fm_Sigma_x_R
       TYPE(cp_fm_type), DIMENSION(:, :), ALLOCATABLE    :: fm_chi_R_t, &
@@ -587,7 +588,8 @@ CONTAINS
       CALL safe_cfm_destroy_2d(bs_env%cfm_ks_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp_valence)
-      CALL safe_cfm_destroy_1d(bs_env%cfm_s_valence_pinv_kp)
+      CALL safe_cfm_destroy_1d(bs_env%cfm_s_valence_kp)
+      CALL safe_cfm_destroy_2d(bs_env%cfm_mo_overlap_valence_kp)
 
       CALL ri_rs_release(bs_env%ri_rs)
       CALL ri_rs_kp_release(bs_env%ri_rs_kp)

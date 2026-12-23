@@ -1079,6 +1079,7 @@ CONTAINS
                                                             i_mo_smallest, i_row, ispin, n_ao, &
                                                             n_col_local, n_mo, n_row_local, n_val
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
+      LOGICAL                                            :: keep_overlaps
       REAL(KIND=dp)                                      :: smallest_occupied_weight
       REAL(KIND=dp), ALLOCATABLE                         :: valence_weight(:), valence_weight_k(:)
       TYPE(cp_cfm_type)                                  :: c_tilde, embedding, overlap_vphi, &
@@ -1144,7 +1145,10 @@ CONTAINS
       CALL cp_cfm_get_info(c_tilde, nrow_local=n_row_local, ncol_local=n_col_local, &
                            col_indices=col_indices)
       ALLOCATE (bs_env%cfm_mo_coeff_kp_valence(bs_env%nkp_bs_and_DOS, bs_env%n_spin))
-      IF (bs_env%do_ri_rs_rpa) ALLOCATE (bs_env%cfm_s_valence_pinv_kp(bs_env%nkp_scf_desymm))
+      IF (bs_env%do_ri_rs_rpa) THEN
+         ALLOCATE (bs_env%cfm_s_valence_kp(bs_env%nkp_scf_desymm), &
+                   bs_env%cfm_mo_overlap_valence_kp(bs_env%nkp_scf_desymm, bs_env%n_spin))
+      END IF
       DO i_kp = 1, bs_env%nkp_bs_and_DOS
          CALL overlap_at_kpoint(images_vv, image_map_vv, bs_env%kpoints_DOS%xkp(1:3, i_kp), &
                                 fm_re_vv, fm_im_vv, overlap_vv)
@@ -1155,16 +1159,21 @@ CONTAINS
          ! exponents is a combination of the other diffuse functions of its set
          CALL cp_cfm_to_cfm(overlap_vv, pinv_vv)
          CALL cp_cfm_power(pinv_vv, work=work_vv, exponent=-1.0_dp, threshold=eps_pseudo_inverse)
-         ! the RPA forces need [Sᵛᵛ(k)]⁺ on the k mesh of the SCF
-         IF (bs_env%do_ri_rs_rpa .AND. i_kp <= bs_env%nkp_scf_desymm) THEN
-            CALL cp_cfm_create(bs_env%cfm_s_valence_pinv_kp(i_kp), struct_vv)
-            CALL cp_cfm_to_cfm(pinv_vv, bs_env%cfm_s_valence_pinv_kp(i_kp))
+         ! the RPA forces need Sᵛᵛ(k) and Sᵛᵠ(k) C(k) on the k mesh of the SCF
+         keep_overlaps = bs_env%do_ri_rs_rpa .AND. i_kp <= bs_env%nkp_scf_desymm
+         IF (keep_overlaps) THEN
+            CALL cp_cfm_create(bs_env%cfm_s_valence_kp(i_kp), struct_vv)
+            CALL cp_cfm_to_cfm(overlap_vv, bs_env%cfm_s_valence_kp(i_kp))
          END IF
 
          DO ispin = 1, bs_env%n_spin
             ! C̃(k) = [Sᵛᵛ(k)]⁺ Sᵛᵠ(k) C(k)
             CALL cp_cfm_gemm('N', 'N', n_val, n_mo, n_ao, z_one, overlap_vphi, &
                              bs_env%cfm_mo_coeff_kp(i_kp, ispin), z_zero, work_v_mo)
+            IF (keep_overlaps) THEN
+               CALL cp_cfm_create(bs_env%cfm_mo_overlap_valence_kp(i_kp, ispin), struct_v_mo)
+               CALL cp_cfm_to_cfm(work_v_mo, bs_env%cfm_mo_overlap_valence_kp(i_kp, ispin))
+            END IF
             CALL cp_cfm_gemm('N', 'N', n_val, n_mo, n_val, z_one, pinv_vv, work_v_mo, z_zero, &
                              c_tilde)
             ASSOCIATE (projected => bs_env%cfm_mo_coeff_kp_valence(i_kp, ispin))

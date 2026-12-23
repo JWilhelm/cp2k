@@ -72,7 +72,8 @@ MODULE ri_rs_api
                                                    compensation_potential_adjoint,&
                                                    coulomb_of_ri_functions_and_compensation_gaussians,&
                                                    coulomb_potential_at_grid_points,&
-                                                   exchange_grid_blocks_and_columns
+                                                   exchange_grid_blocks_and_columns,&
+                                                   zero_K_factor_of_second_moment
    USE ri_rs_kp_types,                       ONLY: X_ll_fft_release,&
                                                    X_ll_fft_type,&
                                                    ri_matrix_of_q_type,&
@@ -182,7 +183,7 @@ MODULE ri_rs_api
    PUBLIC :: add_sigma_x_of_steep_functions, compensation_potential_adjoint, &
              coulomb_of_ri_functions_and_compensation_gaussians, &
              coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
-             steep_exchange_type
+             steep_exchange_type, zero_K_factor_of_second_moment
 
    ! forces and stress from the derivatives of an energy
    PUBLIC :: forces_stress_from_ao_values, forces_stress_from_fit_coefficients, &

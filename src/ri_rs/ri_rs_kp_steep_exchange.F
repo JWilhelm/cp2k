@@ -77,7 +77,8 @@ MODULE ri_rs_kp_steep_exchange
 
    PUBLIC :: add_sigma_x_of_steep_functions, compensation_potential_adjoint, &
              coulomb_of_ri_functions_and_compensation_gaussians, &
-             coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns
+             coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
+             zero_K_factor_of_second_moment
 
    ! compensation charges of the pair densities with a steep function: multipoles l <= 2, (l, m) per atom
    INTEGER, PARAMETER, PRIVATE                          :: l_max_compensation = 2, &
@@ -226,8 +227,7 @@ CONTAINS
       !
       zero_K_factor = 0.0_dp
       IF (ALL(q_mesh_shift == 0)) THEN
-         zero_K_factor = twopi*(steep_env%scale_coulomb + steep_env%scale_long_range)/ &
-                         (3.0_dp*steep_env%ri_rs%cell%deth*REAL(n_kp_scf, dp))
+         zero_K_factor = zero_K_factor_of_second_moment(steep_env)
       END IF
 
       ! valence and steep functions of the atoms, the AO function μ of each, and the pairs
@@ -3025,7 +3025,7 @@ CONTAINS
                                                             g_tilde(:), y_g(:)
       INTEGER                                            :: cls, first, handle, i_atom, i_G, j, &
                                                             mesh(3)
-      REAL(KIND=dp)                                      :: energy_K, gradient_K(3), K, kappa
+      REAL(KIND=dp)                                      :: gradient_K(3), K, kappa, structure_factor
       REAL(KIND=dp), ALLOCATABLE                         :: K_vectors(:, :)
 
       CALL timeset(routineN, handle)
@@ -3045,7 +3045,7 @@ CONTAINS
                                                 g_tilde, g_gradient)
             y_g(:) = MATMUL(coulomb_adjoint(:, :, cls), g_tilde)
             g_conjugate_y(:) = MATMUL(CONJG(g_tilde), coulomb_adjoint(:, :, cls))
-            energy_K = kappa*REAL(SUM(CONJG(g_tilde)*y_g), KIND=dp)
+            structure_factor = REAL(SUM(CONJG(g_tilde)*y_g), KIND=dp)
             ! g̃_a* carries e^{+iK·R_A}, g̃_b carries e^{-iK·R_B}
             DO i_atom = 1, steep_env%ri_rs%n_atom
                first = n_lm_compensation*(i_atom - 1)
@@ -3060,7 +3060,8 @@ CONTAINS
                gradient_K(j) = kappa*REAL(SUM(CONJG(g_gradient(:, j))*y_g) + &
                                           SUM(g_conjugate_y*g_gradient(:, j)), KIND=dp)
             END DO
-            CALL add_reciprocal_term_to_virial(steep_env, K_vectors(:, i_G), energy_K, gradient_K, virial)
+            CALL add_reciprocal_term_to_virial(steep_env, K_vectors(:, i_G), structure_factor, &
+                                               gradient_K, virial)
          END DO
       END DO
 
@@ -3107,7 +3108,8 @@ CONTAINS
                                                             ri_gradient(:, :, :), y_f(:), y_g(:)
       INTEGER                                            :: c, first_K, handle, i_atom, i_K, i_q, &
                                                             i_z, j, n_block, n_comp, n_RI_of_atoms
-      REAL(KIND=dp)                                      :: energy_K, gradient_K(3), K, K_vector(3)
+      REAL(KIND=dp)                                      :: gradient_K(3), K, K_vector(3), kappa, &
+                                                            structure_factor
       REAL(KIND=dp), ALLOCATABLE                         :: K_vectors(:, :)
       TYPE(cp_2d_r_p_type), ALLOCATABLE                  :: contraction(:)
       REAL(KIND=dp) :: atom_positions(3, steep_env%ri_rs%n_atom)
@@ -3155,15 +3157,18 @@ CONTAINS
                   CALL compensation_gaussians_fourier(K_vector, atom_positions, compensation_exponent, &
                                                       g=kernel_times_g_tilde(:, i_K))
                END IF
-               kernel_times_g_tilde(:, i_K) = interaction_in_reciprocal_space(steep_env, K)/ &
-                                              steep_env%ri_rs%cell%deth*kernel_times_g_tilde(:, i_K)
+               IF (PRESENT(adjoint)) THEN
+                  ! Yᵀ φ̃* and φ̃† Y g̃
+                  CALL zgemv('T', steep_env%ri_rs_kp%n_RI, n_comp, z_one, adjoint(:, :, i_z), &
+                             steep_env%ri_rs_kp%n_RI, ri_fourier(:, i_K), 1, z_zero, y_f, 1)
+                  structure_factor = REAL(SUM(kernel_times_g_tilde(:, i_K)*y_f), KIND=dp)
+               END IF
+               kappa = interaction_in_reciprocal_space(steep_env, K)/steep_env%ri_rs%cell%deth
+               kernel_times_g_tilde(:, i_K) = kappa*kernel_times_g_tilde(:, i_K)
                IF (.NOT. PRESENT(adjoint)) CYCLE
-               ! Y g̃ κ and Yᵀ φ̃*
+               ! Y g̃ κ
                CALL zgemv('N', steep_env%ri_rs_kp%n_RI, n_comp, z_one, adjoint(:, :, i_z), steep_env%ri_rs_kp%n_RI, &
                           kernel_times_g_tilde(:, i_K), 1, z_zero, y_g, 1)
-               CALL zgemv('T', steep_env%ri_rs_kp%n_RI, n_comp, z_one, adjoint(:, :, i_z), steep_env%ri_rs_kp%n_RI, &
-                          ri_fourier(:, i_K), 1, z_zero, y_f, 1)
-               energy_K = REAL(SUM(ri_fourier(:, i_K)*y_g), KIND=dp)
                DO i_atom = 1, steep_env%ri_rs%n_atom
                   ASSOCIATE (first => steep_env%ri_rs_kp%i_RI_start_from_atom(i_atom), &
                              last => steep_env%ri_rs_kp%i_RI_end_from_atom(i_atom))
@@ -3176,12 +3181,12 @@ CONTAINS
                                                y_f(c + 1:c + n_lm_compensation)))
                END DO
                ! κ ∂g̃_c/∂K_j at fixed phase, κ = v(K)/Ω
-               kernel_gradient(:, :) = interaction_in_reciprocal_space(steep_env, K)/ &
-                                       steep_env%ri_rs%cell%deth*kernel_gradient
+               kernel_gradient(:, :) = kappa*kernel_gradient
                DO j = 1, 3
                   gradient_K(j) = REAL(SUM(ri_gradient(:, j, i_K)*y_g) + SUM(kernel_gradient(:, j)*y_f), KIND=dp)
                END DO
-               CALL add_reciprocal_term_to_virial(steep_env, K_vector, energy_K, gradient_K, virial)
+               CALL add_reciprocal_term_to_virial(steep_env, K_vector, structure_factor, gradient_K, &
+                                                  virial)
             END DO
             CALL zgemm('N', 'T', steep_env%ri_rs_kp%n_RI, n_comp, n_block, z_one, ri_fourier, steep_env%ri_rs_kp%n_RI, &
                        kernel_times_g_tilde, n_comp, z_one, coulomb(:, :, i_z), steep_env%ri_rs_kp%n_RI)
@@ -3193,25 +3198,30 @@ CONTAINS
    END SUBROUTINE coulomb_of_ri_functions_and_compensation_gaussians
 
 ! **************************************************************************************************
-!> \brief Adds the strain derivative of one reciprocal-space term E_K ∝ v(K)/Ω to -dE/dε:
+!> \brief Adds the strain derivative of one reciprocal-space term E_K = v(K)/Ω s_K to -dE/dε:
 !>        δ_ij E_K + K_i ∂E_K/∂K_j, with
-!>        ∂E_K/∂K_j = (∂E_K/∂K_j at fixed v(K)) + d ln v(K)/d ln K K_j/K² E_K.
+!>        ∂E_K/∂K_j = (∂E_K/∂K_j at fixed v(K)) + K v'(K) K_j/K² s_K/Ω.
 !> \param steep_env interaction v
 !> \param K_vector ...
-!> \param energy_K E_K
+!> \param structure_factor s_K
 !> \param gradient_K ∂E_K/∂K_j at fixed phases and fixed v(K)
 !> \param virial ...
 ! **************************************************************************************************
-   PURE SUBROUTINE add_reciprocal_term_to_virial(steep_env, K_vector, energy_K, gradient_K, virial)
+   PURE SUBROUTINE add_reciprocal_term_to_virial(steep_env, K_vector, structure_factor, gradient_K, &
+                                                 virial)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
-      REAL(KIND=dp), INTENT(IN)                          :: K_vector(3), energy_K, gradient_K(3)
+      REAL(KIND=dp), INTENT(IN)                          :: K_vector(3), structure_factor, &
+                                                            gradient_K(3)
       REAL(KIND=dp), INTENT(INOUT)                       :: virial(3, 3)
 
       INTEGER                                            :: j
-      REAL(KIND=dp)                                      :: K, radial_term
+      REAL(KIND=dp)                                      :: energy_K, K, radial_term
 
       K = NORM2(K_vector)
-      radial_term = logarithmic_derivative_of_interaction(steep_env, K)*energy_K/K**2
+      energy_K = interaction_in_reciprocal_space(steep_env, K)*structure_factor/ &
+                 steep_env%ri_rs%cell%deth
+      radial_term = K_times_derivative_of_interaction(steep_env, K)*structure_factor/ &
+                    (steep_env%ri_rs%cell%deth*K**2)
       DO j = 1, 3
          virial(j, j) = virial(j, j) + energy_K
          virial(:, j) = virial(:, j) + K_vector*(gradient_K(j) + radial_term*K_vector(j))
@@ -3242,32 +3252,43 @@ CONTAINS
    END FUNCTION interaction_in_reciprocal_space
 
 ! **************************************************************************************************
-!> \brief Logarithmic derivative of the Fourier transform v(K) = 4π/K² [a + b exp(-K²/4ω²)] of the
-!>        interaction a/r + b erf(ω r)/r,
+!> \brief K v'(K) of the Fourier transform v(K) = 4π/K² [a + b exp(-K²/4ω²)] of the interaction
+!>        a/r + b erf(ω r)/r,
 !>
-!>           d ln v(K)/d ln K = -2 - 2π b/ω² exp(-K²/4ω²)/v(K).
+!>           K v'(K) = -2 v(K) - 2π b/ω² exp(-K²/4ω²),
 !>
+!>        which is not zero where v(K) = 0 (a and b of opposite sign).
 !> \param steep_env a, b and ω
 !> \param K |K| > 0
-!> \return d ln v(K)/d ln K, zero where v(K) = 0
+!> \return K v'(K)
 ! **************************************************************************************************
-   PURE FUNCTION logarithmic_derivative_of_interaction(steep_env, K) RESULT(derivative)
+   PURE FUNCTION K_times_derivative_of_interaction(steep_env, K) RESULT(derivative)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
       REAL(KIND=dp), INTENT(IN)                          :: K
       REAL(KIND=dp)                                      :: derivative
 
-      REAL(KIND=dp)                                      :: v
-
-      v = interaction_in_reciprocal_space(steep_env, K)
-      derivative = 0.0_dp
-      IF (v == 0.0_dp) RETURN
-      derivative = -2.0_dp
+      derivative = -2.0_dp*interaction_in_reciprocal_space(steep_env, K)
       IF (steep_env%scale_long_range /= 0.0_dp) THEN
          derivative = derivative - steep_env%scale_long_range*twopi/steep_env%omega_long_range**2* &
-                      EXP(-(0.5_dp*K/steep_env%omega_long_range)**2)/v
+                      EXP(-(0.5_dp*K/steep_env%omega_long_range)**2)
       END IF
 
-   END FUNCTION logarithmic_derivative_of_interaction
+   END FUNCTION K_times_derivative_of_interaction
+
+! **************************************************************************************************
+!> \brief Factor f = 2π (a + b)/(3 Ω N_k) of the K = 0 component of a/r + b erf(ω r)/r between a
+!>        pair density with zero charge and second moment M and one with charge 1, -f M.
+!> \param steep_env a, b, cell and number of k points
+!> \return f
+! **************************************************************************************************
+   PURE FUNCTION zero_K_factor_of_second_moment(steep_env) RESULT(factor)
+      TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
+      REAL(KIND=dp)                                      :: factor
+
+      factor = twopi*(steep_env%scale_coulomb + steep_env%scale_long_range)/ &
+               (3.0_dp*steep_env%ri_rs%cell%deth*REAL(steep_env%ri_rs_kp%nkp, dp))
+
+   END FUNCTION zero_K_factor_of_second_moment
 
 ! **************************************************************************************************
 !> \brief All K = q + G with |K| < K_max, Cartesian.
