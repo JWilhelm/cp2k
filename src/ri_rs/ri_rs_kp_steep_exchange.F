@@ -140,7 +140,9 @@ CONTAINS
 !>        functions are added
 !> \param sigma_x_matrices forces and Hartree-Fock: Σˣ_pq(k) of the terms with steep functions
 !>        without the q → 0 head is added; indexed (p, q, k of this rank, spin). p, q are bands, or
-!>        AO functions if density_matrix_orbitals is present
+!>        AO functions if density_matrix_orbitals is present. Of the K = 0 component, the
+!>        occupied-occupied block contains only half in the RPA forces: the energy of orthonormal
+!>        bands has no explicit overlap matrix
 !> \param virial forces: -dE/dε of this rank is added (the q → 0 head E_head = -(s/2) v_M N_occ on
 !>        rank 0)
 !> \param dE_dR forces: dE/dR_A of this rank through the steep terms at fixed orbitals is added
@@ -216,10 +218,11 @@ CONTAINS
                                               madelung_shifted_strain)
 
       ! The real-space one-centre terms contain the K = q + G = 0 component of the remainder
-      ! ρˢ_a - ĝ_a, 4π/K² (-K²/6) M = -(2π/3) M with its second moment M. On a Γ-centred q mesh
-      ! K = 0 is left out of all other terms, so it is subtracted:
+      ! ρˢ_a - ĝ_a, 4π (a + b)/K² (-K²/6) M = -(2π/3) (a + b) M with its second moment M, for the
+      ! interaction a/r + b erf(ω r)/r. On a Γ-centred q mesh K = 0 is left out of all other terms,
+      ! so it is subtracted:
       !
-      !      Σˣ_pq(k) = Σˣ_pq(k) - 2π/(3 Ω N_k) [(S P M)_pq(k) + (M P S)_pq(k)]
+      !      Σˣ_pq(k) = Σˣ_pq(k) - 2π (a + b)/(3 Ω N_k) [(S P M)_pq(k) + (M P S)_pq(k)]
       !
       zero_K_factor = 0.0_dp
       IF (ALL(q_mesh_shift == 0)) THEN
@@ -491,7 +494,8 @@ CONTAINS
 !> \param matrices Σ_pq(k) = [G(k)† X G(k)]_pq is added, k of this rank (forces; zero size else)
 !> \param multipole_occ Σ_(λ valence) Q^c_hλ C_λm(k'), k' of this rank
 !> \param multipole_own Σ_λ Q^c_hλ C_λn(k), all λ, k of this rank
-!> \param zero_K_factor 2π/(3 Ω N_k), the factor of the K = 0 component; 0: not subtracted
+!> \param zero_K_factor 2π (a + b)/(3 Ω N_k), the factor of the K = 0 component of a/r + b erf(ω r)/r;
+!>        0: not subtracted
 !> \param multipole_all_occ Σ_λ Q^c_hλ C_λm(k'), all λ, k' of this rank (forces)
 !> \param one_centre_adjoint forces: dE/dF_cλ(k) of E = s/2 Tr[D X(D)] for every atom, k of this
 !>        rank, is added: 2s/N_k Σ_(n occupied) [(X - zero_K_factor W) G(k)]*_cn C_λn(k)
@@ -770,7 +774,7 @@ CONTAINS
                               zero_K_factor*moment_bands(i, n_occ + 1:)
                         END IF
                      END DO
-                     ! dE/dG* of -s/N_k Σ_kn 2π/(3 Ω N_k) M_nn(k), with the factor adjoint_scale
+                     ! dE/dG* of -s/N_k Σ_kn zero_K_factor M_nn(k), with the factor adjoint_scale
                      exchange_g(:, 1:n_occ) = exchange_g(:, 1:n_occ) - &
                                               zero_K_factor*moment_g(:, 1:n_occ)
                   END IF
