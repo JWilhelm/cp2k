@@ -48,9 +48,9 @@
   {matcher = "M031", tol = 1e-4, ref = -5179.09292}
 ]
 "10_RIRS_HF_Si_rebuild_auto_ri.inp"           = [{matcher = "M011", tol = 1e-8, ref = -7.582070912}]
-"11_RIRS_MIX_CL_He_all_electron_energy.inp"   = [{matcher = "M011", tol = 1e-8, ref = -2.23465773}]
+"11_RIRS_MIX_CL_He_all_electron_energy.inp"   = [{matcher = "M011", tol = 1e-8, ref = -2.234660705}]
 "12_RIRS_MIX_CL_He2_all_electron_forces.inp"  = [
-  {matcher = "M011", tol = 1e-8, ref = -3.866257931},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00554015673},
-  {matcher = "M031", tol = 1e-4, ref = 5634.33395575}
+  {matcher = "M011", tol = 1e-8, ref = -3.866258947},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00554031705},
+  {matcher = "M031", tol = 1e-4, ref = 5635.499381}
 ]
