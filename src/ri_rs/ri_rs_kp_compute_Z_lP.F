@@ -320,7 +320,10 @@ CONTAINS
          INTEGER, INTENT(IN)                                :: indices(:)
          COMPLEX(KIND=dp), INTENT(OUT)                      :: rhs(:, :, :)
 
-         INTEGER                                            :: d_timer
+         INTEGER, PARAMETER                                 :: phases_per_call = 1500000
+
+         INTEGER                                            :: d_timer, first_index, last_index, &
+                                                               n_q_per_call
 
          CALL timeset('ri_rs_D_R_to_q', d_timer)
          CALL cell_to_k_transform(D_llp_R, cells_R_D_llp, -qpoints(:, indices), &
@@ -329,9 +332,17 @@ CONTAINS
          CALL timestop(d_timer)
          IF (PRESENT(rhs_q)) RETURN
          CALL timeset('ri_rs_d_lP_R_to_q', d_timer)
-         CALL cell_to_k_transform(d_lP_R, cells_R_d_lP, qpoints(:, indices), &
-                                  ri_rs_kp%kpoints%nkp_grid, rhs, backend, &
-                                  profile_fft=fft_profile_enabled, profile_label='RI-RS d_lP_R -> d_lP_q')
+         ! phases_per_call: number of phases exp(iq·T) per call, 16 bytes each. With them, the table of
+         ! phases fits into the 32 MiB of cell_to_k_transform; otherwise the phases are evaluated again
+         ! for every block of matrix elements.
+         n_q_per_call = MAX(1, SIZE(indices))
+         IF (backend == rskp_backend_gemm) n_q_per_call = MAX(1, phases_per_call/SIZE(cells_R_d_lP, 2))
+         DO first_index = 1, SIZE(indices), n_q_per_call
+            last_index = MIN(first_index + n_q_per_call - 1, SIZE(indices))
+            CALL cell_to_k_transform(d_lP_R, cells_R_d_lP, qpoints(:, indices(first_index:last_index)), &
+                                     ri_rs_kp%kpoints%nkp_grid, rhs(:, :, first_index:last_index), backend, &
+                                     profile_fft=fft_profile_enabled, profile_label='RI-RS d_lP_R -> d_lP_q')
+         END DO
          CALL timestop(d_timer)
       END SUBROUTINE transform_batch
 
