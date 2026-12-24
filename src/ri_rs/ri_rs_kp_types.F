@@ -247,9 +247,6 @@ MODULE ri_rs_kp_types
       LOGICAL              :: separate_gamma = .FALSE.
    END TYPE ri_rs_translation_map_type
 
-   ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
-   ! exactly, ϕ_μ = v_μ + h_μ, into a diffuse part v_μ (basis_set_AO of ri_rs, on the RI-RS grid) and
-   ! a steep part h_μ (basis_set_AO_steep). References to data of the caller, never released here.
    ! Expansion of the AO functions in local functions u_lp(r) Y_lm around one atom
    ! (one_centre_expansion_of_ao_functions)
    TYPE one_centre_expansion_type
@@ -264,6 +261,10 @@ MODULE ri_rs_kp_types
       REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
    END TYPE one_centre_expansion_type
 
+   ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
+   ! exactly, ϕ_μ = v_μ + h_μ, into a diffuse part v_μ (basis_set_AO of ri_rs, on the RI-RS grid)
+   ! and a steep part h_μ (basis_set_AO_steep). References to data of the caller, never released
+   ! here.
    TYPE steep_exchange_type
       ! Fit coefficients Z_lP(q), q mesh, AO images, and the RI-RS grid, atoms and cell
       TYPE(ri_rs_kp_type), POINTER              :: ri_rs_kp => NULL()
@@ -282,7 +283,8 @@ MODULE ri_rs_kp_types
       ! first, then the k points of a band structure
       REAL(KIND=dp), POINTER                    :: xkp(:, :) => NULL()
       INTEGER                                   :: mesh(3) = 0, nkp = 0
-      INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, unit_nr = -1
+      INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, &
+                                                   unit_nr = -1
       REAL(KIND=dp)                             :: spin_degeneracy = 0.0_dp, temperature = 0.0_dp
       ! interaction a/r + b erf(ω r)/r: a, b and ω
       REAL(KIND=dp)                             :: scale_coulomb = 1.0_dp, &

@@ -88,12 +88,12 @@
   {matcher = "M031", tol = 1e-5, ref = -1.05825201829E+05}
 ]
 # 12: as 11 with a contracted Li s set of diffuse and steep primitives (three functions, two diffuse primitives, singular
-# overlap of the diffuse parts), 3x1x1 mesh and a Li-H distance of 1.5 Å; central differences: 5e-7 Ha/bohr, 6e-6 Ha.
+# overlap of the diffuse parts), 3x1x1 mesh and a Li-H distance of 1.5 Å; central differences: 3e-7 Ha/bohr, 1e-6 Ha (EPS_SCF 1e-11).
 "12_RIRS_RPA_PBE_LiH_all_electron_GAPW_mixed_contractions_forces_stress.inp"   = [
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0594445677},
-  {matcher = "M011", tol = 1e-6, ref = -7.654214450},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 2.62701797E-02},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -1.82464454E-02},
-  {matcher = "M031", tol = 1e-5, ref = -9.81956881263E+04}
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0566477913},
+  {matcher = "M011", tol = 1e-6, ref = -7.333378837},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 9.24658544E-02},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -8.54685905E-02},
+  {matcher = "M031", tol = 1e-5, ref = -1.88804538208E+05}
 ]
 #EOF

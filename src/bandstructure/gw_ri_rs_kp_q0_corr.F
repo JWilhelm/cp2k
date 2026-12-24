@@ -951,8 +951,9 @@ CONTAINS
       IF (is_slab) CALL slab_plane_quadrature(bs_env, cells, alpha, nodes, weights)
       ALLOCATE (coefficients(SIZE(cells, 2)), SOURCE=z_zero)
       DO icell = bs_env%para_env%mepos + 1, SIZE(cells, 2), bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%nkp_grid_chi_eps_W_orig, &
-                                       cells(:, icell), cell_images, cell_image_weights)
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, &
+                                       bs_env%nkp_grid_chi_eps_W_orig, cells(:, icell), &
+                                       cell_images, cell_image_weights)
          DO i_cell_image = 1, SIZE(cell_image_weights)
             bloch_phase = cell_image_weights(i_cell_image)* &
                           EXP(gaussi*DOT_PRODUCT(q_mesh(:, 1), cell_images(:, i_cell_image) - &
@@ -1172,8 +1173,9 @@ CONTAINS
       ALLOCATE (head_frequency(n_cells, n_frequency), SOURCE=z_zero)
       ALLOCATE (model%wing_cell_frequency(3, n_frequency, n_cells), SOURCE=z_zero)
       DO i_cell = bs_env%para_env%mepos + 1, n_cells, bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%nkp_grid_chi_eps_W_orig, &
-                                       cells(:, i_cell), cell_images, cell_image_weights)
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, &
+                                       bs_env%nkp_grid_chi_eps_W_orig, cells(:, i_cell), &
+                                       cell_images, cell_image_weights)
          DO i_cell_image = 1, SIZE(cell_image_weights)
             r(:) = cell_images(:, i_cell_image)
             bloch_phase = cell_image_weights(i_cell_image)* &

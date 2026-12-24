@@ -1008,8 +1008,9 @@ CONTAINS
       ! the RI basis fits products of valence functions only
       IF (bs_env%frozen_core_below_vbm > 0.0_dp) THEN
          CALL split_ao_functions_into_diffuse_and_steep_parts( &
-            bs_env%basis_set_AO, particle_set, bs_env%core_valence_exponent_threshold, bs_env%unit_nr, &
-            bs_env%basis_set_AO_valence, bs_env%basis_set_AO_steep, bs_env%valence_aos, bs_env%steep_aos)
+            bs_env%basis_set_AO, particle_set, bs_env%core_valence_exponent_threshold, &
+            bs_env%unit_nr, bs_env%basis_set_AO_valence, bs_env%basis_set_AO_steep, &
+            bs_env%valence_aos, bs_env%steep_aos)
          ri_rs_basis_set_AO => bs_env%basis_set_AO_valence
       ELSE
          ri_rs_basis_set_AO => bs_env%basis_set_AO

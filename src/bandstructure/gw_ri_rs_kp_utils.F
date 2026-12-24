@@ -1504,15 +1504,16 @@ CONTAINS
       ! all-electron GW: the terms with a steep function in a pair density; their compensation
       ! Gaussians ĝ interact with the valence pair densities through the RI-RS Coulomb potential
       IF (with_core_functions) THEN
-         CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, gwkp_env%compensation_potential_fit, &
+         CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, &
+                                               gwkp_env%compensation_potential_fit, &
                                                first_own_point, potential_of_compensation)
          DEALLOCATE (gwkp_env%compensation_potential_fit)
       END IF
       DEALLOCATE (coulomb_q, cell_active, head_cell_coefficient)
       CALL bs_env%para_env%sum(gwkp_env%sigma_x_bands)
       IF (with_core_functions) THEN
-         CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, first_own_point, &
-                                             gwkp_env%sigma_x_bands)
+         CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, &
+                                             first_own_point, gwkp_env%sigma_x_bands)
       END IF
 
       CALL timestop(handle)
@@ -1558,7 +1559,8 @@ CONTAINS
 
       env => bs_env%para_env
       nkp = bs_env%nkp_scf_desymm
-      CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, gwkp_env%compensation_potential_fit, &
+      CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, &
+                                            gwkp_env%compensation_potential_fit, &
                                             first_own_point, potential_of_compensation)
       ALLOCATE (sigma_x_bands(bs_env%n_ao, bs_env%nkp_bs_and_DOS, bs_env%n_spin), SOURCE=0.0_dp)
       ALLOCATE (xi_own(SIZE(potential_of_compensation, 1), SIZE(bs_env%valence_aos), nkp, bs_env%n_spin), &
@@ -1567,9 +1569,9 @@ CONTAINS
       potential_adjoint(:, :, :) = z_zero
       dE_dR(:, :) = 0.0_dp
       virial(:, :) = 0.0_dp
-      CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, first_own_point, &
-                                          sigma_x_bands, one_body_mo, virial, dE_dR, &
-                                          xi_own, potential_adjoint)
+      CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, &
+                                          first_own_point, sigma_x_bands, one_body_mo, virial, &
+                                          dE_dR, xi_own, potential_adjoint)
       e_exx_steep = 0.0_dp
       DO ispin = 1, bs_env%n_spin
          e_exx_steep = e_exx_steep + SUM(sigma_x_bands(1:bs_env%n_occ(ispin), 1:nkp, ispin))
@@ -1588,7 +1590,8 @@ CONTAINS
       DEALLOCATE (xi_own)
       ALLOCATE (chi_z_adjoint(bs_env%ri_rs%n_grid_points, bs_env%n_RI, SIZE(bs_env%ri_rs_kp%Z_lP_q, 3)), &
                 SOURCE=z_zero)
-      CALL compensation_potential_adjoint(bs_env%steep_exchange, qs_env, gwkp_env%compensation_potential_fit, &
+      CALL compensation_potential_adjoint(bs_env%steep_exchange, qs_env, &
+                                          gwkp_env%compensation_potential_fit, &
                                           potential_adjoint, chi_z_adjoint, gwkp_env%gamma_metric, &
                                           dE_dR, virial)
       DEALLOCATE (gwkp_env%compensation_potential_fit)

@@ -265,12 +265,15 @@ the GitHub repository
   curve, in the benchmark by less than 1 meV for Si, C, SiC, BN and LiF and by 3 meV for MgO. The
   RPA lattice constants changed by at most 0.003 Å between different RI and RI-RS settings. The bulk
   modulus changed by a few percent.
-- **All-electron calculations:** The automatic RI basis and the automatic RI-RS grid do not work for
-  all-electron basis sets because of the large range of the Gaussian exponents. All-electron
-  calculations need an `RI_AUX` basis set in `&KIND` and a tabulated RI-RS grid
-  ([GRID_SELECT](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.RI_RS.GRID_SELECT)).
-  All-electron RPA energies can be computed, but $E^\text{EXX}$ scatters by 26–160 meV between
-  geometries, so all-electron RPA equations of state do not work at present.
+- **All-electron calculations:** All-electron basis sets need GAPW and two keywords.
+  [FROZEN_CORE_BELOW_VBM](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.FROZEN_CORE_BELOW_VBM)
+  leaves the core bands out of $E_\text{c}^\text{RPA}$.
+  [SEPARATE_CORE_VALENCE_BASIS](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.SEPARATE_CORE_VALENCE_BASIS)
+  splits every basis function into a diffuse and a steep part. The RI-RS grid then only represents
+  the diffuse parts, and the exchange of the steep parts is computed on grids around the atoms.
+  Energies, forces and the stress tensor are available, also for contracted basis functions with
+  steep and diffuse exponents. Check the result with a second value of
+  `SEPARATE_CORE_VALENCE_BASIS`.
 
 ## Molecules and large cells without *k*-points
 

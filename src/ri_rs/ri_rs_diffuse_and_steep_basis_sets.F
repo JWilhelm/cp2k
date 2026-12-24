@@ -33,8 +33,8 @@ MODULE ri_rs_diffuse_and_steep_basis_sets
    PUBLIC :: eps_pseudo_inverse, has_steep_primitives, read_separating_exponents, &
              split_ao_functions_into_diffuse_and_steep_parts
 
-   ! eigenvalues of overlap matrices below this are left out of their pseudo-inverse (all-electron GW,
-   ! diffuse parts of the AO functions)
+   ! eigenvalues of overlap matrices below this are left out of their pseudo-inverse (diffuse parts
+   ! of the AO functions of all-electron basis sets)
    REAL(KIND=dp), PARAMETER :: eps_pseudo_inverse = 1.0E-10_dp
 
 CONTAINS
@@ -169,7 +169,8 @@ CONTAINS
          CALL basis_set_of_marked_primitives(basis, is_diffuse_pgf, valence)
          IF (ANY(is_steep_pgf)) THEN
             CALL basis_set_of_marked_primitives(basis, is_steep_set_pgf, steep)
-            CALL fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_pgf, valence, steep)
+            CALL fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_pgf, valence, &
+                                                 steep)
             CALL init_cphi_and_sphi(steep, lccon=.TRUE.)
          END IF
          CALL init_cphi_and_sphi(valence, lccon=.TRUE.)
@@ -317,25 +318,24 @@ CONTAINS
 !>
 !>           v_μ = Σ_(p diffuse) g_p T_pμ,   T_pμ = Σ_(q diffuse) [D (D S D)⁺ D]_pq ⟨g_q|r⁸|ϕ_μ⟩,
 !>
-!>           S_pq = ⟨g_p|r⁸|g_q⟩,   D_pq = δ_pq/√S_pp  (normalised primitives in the pseudo-inverse),
+!>           S_pq = ⟨g_p|r⁸|g_q⟩,   D_pq = δ_pq/√S_pp,   h_μ = ϕ_μ - v_μ,
 !>
-!>           h_μ = ϕ_μ - v_μ.
+!>        where D normalises the primitives in the pseudo-inverse (...)⁺.
 !>
 !>        The weight r⁸ suppresses the tail of h_μ: Σˣ leaves out the products of the h_μ of two
 !>        different atoms, and without the weight h_μ has a small tail that reaches the neighbouring
 !>        atoms.
 !>
-!>        The diffuse primitives with their contraction coefficients
-!>        themselves can be many times larger than ϕ_μ when a contraction has steep and diffuse
-!>        primitives with large coefficients of opposite sign; Σˣ of a band would then be a small
-!>        difference of large terms.
+!>        The diffuse primitives with their contraction coefficients can be many times larger than
+!>        ϕ_μ when a contraction has steep and diffuse primitives with large coefficients of
+!>        opposite sign; Σˣ of a band would then be a small difference of large terms.
 !> \param basis ...
 !> \param is_diffuse_pgf diffuse primitives (primitive, set)
 !> \param is_steep_pgf steep primitives (primitive, set)
 !> \param valence on input the diffuse primitives with the contraction coefficients of ϕ_μ
 !>        (basis_set_of_marked_primitives), on output the v_μ
-!> \param steep on input ϕ_μ of the sets with a steep primitive (basis_set_of_marked_primitives of all
-!>        their primitives), on output the h_μ
+!> \param steep on input ϕ_μ of the sets with a steep primitive (basis_set_of_marked_primitives of
+!>        all their primitives), on output the h_μ
 ! **************************************************************************************************
    SUBROUTINE fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_pgf, valence, steep)
       TYPE(gto_basis_set_type), POINTER                  :: basis
@@ -363,7 +363,8 @@ CONTAINS
             IF (n_shell == 0) CYCLE
             ALLOCATE (shells(n_shell), overlap_pgf(n_pgf, n_pgf), &
                       overlap_diffuse(n_diffuse, n_diffuse), pinv_diffuse(n_diffuse, n_diffuse))
-            shells(:) = PACK([(i, i=1, basis%nshell(iset))], basis%l(1:basis%nshell(iset), iset) == l)
+            shells(:) = PACK([(i, i=1, basis%nshell(iset))], &
+                             basis%l(1:basis%nshell(iset), iset) == l)
             ! ⟨g_p|r⁸|g_q⟩ is the radial overlap of primitives r^l' exp(-ζ r²) with l' = l + 4
             CALL sg_overlap(overlap_pgf, l + 4, basis%zet(1:n_pgf, iset), basis%zet(1:n_pgf, iset))
             ! pseudo-inverse of ⟨g_p|r⁸|g_q⟩ from the overlap of the normalised diffuse primitives
@@ -375,10 +376,11 @@ CONTAINS
             pinv_diffuse(:, :) = pinv_diffuse*SPREAD(norm_diffuse, 1, n_diffuse)* &
                                  SPREAD(norm_diffuse, 2, n_diffuse)
 
-            ! v_μ = Σ_p g_p T_pμ, h_μ = ϕ_μ - v_μ (the rows of the diffuse primitives change); v_μ and
-            ! h_μ keep the norm factor norm_cgf of ϕ_μ
+            ! v_μ = Σ_p g_p T_pμ, h_μ = ϕ_μ - v_μ (the rows of the diffuse primitives change); v_μ
+            ! and h_μ keep the norm factor norm_cgf of ϕ_μ
             valence%gcc(1:n_diffuse, shells, set_v) = &
-               MATMUL(pinv_diffuse, MATMUL(overlap_pgf(diffuse, :), basis%gcc(1:n_pgf, shells, iset)))
+               MATMUL(pinv_diffuse, MATMUL(overlap_pgf(diffuse, :), &
+                                           basis%gcc(1:n_pgf, shells, iset)))
             steep%gcc(diffuse, shells, set_h) = steep%gcc(diffuse, shells, set_h) - &
                                                 valence%gcc(1:n_diffuse, shells, set_v)
             DEALLOCATE (shells, overlap_pgf, overlap_diffuse, pinv_diffuse)
