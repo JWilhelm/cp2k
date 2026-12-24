@@ -111,8 +111,9 @@ CONTAINS
                           "holds for all higher l; a set with several l uses the "// &
                           "smallest of its values. A value above the "// &
                           "largest AO exponent keeps every function on the RI-RS grid. "// &
-                          "Hartree-Fock exchange without any all-electron element "// &
-                          "splits the basis only if this keyword is given. "// &
+                          "Hartree-Fock exchange splits the basis sets of all elements, "// &
+                          "also of those with pseudopotentials, as soon as one element "// &
+                          "is all-electron or this keyword is given. "// &
                           "No value is best for all basis sets. For ZnO, start with 20 for "// &
                           "small sets such as def2-SVP or cc-pVDZ and with 5 for "// &
                           "quadruple-zeta sets, and check the band gap with a second value.", &

@@ -110,6 +110,7 @@ MODULE hfx_ri_rs_kp
                                               mp_para_env_type,&
                                               mp_request_type,&
                                               mp_waitall
+   USE particle_methods,                ONLY: get_particle_set
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_force_types,                  ONLY: qs_force_type
@@ -223,7 +224,8 @@ CONTAINS
                                              first_geometry, rho_ao, potential_parameter, &
                                              calculate_forces)
 
-      ! The force build already forms Yϕ. Use it for K as well, with the same density and FFTs.
+      ! The force build already forms Yϕ. Use it for K as well, with the same density matrix
+      ! and FFTs.
       IF (calculate_forces) THEN
          CALL timestop(handle)
          CALL hfx_ri_rs_kp_forces_stress(qs_env, ri_rs_hfx, rho_ao, hf_fraction, use_virial, ks_matrix, ehfx)
@@ -1441,12 +1443,6 @@ CONTAINS
       n_grid = ri_rs_hfx%ri_rs%n_grid_points
       nkp_local = SIZE(P_k, 3)
       CALL density_matrix_eigenvectors(ri_rs_hfx, P_k, vectors, weights, needed)
-      ! the grid has only the diffuse parts of the AOs: move their rows to the top
-      IF (ALLOCATED(ri_rs_hfx%valence_aos)) THEN
-         DO ik = 1, nkp_local
-            vectors(1:n_ao_on_grid, :, ik) = vectors(ri_rs_hfx%valence_aos, :, ik)
-         END DO
-      END IF
       ALLOCATE (orbitals(n_grid, SIZE(weights, 1), nkp_local))
       n_threads = 1
 !$    n_threads = omp_get_max_threads()
@@ -1458,6 +1454,10 @@ CONTAINS
          t = 1
 !$       t = omp_get_thread_num() + 1
          IF (n > 0) THEN
+            ! the grid has only the diffuse parts of the AOs: move their rows to the top
+            IF (ALLOCATED(ri_rs_hfx%valence_aos)) THEN
+               vectors(1:n_ao_on_grid, 1:n, ik) = vectors(ri_rs_hfx%valence_aos, 1:n, ik)
+            END IF
             CALL ri_rs_hfx%ri_rs_kp%gemm%worker(t)%gemm( &
                'N', 'N', n_grid, n, n_ao_on_grid, z_one, ri_rs_hfx%ao_on_grid(:, :, ik), n_grid, &
                vectors(:, :, ik), n_ao, z_zero, orbitals(:, :, ik), n_grid)
@@ -1879,15 +1879,17 @@ CONTAINS
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
 
       CHARACTER(LEN=7)                                   :: ao_basis_type
-      INTEGER                                            :: i_rank, iatom, ikind, ikp, n_ao, n_atom
+      INTEGER                                            :: i_rank, ikp, n_atom
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(kpoint_type), POINTER                         :: kpoints_scf
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_ao, sab_images
+      TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
-      CALL get_qs_env(qs_env, kpoints=kpoints_scf, dft_control=dft_control)
+      CALL get_qs_env(qs_env, kpoints=kpoints_scf, dft_control=dft_control, &
+                      qs_kind_set=qs_kind_set)
       CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
       para_env => ri_rs_hfx%ri_rs%para_env
       CALL full_k_mesh_of_scf(kpoints_scf, ri_rs_hfx%kpoints)
@@ -1901,14 +1903,10 @@ CONTAINS
       ! all AOs ϕ_μ; the sizes of ri_rs count only those with a diffuse part
       n_atom = ri_rs_hfx%ri_rs%n_atom
       ALLOCATE (ri_rs_hfx%i_ao_start_from_atom(n_atom), ri_rs_hfx%i_ao_end_from_atom(n_atom))
-      n_ao = 0
-      DO iatom = 1, n_atom
-         ikind = ri_rs_hfx%ri_rs%particle_set(iatom)%atomic_kind%kind_number
-         ri_rs_hfx%i_ao_start_from_atom(iatom) = n_ao + 1
-         n_ao = n_ao + ri_rs_hfx%basis_set_AO(ikind)%gto_basis_set%nsgf
-         ri_rs_hfx%i_ao_end_from_atom(iatom) = n_ao
-      END DO
-      ri_rs_hfx%n_ao = n_ao
+      CALL get_particle_set(ri_rs_hfx%ri_rs%particle_set, qs_kind_set, &
+                            first_sgf=ri_rs_hfx%i_ao_start_from_atom, &
+                            last_sgf=ri_rs_hfx%i_ao_end_from_atom, basis=ri_rs_hfx%basis_set_AO)
+      ri_rs_hfx%n_ao = ri_rs_hfx%i_ao_end_from_atom(n_atom)
       ! P_μν(R) and K_μν(R) have the blocks of the neighbour list of the k-point images, which
       ! reaches INTERACTION_POTENTIAL%CUTOFF_RADIUS beyond the AO overlap; with ADMM sab_aux_fit
       ! does
@@ -1918,7 +1916,8 @@ CONTAINS
          CALL get_kpoint_info(kpoints_scf, sab_nl=sab_images)
       END IF
       CALL image_blocks_and_supercell_weights(kpoints_scf, sab_images, ri_rs_hfx, rho_ao(1, :))
-      ALLOCATE (ri_rs_hfx%overlap_k(n_ao, n_ao, ri_rs_hfx%k_counts(para_env%mepos)))
+      ALLOCATE (ri_rs_hfx%overlap_k(ri_rs_hfx%n_ao, ri_rs_hfx%n_ao, &
+                                    ri_rs_hfx%k_counts(para_env%mepos)))
       CALL transform_bloch_images(ri_rs_hfx, matrix_s(1, :), .FALSE., to_k=ri_rs_hfx%overlap_k)
 
    END SUBROUTINE full_k_mesh_and_overlap_at_k_points
@@ -2716,7 +2715,7 @@ CONTAINS
          steep%n_ao = ri_rs_hfx%n_ao
          steep%n_ao_images = SIZE(ri_rs_hfx%ri_rs_kp%ao_image_cells, 2)
          steep%n_spin = ri_rs_hfx%nspins
-         steep%spin_degeneracy = 1.0_dp/ri_rs_hfx%spin_factor
+         steep%exchange_prefactor = 1.0_dp/ri_rs_hfx%spin_factor
          steep%scale_coulomb = ri_rs_hfx%scale_coulomb
          steep%scale_long_range = ri_rs_hfx%scale_long_range
          steep%omega_long_range = ri_rs_hfx%omega_long_range
@@ -2999,7 +2998,7 @@ CONTAINS
                                                   MATMUL(ri_rs_hfx%overlap_k(:, :, ik), &
                                                          orbitals(:, :, ikp, 1)))
             END DO
-            steep_exchange%spin_degeneracy = weight
+            steep_exchange%exchange_prefactor = weight
             CALL add_sigma_x_of_steep_functions(steep_exchange, &
                                                 ri_rs_hfx%potential_of_compensation, &
                                                 ri_rs_hfx%first_own_point, virial=virial, &

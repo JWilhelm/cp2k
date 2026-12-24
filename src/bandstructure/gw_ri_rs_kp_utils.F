@@ -163,7 +163,7 @@ CONTAINS
          bs_env%steep_exchange%n_ao_images = bs_env%nimages_3c
          bs_env%steep_exchange%n_spin = bs_env%n_spin
          bs_env%steep_exchange%unit_nr = bs_env%unit_nr
-         bs_env%steep_exchange%spin_degeneracy = bs_env%spin_degeneracy
+         bs_env%steep_exchange%exchange_prefactor = bs_env%spin_degeneracy
          bs_env%steep_exchange%temperature = bs_env%temperature
          ! all-electron GW: χ, W and Σᶜ from the orbitals projected onto the valence basis
          CALL bloch_orbitals_on_grid(bs_env%ri_rs_kp, &

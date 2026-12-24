@@ -259,6 +259,10 @@ MODULE ri_rs_kp_types
       ! cells R of this rank as last index, of the diffuse functions
       INTEGER, ALLOCATABLE                      :: used_cells(:)
       REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
+      ! points r_i r̂_a + R_A of the atom grid, index (i-1) n_angular + a, 4π w_a Y_lm(r̂_a), and
+      ! the first radial shell needed per cell of ao_image_cells, zero for unused cells
+      REAL(KIND=dp), ALLOCATABLE                :: grid_points(:, :), y_lm_weighted(:, :)
+      INTEGER, ALLOCATABLE                      :: first_shell(:)
    END TYPE one_centre_expansion_type
 
    ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
@@ -285,7 +289,9 @@ MODULE ri_rs_kp_types
       INTEGER                                   :: mesh(3) = 0, nkp = 0
       INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, &
                                                    unit_nr = -1
-      REAL(KIND=dp)                             :: spin_degeneracy = 0.0_dp, temperature = 0.0_dp
+      ! s of the energy E = s/2 Σ_kn Σˣ_nn(k)/N_k: spin degeneracy; in Hartree-Fock times the
+      ! fraction of exact exchange, negative for a density matrix that is subtracted
+      REAL(KIND=dp)                             :: exchange_prefactor = 0.0_dp, temperature = 0.0_dp
       ! interaction a/r + b erf(ω r)/r: a, b and ω
       REAL(KIND=dp)                             :: scale_coulomb = 1.0_dp, &
                                                    scale_long_range = 0.0_dp, &
