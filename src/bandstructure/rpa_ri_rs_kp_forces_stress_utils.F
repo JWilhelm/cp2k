@@ -283,20 +283,21 @@ CONTAINS
             DO ispin = 1, bs_env%n_spin
                ! The cells of χ in compute_chi need the norms of both G before the first product is
                ! transformed. X_ll_k_to_cells writes G A into the FFT input of fft_work, so each
-               ! product is transformed at once. i_component = 1: J^occ from G^occ, multiplied by
-               ! g^emp_pq; 2: J^emp, multiplied by g^occ_pq
+               ! product is transformed at once. G^occ of the few occupied bands is formed twice.
+               ! i_component = 1: J^emp from G^emp, multiplied by g^occ_pq; 2: J^occ, multiplied by
+               ! g^emp_pq
                CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, tau, &
-                                       ispin, .FALSE., &
+                                       ispin, .TRUE., &
                                        fft_work, values_k)
-               CALL X_ll_k_to_cells(values_k, fft_work, norm_squared=greens_function_norms(:, 2))
+               CALL X_ll_k_to_cells(values_k, fft_work, norm_squared=greens_function_norms(:, 1))
                DO i_component = 1, 2
                   CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, &
                                           tau, ispin, &
-                                          i_component == 1, fft_work, values_k)
+                                          i_component == 2, fft_work, values_k)
                   IF (i_component == 1) THEN
                      CALL X_ll_k_to_cells(values_k, fft_work, multiply_R=W_R, &
                                           product_scale=1.0_dp, &
-                                          norm_squared=greens_function_norms(:, 1))
+                                          norm_squared=greens_function_norms(:, 2))
                      CALL para_env%sum(greens_function_norms)
                      greens_function_norms(:, :) = greens_function_norms/fft_work%fraction_of_all_ll
                      cell_active(:) = .NOT. (SQRT(greens_function_norms(:, 1))/REAL(bs_env%n_atom, dp)**2 < &
@@ -309,7 +310,7 @@ CONTAINS
                   CALL X_ll_fft_execute(fft_work, values_k, cell_active, &
                                         'RPA Θ: product A G of a time point')
                   CALL band_weights_of_greens_function(bs_env, para_env, ispin, tau, &
-                                                       i_component == 2, band_weights, &
+                                                       i_component == 1, band_weights, &
                                                        band_weight_derivatives)
                   CALL band_range_with_weight(band_weights, first, last)
                   J_psi(:, first:last, :) = z_zero
@@ -319,7 +320,7 @@ CONTAINS
                                                      J_psi(:, first:last, :))
                   IF (ALLOCATED(gwkp_env%chi_zero_adjoint_g) .AND. i_batch == 1) THEN
                      CALL add_chi_zero_adjoint_times_greens_function(bs_env, gwkp_env, i_t, ispin, &
-                                                                     i_component == 1, first, &
+                                                                     i_component == 2, first, &
                                                                      last, J_psi)
                   END IF
                   CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, first, last, band_weights, &
