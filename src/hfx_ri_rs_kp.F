@@ -150,6 +150,7 @@ MODULE hfx_ri_rs_kp
         ri_rs_kp_create, set_ri_rs_kp_defaults, split_ao_functions_into_diffuse_and_steep_parts, &
         steep_exchange_type, store_grid_and_auto_ri_of_first_geometry, &
         zero_K_factor_of_second_moment
+   USE scf_control_types,               ONLY: scf_control_type
    USE util,                            ONLY: sort
    USE virial_types,                    ONLY: virial_type
 
@@ -1956,6 +1957,7 @@ CONTAINS
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_cfm_type), ALLOCATABLE                     :: mo_coeff_kp(:, :)
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos
+      TYPE(scf_control_type), POINTER                    :: scf_control
 
       IF (ri_rs_hfx%ri_rs%use_auto_ri_of_first_geometry) THEN
          CALL auto_ri_basis_of_first_geometry(ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs)
@@ -1965,7 +1967,7 @@ CONTAINS
       unit_nr = ri_rs_hfx%ri_rs%unit_nr
       IF (unit_nr > 0) WRITE (unit_nr, '(T2,A)') &
          "AUTO_RI| RI basis from the natural orbitals of the density matrix"
-      CALL get_qs_env(qs_env, blacs_env=blacs_env, mos=mos)
+      CALL get_qs_env(qs_env, blacs_env=blacs_env, mos=mos, scf_control=scf_control)
       nspins = ri_rs_hfx%nspins
       n_ao = ri_rs_hfx%n_ao
       ! occupied: the natural orbitals of the electrons of the spin, the same number on all ranks
@@ -1976,7 +1978,8 @@ CONTAINS
          n_occ(ispin) = MIN(NINT(REAL(nelectron, dp)/maxocc), n_ao - 1)
       END DO
       CALL density_matrix_at_k_points(ri_rs_hfx, rho_ao, P_k)
-      CALL natural_orbitals_on_full_mesh(ri_rs_hfx, P_k, n_occ, blacs_env, mo_coeff_kp, eigenval_kp)
+      CALL natural_orbitals_on_full_mesh(ri_rs_hfx, P_k, n_occ, scf_control%eps_eigval, blacs_env, &
+                                         mo_coeff_kp, eigenval_kp)
       CALL generate_auto_ri_basis(qs_env, ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs, .TRUE., n_occ, n_ao, &
                                   mo_coeff_kp=mo_coeff_kp, eigenval_kp=eigenval_kp, &
                                   kpoints=ri_rs_hfx%kpoints, kT=0.0_dp, &
@@ -2036,15 +2039,17 @@ CONTAINS
 !> \param ri_rs_hfx full k mesh, owned k points and S(k)
 !> \param P_k P(k) of the owned k points, indexed (μ, ν, local k, spin)
 !> \param n_occ number of occupied orbitals of every spin
+!> \param eps_eigval AO combinations with a smaller eigenvalue of S(k) are left out, as in the SCF
 !> \param blacs_env BLACS environment of the orbital matrices
 !> \param mo_coeff_kp C(k), indexed (k, spin)
 !> \param eigenval_kp energies, indexed (n, k, spin)
 ! **************************************************************************************************
-   SUBROUTINE natural_orbitals_on_full_mesh(ri_rs_hfx, P_k, n_occ, blacs_env, mo_coeff_kp, &
-                                            eigenval_kp)
+   SUBROUTINE natural_orbitals_on_full_mesh(ri_rs_hfx, P_k, n_occ, eps_eigval, blacs_env, &
+                                            mo_coeff_kp, eigenval_kp)
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
       COMPLEX(KIND=dp), INTENT(IN)                       :: P_k(:, :, :, :)
       INTEGER, DIMENSION(:), INTENT(IN)                  :: n_occ
+      REAL(KIND=dp), INTENT(IN)                          :: eps_eigval
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_cfm_type), ALLOCATABLE, INTENT(OUT)        :: mo_coeff_kp(:, :)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: eigenval_kp(:, :, :)
@@ -2079,7 +2084,7 @@ CONTAINS
       layout => cp_cfm_local_diag_layout(ri_rs_hfx%ao_local)
       !$OMP PARALLEL DEFAULT(NONE) IF(nkp_local > 1 .AND. .NOT. ASSOCIATED(layout)) &
       !$OMP NUM_THREADS(MAX(1, MIN(nkp_local, omp_get_max_threads()))) SHARED(layout) &
-      !$OMP SHARED(ri_rs_hfx, n_ao, nkp_local, nspins, P_k, C_local) &
+      !$OMP SHARED(ri_rs_hfx, n_ao, nkp_local, nspins, P_k, C_local, eps_eigval) &
       !$OMP PRIVATE(S_half, S_minus_half, U, work, occupation, s_eigenvalues, i, ispin)
       ALLOCATE (S_half(n_ao, n_ao), S_minus_half(n_ao, n_ao), U(n_ao, n_ao), work(n_ao, n_ao), &
                 occupation(n_ao), s_eigenvalues(n_ao))
@@ -2087,13 +2092,13 @@ CONTAINS
       DO ikp_local = 1, nkp_local
          work(:, :) = ri_rs_hfx%overlap_k(:, :, ikp_local)
          CALL cp_cfm_heevd_array(work, U, s_eigenvalues, layout)
-         s_eigenvalues(:) = SQRT(s_eigenvalues)
+         work(:, :) = 0.0_dp
          DO i = 1, n_ao
-            work(:, i) = U(:, i)*s_eigenvalues(i)
+            IF (s_eigenvalues(i) >= eps_eigval) work(:, i) = U(:, i)*SQRT(s_eigenvalues(i))
          END DO
          CALL gemm_square(work, 'N', U, 'C', S_half)
          DO i = 1, n_ao
-            work(:, i) = U(:, i)*(1.0_dp/s_eigenvalues(i))
+            IF (s_eigenvalues(i) >= eps_eigval) work(:, i) = U(:, i)/SQRT(s_eigenvalues(i))
          END DO
          CALL gemm_square(work, 'N', U, 'C', S_minus_half)
          DO ispin = 1, nspins

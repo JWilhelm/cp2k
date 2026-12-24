@@ -576,16 +576,16 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'one_centre_exchange_and_multipoles'
       REAL(KIND=dp), PARAMETER                           :: elements_per_batch = 1.0E7_dp
 
-      COMPLEX(KIND=dp), ALLOCATABLE :: exchange_g(:, :), f_k(:, :, :), g(:, :), &
-         hard_complex(:, :), moment_bands(:, :), moment_g(:, :), multipole_atom(:, :), &
-         multipole_columns(:, :)
-      COMPLEX(KIND=dp), DIMENSION(:, :, :), POINTER      :: atom_adjoint
+      COMPLEX(KIND=dp), ALLOCATABLE :: exchange_g(:, :), g(:, :), hard_complex(:, :), &
+         moment_bands(:, :), moment_g(:, :), multipole_atom(:, :), multipole_columns(:, :)
+      COMPLEX(KIND=dp), ALLOCATABLE, TARGET              :: f_k_batch(:, :, :)
+      COMPLEX(KIND=dp), DIMENSION(:, :, :), POINTER      :: atom_adjoint, f_k
       INTEGER :: cols_per_thread, first_col, first_k, handle, i, i_atom, i_k, i_kp, i_local, j, &
          n_c, n_ch_atom, n_cols, n_function, n_k, n_k_batch, n_kp_scf, n_mo, n_occ, n_own, &
          n_own_max, n_scf_kpoints_max, n_threads, t, tp
       INTEGER, ALLOCATABLE                               :: atom_ch(:), cells(:, :), own_kpoints(:), &
                                                             scf_kpoints(:)
-      LOGICAL                                            :: forces
+      LOGICAL                                            :: forces, keep_valence_k
       LOGICAL, ALLOCATABLE                               :: is_hard(:)
       REAL(KIND=dp)                                      :: adjoint_scale, zero_K_energy
       REAL(KIND=dp), ALLOCATABLE :: density_matrix(:, :, :, :), density_matrix_stacked(:, :), &
@@ -613,6 +613,9 @@ CONTAINS
       CALL env%max(n_scf_kpoints_max)
       CALL env%max(n_own_max)
       forces = PRESENT(one_centre_adjoint)
+      ! SCF steps of Hartree-Fock: F(k) does not change, the k of this rank are those of the mesh
+      keep_valence_k = ASSOCIATED(steep_env%one_centre_expansions) .AND. .NOT. forces .AND. &
+                       steep_env%nkp == n_kp_scf
       adjoint_scale = 2.0_dp*steep_env%exchange_prefactor/REAL(n_kp_scf, dp)
       NULLIFY (atom_adjoint)
       ALLOCATE (is_hard(n_function))
@@ -643,6 +646,10 @@ CONTAINS
          END IF
          ALLOCATE (cells(3, SIZE(expansion%used_cells)))
          cells(:, :) = steep_env%ri_rs_kp%ao_image_cells(:, expansion%used_cells)
+         IF (keep_valence_k .AND. .NOT. ALLOCATED(expansion%valence_k)) THEN
+            CALL bloch_sums_of_distributed_cells(env, steep_env%xkp(:, scf_kpoints), cells, &
+                                                 expansion%valence_cells, expansion%valence_k)
+         END IF
          n_c = SIZE(expansion%hard, 1)
          CALL multipole_operator_in_one_centre_functions(l_one_centre, expansion%n_rad, &
                                                          expansion%radial_basis, expansion%radius, &
@@ -672,9 +679,14 @@ CONTAINS
          ! the same number of batches on all ranks: bloch_sums_of_distributed_cells is collective
          DO first_k = 1, n_scf_kpoints_max, n_k_batch
             n_k = MAX(0, MIN(n_k_batch, SIZE(scf_kpoints) - first_k + 1))
-            CALL bloch_sums_of_distributed_cells( &
-               env, steep_env%xkp(:, scf_kpoints(first_k:first_k + n_k - 1)), cells, &
-               expansion%valence_cells, f_k)
+            IF (keep_valence_k) THEN
+               f_k => expansion%valence_k(:, :, first_k:first_k + n_k - 1)
+            ELSE
+               CALL bloch_sums_of_distributed_cells( &
+                  env, steep_env%xkp(:, scf_kpoints(first_k:first_k + n_k - 1)), cells, &
+                  expansion%valence_cells, f_k_batch)
+               f_k => f_k_batch
+            END IF
             ALLOCATE (g_split(2*n_c, 2*n_occ*n_k))
             !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
             !$OMP SHARED(atom_ch, coeff_occ, f_k, first_k, g_split, hard_complex) &
@@ -716,7 +728,7 @@ CONTAINS
                END DO
                !$OMP END PARALLEL DO
             END IF
-            DEALLOCATE (f_k, g_split)
+            DEALLOCATE (g_split)
          END DO
          CALL env%sum(density_matrix_stacked)
          ALLOCATE (density_matrix(n_c, n_c, 2, 2))
@@ -757,9 +769,14 @@ CONTAINS
          END IF
          DO first_k = 1, n_own_max, n_k_batch
             n_k = MAX(0, MIN(n_k_batch, n_own - first_k + 1))
-            CALL bloch_sums_of_distributed_cells( &
-               env, steep_env%xkp(:, own_kpoints(first_k:first_k + n_k - 1)), cells, &
-               expansion%valence_cells, f_k)
+            IF (keep_valence_k) THEN
+               f_k => expansion%valence_k(:, :, first_k:first_k + n_k - 1)
+            ELSE
+               CALL bloch_sums_of_distributed_cells( &
+                  env, steep_env%xkp(:, own_kpoints(first_k:first_k + n_k - 1)), cells, &
+                  expansion%valence_cells, f_k_batch)
+               f_k => f_k_batch
+            END IF
             !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
             !$OMP SHARED(adjoint_scale, atom_adjoint, atom_ch, exchange_stacked, f_k, first_k) &
             !$OMP SHARED(forces, hard_complex, matrices, multipole_columns, n_occ, own_kpoints) &
@@ -847,7 +864,6 @@ CONTAINS
                multipole_own(atom_ch, :, i_local) = multipole_atom
             END DO
             !$OMP END PARALLEL DO
-            DEALLOCATE (f_k)
          END DO
          DEALLOCATE (atom_ch, cells, density_matrix, density_matrix_stacked, exchange, exchange_g, &
                      exchange_stacked, g, g_split, hard_complex, moment_bands, moment_g, &
