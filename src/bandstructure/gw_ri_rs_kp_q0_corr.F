@@ -105,7 +105,7 @@ MODULE gw_ri_rs_kp_q0_corr
 
    PUBLIC :: add_gamma_corr_ll, gamma_point_correction, prepare_ri_rs_gamma_correction, &
              gamma_value_from_shell_average, q_mesh_and_gamma_shell_weights, &
-             singular_head_cell_coefficients, ri_metric_head_zero
+             singular_head_cell_coefficients, ri_metric_head_zero, supercell_images_of_cell
 
    INTEGER, PARAMETER :: gamma_reduce_elements = INT(32.0_dp*1024.0_dp**2/complex_bytes)
    ! The Gaussian factors exp(-x) of the Γ-point model are left out where x > gaussian_cutoff,
