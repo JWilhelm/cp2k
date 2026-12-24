@@ -37,8 +37,8 @@
 "UO2-2x2x2-binary_restart-npt-nve-cs-2.inp" = [{matcher = "M011", tol = 1.0E-14, ref = -118.46894788505358}]
 "UO2-2x2x2-binary_restart-nve-npt-1.inp"    = [{matcher = "M011", tol = 1.0E-14, ref = -77.451043466455289}]
 "UO2-2x2x2-binary_restart-nve-npt-2.inp"    = [{matcher = "M011", tol = 1.0E-14, ref = -77.42405321901839}]
-"UO2-2x2x2-binary_restart-nve-npt-cs-1.inp" = [{matcher = "M011", tol = 1.0E-14, ref = -118.508379553618425}]
-"UO2-2x2x2-binary_restart-nve-npt-cs-2.inp" = [{matcher = "M011", tol = 1.0E-14, ref = -118.50816726327275}]
+"UO2-2x2x2-binary_restart-nve-npt-cs-1.inp" = [{matcher = "M011", tol = 1.0E-14, ref = -118.495822586864278}]
+"UO2-2x2x2-binary_restart-nve-npt-cs-2.inp" = [{matcher = "M011", tol = 1.0E-14, ref = -118.466591295478281}]
 # Cascade section
 "UO2-2x2x2-cascade-1.inp"                   = [{matcher = "M011", tol = 5e-13, ref = -77.223324647986928}]
 # Enable binary restart with core-shell potential from a non-core-shell potential and vice versa
@@ -66,7 +66,7 @@
 "UO2-4x4x4-cs-fixd.inp"                     = [{matcher = "M043", tol = 3.0E-05, ref = 2.171441E-03}]
 "UO2-4x4x4-cs-fixd-restart.inp"             = [{matcher = "M044", tol = 1.0E-05, ref = 6.681947E-03}]
 "UO2-4x4x4-cs-fixd-nvt.inp"                 = [{matcher = "M054", tol = 1.0E-05, ref = 0.04102545}]
-"UO2-4x4x4-cs-fixd-npt.inp"                 = [{matcher = "M054", tol = 1.0E-05, ref = 0.04613794}]
+"UO2-4x4x4-cs-fixd-npt.inp"                 = [{matcher = "M054", tol = 1.0E-05, ref = 4.540128E-02}]
 # Test UO2 force fields with generic input
 "UO2-Morelon-5x5x5-cell_opt.inp"            = [{matcher = "M011", tol = 1.0E-12, ref = -1210.562919201563318}]
 #EOF

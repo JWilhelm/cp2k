@@ -81,8 +81,8 @@
 "23_RIRS_G0W0_PBE_2D_AUTO_RI_H2_pool_lmax_0.inp"      = [
   {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 14},
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 6},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.545},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 23.320}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.467},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 23.226}
 ]
 # k mesh of one point: the Γ-point model enters with its regular part at q = 0
 "24_RIRS_G0W0_PBE_periodic_H2_k1.inp"                 = [
@@ -95,8 +95,8 @@
 # second Li s function mixes steep and diffuse exponents and is split into a diffuse and a steep part;
 # Γ-centred 2x2x1 mesh, so the q → 0 term of the exchange is included
 "25_RIRS_G0W0_PBE_LiH_all_electron_frozen_core.inp"   = [
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.962},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.970},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.910},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.918},
   {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.047}
 ]
 

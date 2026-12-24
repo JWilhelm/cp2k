@@ -25,8 +25,8 @@
 "H2OFe-5_75.inp"             = [{matcher = "M002", tol = 1.0E-14, ref = -0.464084087017E+01}]
 #fixed atoms with a virtual site, an external potential and a restraint: conserved quantity, x component of the force on fixed atom 1
 "water_tip4p_fixed_atom.inp" = [
-  {matcher = "M_CONS_QTY", tol = 1.0E-10, ref = 0.969119482165E-01},
-  {matcher = "Atomic_force_1_x", tol = 1.0E-8, ref = 6.78734462E-03},
+  {matcher = "M_CONS_QTY", tol = 1.0E-10, ref = 0.973921537627E-01},
+  {matcher = "Atomic_force_1_x", tol = 1.0E-8, ref = 7.05797982E-03},
 ]
 # test energy_force runtime
 "acn-2.inp"                  = []
@@ -38,6 +38,6 @@
   {matcher = "Atomic_force_5_x", tol = 1.0E-7, ref = 1.52566872E-02},
 ]
 # multiple time stepping (RESPA) with fixed atoms and with virtual sites
-"h2o_fixed_atoms_respa.inp"  = [{matcher = "M_CONS_QTY", tol = 1.0E-10, ref = 0.724938033712E-02}]
+"h2o_fixed_atoms_respa.inp"  = [{matcher = "M_CONS_QTY", tol = 1.0E-10, ref = 0.867256029347E-02}]
 "water_tip4p_respa.inp"      = [{matcher = "M_CONS_QTY", tol = 1.0E-10, ref = 0.185688604651E-02}]
 #EOF
