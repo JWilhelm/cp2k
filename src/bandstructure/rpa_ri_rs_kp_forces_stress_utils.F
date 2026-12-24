@@ -735,22 +735,22 @@ CONTAINS
                                     INT(n_ll_batches*bs_env%n_spin, int_8)* &
                                     INT(bs_env%num_time_freq_points*(2*nkp + n_q_needed) + nkp + &
                                         n_q_needed, int_8))
-      ! R is a sum over the (r_l, r_l'): each batch of grid columns adds its (r_l, r_l').
-      DO i_batch = 1, n_ll_batches
-         CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
-                              .FALSE., needed_q)
-         CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
-                                                 band_weights_follow_eigenvalues(bs_env))
-         ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
-         DO i_t = 1, bs_env%num_time_freq_points
-            DO iq_local = 1, n_q_local
-               CALL hermitian_columns_from_real(gwkp_env%W_PQ_tau(iq_local)%values(:, :, i_t), 1, &
-                                                n_RI, interaction)
-               CALL zgemm('N', 'N', n_grid, n_RI, n_RI, z_one, bs_env%ri_rs_kp%Z_lP_q(:, :, iq_local), &
-                          n_grid, interaction, &
-                          n_RI, z_zero, z_interaction(:, :, iq_local), n_grid)
-            END DO
-            tau = bs_env%time_frequency_grid%imaginary_time(i_t)
+      DO i_t = 1, bs_env%num_time_freq_points
+         DO iq_local = 1, n_q_local
+            CALL hermitian_columns_from_real(gwkp_env%W_PQ_tau(iq_local)%values(:, :, i_t), 1, &
+                                             n_RI, interaction)
+            CALL zgemm('N', 'N', n_grid, n_RI, n_RI, z_one, &
+                       bs_env%ri_rs_kp%Z_lP_q(:, :, iq_local), n_grid, interaction, n_RI, &
+                       z_zero, z_interaction(:, :, iq_local), n_grid)
+         END DO
+         tau = bs_env%time_frequency_grid%imaginary_time(i_t)
+         ! R is a sum over the (r_l, r_l'): each batch of grid columns adds its (r_l, r_l').
+         DO i_batch = 1, n_ll_batches
+            CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
+                                 .FALSE., needed_q)
+            CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
+                                                    band_weights_follow_eigenvalues(bs_env))
+            ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
             DO ispin = 1, bs_env%n_spin
                ! χ_ll'(q,iτ) on the cells of compute_chi
                CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, tau, &
@@ -775,9 +775,18 @@ CONTAINS
                                                   chi_z_adjoint)
                CALL count_time_loop_k_points(bs_env, INT(n_q_needed, int_8))
             END DO
+            CALL X_ll_fft_release(fft_work)
+            DEALLOCATE (G_grid_k, chi_grid_q)
          END DO
-         ! After the time loop, reuse Z A for the spin sum of Φ Z of this batch.
-         z_interaction(:, :, :) = z_zero
+      END DO
+      ! After the time loop, reuse Z A for the sum of Φ Z over the spins and batches.
+      z_interaction(:, :, :) = z_zero
+      DO i_batch = 1, n_ll_batches
+         CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
+                              .FALSE., needed_q)
+         CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
+                                                 band_weights_follow_eigenvalues(bs_env))
+         ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
          DO ispin = 1, bs_env%n_spin
             CALL compute_G_ll_k_tau(bs_env, psi_exchange(:, :, :, ispin), para_env, 0.0_dp, &
                                     ispin, .TRUE., fft_work, G_grid_k, &
@@ -788,9 +797,9 @@ CONTAINS
          END DO
          CALL X_ll_fft_release(fft_work)
          DEALLOCATE (G_grid_k, chi_grid_q)
-         CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_interaction_q, 1.0_dp, &
-                                          z_interaction, exchange_chi_q, chi_z_adjoint)
       END DO
+      CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_interaction_q, 1.0_dp, &
+                                       z_interaction, exchange_chi_q, chi_z_adjoint)
       gwkp_env%k_points_total = 0
       ! E^EXX = (1/N_k) Σ_q Tr[K(q) Φ_PQ(q)] without the correction of the 1/q² singularity
       CALL exchange_energy_and_derivative_from_Phi_PQ(bs_env%ri_rs_kp, coulomb_interaction_q, &
