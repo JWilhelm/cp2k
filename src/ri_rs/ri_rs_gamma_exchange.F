@@ -80,7 +80,7 @@ MODULE ri_rs_gamma_exchange
    ! Images with erfc(ω r)/r below this value are left out of the lattice sums
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_erfc_range = 1.0E-12_dp
    ! Ewald splitting η = ewald_eta_factor √π/Ω^(1/3) of the 3D Coulomb interaction
-   REAL(KIND=dp), PARAMETER, PRIVATE :: ewald_eta_factor = 2.0_dp
+   REAL(KIND=dp), PARAMETER, PRIVATE :: ewald_eta_factor = 3.0_dp
 
 CONTAINS
 
@@ -129,6 +129,9 @@ CONTAINS
       madelung_scale = 0.0_dp
       ! Ω; κ c_P c_Q the finite G = 0 term of V (2D: its constant part), taken out below
       volume = cell%deth
+      ! Ewald splitting of a 3D cell; erfc(ω r)/r with ω < η is computed as 1/r - erf(ω r)/r because
+      ! its lattice sum has more terms than the one of erfc(η r)/r
+      eta = ewald_eta_factor*SQRT(pi)/volume**(1.0_dp/3.0_dp)
       kappa = 0.0_dp
 
       ! v(r) = a/r + b erf(ω r)/r
@@ -185,7 +188,8 @@ CONTAINS
             CALL add_two_centre_matrix(qs_env, struct_V, erfc_operator(potential%omega), &
                                        -scale_long_range, fm_V)
          END IF
-      ELSE IF (ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight) THEN
+      ELSE IF (ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight .AND. &
+               .NOT. (n_periodic == 3 .AND. potential%omega < eta)) THEN
          ! V_PQ = a Σ_T (P|erfc(ω r)/r|Q T)
          CALL add_two_centre_matrix(qs_env, struct_V, erfc_operator(potential%omega), &
                                     scale_coulomb, fm_V)
@@ -197,7 +201,6 @@ CONTAINS
       ELSE IF (n_periodic == 3) THEN
          ! V = a V^C + b V^erf(ω): V^C as Ewald sum with η, both without the G = 0 term
          IF (scale_coulomb /= 0.0_dp) THEN
-            eta = ewald_eta_factor*SQRT(pi)/cell%deth**(1.0_dp/3.0_dp)
             CALL add_two_centre_matrix(qs_env, struct_V, erfc_operator(eta), &
                                        scale_coulomb, fm_V)
             CALL add_reciprocal_ewald_term(qs_env, struct_V, eta, scale_coulomb, fm_V)
@@ -213,7 +216,7 @@ CONTAINS
          ! Madelung potential ξ < 0 of a unit point charge in its images and the background
          xi = -madelung_constant_3d(cell%hmat)
          madelung_scale = (scale_coulomb + scale_long_range)*xi
-         IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T66,ES15.6)') &
+         IF (unit_nr > 0 .AND. madelung_scale /= 0.0_dp) WRITE (unit_nr, '(T2,A,T66,ES15.6)') &
             'RI-RS exchange: Madelung constant of the cell (Hartree)', xi
       ELSE
          CALL cp_abort(__LOCATION__, "RI-RS exchange without k-points in a 1D or 2D periodic "// &
@@ -281,6 +284,7 @@ CONTAINS
 
       INTEGER                                            :: handle, n_periodic
       REAL(KIND=dp)                                      :: d_minus_xi(3, 3), eta, kappa, minus_xi, &
+                                                            scale_coulomb, scale_long_range, &
                                                             strain_projector(3, 3)
       TYPE(cell_type), POINTER                           :: cell
       TYPE(coulomb_operator_type)                        :: coulomb
@@ -289,68 +293,99 @@ CONTAINS
 
       CALL get_qs_env(qs_env, cell=cell)
       n_periodic = COUNT(cell%perd /= 0)
-      SELECT CASE (potential%potential_type)
-      CASE (do_potential_coulomb)
-         SELECT CASE (n_periodic)
-         CASE (0)
-            coulomb%potential_type = do_potential_coulomb
-            CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, coulomb, 1.0_dp, gamma_V, &
-                                                         dE_dR, virial)
-         CASE (3)
-            ! V does not depend on η, which is kept fixed
-            eta = ewald_eta_factor*SQRT(pi)/cell%deth**(1.0_dp/3.0_dp)
-            CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, erfc_operator(eta), &
-                                                         1.0_dp, gamma_V, dE_dR, virial)
-            CALL reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, eta, gamma_V, dE_dR, virial)
-            ! m = ξ
-            IF (ri_rs%para_env%is_source()) THEN
-               minus_xi = madelung_constant_3d(cell%hmat, d_minus_xi)
-               virial(:, :) = virial + dE_dm*d_minus_xi
-            END IF
-         CASE DEFAULT
-            CPABORT("POTENTIAL_TYPE COULOMB: only for molecules and 3D cells")
-         END SELECT
-      CASE (do_potential_truncated)
+      kappa = 0.0_dp
+
+      ! v(r) = a/r + b erf(ω r)/r and the terms of V_PQ as in exchange_interaction_in_ri_basis;
+      ! V does not depend on η, which is kept fixed
+      eta = ewald_eta_factor*SQRT(pi)/cell%deth**(1.0_dp/3.0_dp)
+      scale_coulomb = 1.0_dp
+      scale_long_range = 0.0_dp
+      IF (potential%potential_type == do_potential_short) scale_long_range = -1.0_dp
+      IF (potential%potential_type == do_potential_mix_cl) THEN
+         scale_coulomb = potential%scale_coulomb
+         scale_long_range = potential%scale_longrange
+      END IF
+
+      IF (potential%potential_type == do_potential_truncated) THEN
          CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, potential, 1.0_dp, gamma_V, &
                                                       dE_dR, virial)
-         ! V holds -κ c_P c_Q and m = -κ, dκ/dε_ij = -κ δ_ij (2D: of the periodic plane)
-         IF (n_periodic >= 2 .AND. ri_rs%para_env%is_source()) THEN
-            CALL projector_on_periodic_directions(cell, strain_projector)
-            kappa = twopi*potential%cutoff_radius**2/cell%deth
-            IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
-            virial(:, :) = virial - kappa*strain_projector* &
-                           (dE_dm + sum_over_ri_charges(qs_env, auto_ri, gamma_V))
+         IF (n_periodic == 3) kappa = twopi*potential%cutoff_radius**2/cell%deth
+         IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
+      ELSE IF (n_periodic == 0) THEN
+         IF (ABS(scale_coulomb + scale_long_range) > eps_long_range_weight) THEN
+            coulomb%potential_type = do_potential_coulomb
+            CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, coulomb, &
+                                                         scale_coulomb + scale_long_range, &
+                                                         gamma_V, dE_dR, virial)
          END IF
-      CASE DEFAULT
-         CALL cp_abort(__LOCATION__, "Forces and stress of DFT%XC%HF%RI_RS without k-points: "// &
-                       "POTENTIAL_TYPE must be COULOMB or TRUNCATED")
-      END SELECT
+         IF (scale_long_range /= 0.0_dp) THEN
+            CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, &
+                                                         erfc_operator(potential%omega), &
+                                                         -scale_long_range, gamma_V, dE_dR, virial)
+         END IF
+      ELSE IF (ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight .AND. &
+               .NOT. (n_periodic == 3 .AND. potential%omega < eta)) THEN
+         CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, &
+                                                      erfc_operator(potential%omega), &
+                                                      scale_coulomb, gamma_V, dE_dR, virial)
+         IF (n_periodic == 3) kappa = scale_coulomb*pi/(cell%deth*potential%omega**2)
+         IF (n_periodic == 2) THEN
+            kappa = scale_coulomb*2.0_dp*SQRT(pi)/(periodic_area_2d(cell)*potential%omega)
+         END IF
+      ELSE IF (n_periodic == 3) THEN
+         IF (scale_coulomb /= 0.0_dp) THEN
+            CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, erfc_operator(eta), &
+                                                         scale_coulomb, gamma_V, dE_dR, virial)
+            CALL reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, eta, scale_coulomb, &
+                                                gamma_V, dE_dR, virial)
+         END IF
+         IF (scale_long_range /= 0.0_dp) THEN
+            CALL reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, potential%omega, &
+                                                scale_long_range, gamma_V, dE_dR, virial)
+            kappa = -scale_long_range*pi/(cell%deth*potential%omega**2)
+         END IF
+         ! (a + b) ξ of m
+         IF (ri_rs%para_env%is_source()) THEN
+            minus_xi = madelung_constant_3d(cell%hmat, d_minus_xi)
+            virial(:, :) = virial + dE_dm*(scale_coulomb + scale_long_range)*d_minus_xi
+         END IF
+      ELSE
+         CPABORT("POTENTIAL_TYPE COULOMB and MIX_CL: only for molecules and 3D cells")
+      END IF
+
+      ! V_PQ holds -κ c_P c_Q and m holds -κ, dκ/dε_ij = -κ δ_ij (2D: of the periodic plane)
+      IF (kappa /= 0.0_dp .AND. ri_rs%para_env%is_source()) THEN
+         CALL projector_on_periodic_directions(cell, strain_projector)
+         virial(:, :) = virial - kappa*strain_projector* &
+                        (dE_dm + sum_over_ri_charges(qs_env, auto_ri, gamma_V))
+      END IF
 
       CALL timestop(handle)
 
    END SUBROUTINE exchange_interaction_forces_stress
 
 ! **************************************************************************************************
-!> \brief Forces and stress from the reciprocal-space part of the Ewald sum of V_PQ at the Γ-point,
-!>        computed on one rank
+!> \brief Forces and stress from the reciprocal-space part of the Ewald sum of V_PQ at the Γ-point;
+!>        the reciprocal lattice vectors are shared among the ranks
 !> \param qs_env cell, atoms and the RI_AUX basis
 !> \param ri_rs ranks
 !> \param auto_ri AUTO_RI contraction
 !> \param eta Ewald splitting η
+!> \param factor factor of this part of V_PQ
 !> \param gamma_V Γ_PQ = ∂E/∂V_PQ
 !> \param dE_dR dE/dR_A, the part of this rank is added
 !> \param virial -dE/dε_ij, the part of this rank is added
 ! **************************************************************************************************
-   SUBROUTINE reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, eta, gamma_V, dE_dR, virial)
+   SUBROUTINE reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, eta, factor, gamma_V, dE_dR, &
+                                             virial)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
       TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
-      REAL(KIND=dp), INTENT(IN)                          :: eta
+      REAL(KIND=dp), INTENT(IN)                          :: eta, factor
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: gamma_k
-      REAL(KIND=dp)                                      :: weight(1)
       TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: contraction
       TYPE(kpoint_type), POINTER                         :: gamma_point
 
@@ -360,13 +395,13 @@ CONTAINS
       ALLOCATE (gamma_point%xkp(3, 1), gamma_point%wkp(1))
       gamma_point%xkp(:, :) = 0.0_dp
       gamma_point%wkp(:) = 1.0_dp
-      weight(1) = MERGE(1.0_dp, 0.0_dp, ri_rs%para_env%is_source())
       ALLOCATE (gamma_k(SIZE(gamma_V, 1), SIZE(gamma_V, 2), 1))
-      gamma_k(:, :, 1) = CMPLX(gamma_V, 0.0_dp, KIND=dp)
+      gamma_k(:, :, 1) = CMPLX(factor*gamma_V, 0.0_dp, KIND=dp)
       ! allocated only with AUTO_RI
       CALL atom_contractions(auto_ri, contraction)
-      CALL ewald_reciprocal_forces_stress(gamma_k, qs_env, gamma_point, "RI_AUX", eta, [1], weight, &
-                                          dE_dR, virial, contraction=contraction)
+      CALL ewald_reciprocal_forces_stress(gamma_k, qs_env, gamma_point, "RI_AUX", eta, [1], &
+                                          [1.0_dp], dE_dR, virial, contraction=contraction, &
+                                          para_env_k=ri_rs%para_env)
       CALL kpoint_release(gamma_point)
 
    END SUBROUTINE reciprocal_ewald_forces_stress

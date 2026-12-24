@@ -13,7 +13,6 @@ MODULE ri_rs_types
    USE basis_set_types,                 ONLY: gto_basis_set_p_type
    USE cell_types,                      ONLY: cell_type
    USE coulomb_integral_interface,      ONLY: coulomb_integral_context_type
-   USE cp_array_utils,                  ONLY: cp_2d_r_p_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
                                               dbcsr_release,&
                                               dbcsr_type
@@ -171,7 +170,7 @@ MODULE ri_rs_types
 
 ! **************************************************************************************************
 !> \brief Shared read-only context for repeated 3-center integral block builds: screening
-!>        parameters, basis maxima, contracted sphi tables, and the one-time Γ-function /
+!>        parameters, basis sets, and the one-time Γ-function /
 !>        truncated-Coulomb table initializations. Create and release OUTSIDE any OMP parallel
 !>        region; creation is MPI-collective when the potential is truncated.
 ! **************************************************************************************************
@@ -183,11 +182,7 @@ MODULE ri_rs_types
                                                             dr_ik = 0.0_dp
       INTEGER                                            :: maxli = 0, maxlj = 0, maxlk = 0, &
                                                             max_am = 0, m_max = 0
-      INTEGER                                            :: max_ncoi = 0, max_ncoj = 0, max_ncok = 0
-      INTEGER                                            :: max_nsgfi = 0, max_nsgfj = 0, &
-                                                            max_nsgfk = 0, max_nset = 0, natom = 0
-      TYPE(cp_2d_r_p_type), DIMENSION(:, :), POINTER     :: spi => NULL(), tspj => NULL(), &
-                                                            spk => NULL()
+      INTEGER                                            :: natom = 0
       TYPE(gto_basis_set_p_type), ALLOCATABLE            :: basis_i(:), basis_j(:), basis_k(:)
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: kind_of
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set => NULL()

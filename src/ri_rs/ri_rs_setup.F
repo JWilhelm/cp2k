@@ -88,10 +88,10 @@ MODULE ri_rs_setup
    ! Largest number of elements of the local ScaLAPACK slice of a rank (32-bit indices)
    REAL(KIND=dp), PARAMETER, PRIVATE :: scalapack_loc_limit = 2.0E9_dp
    ! Threshold of the terms of d_lP relative to the Jacobi scale S_l = Σ_μ ϕ_μ(r_l)² of the fit
-   REAL(KIND=dp), PARAMETER, PRIVATE :: d_lp_row_threshold = 1.0E-16_dp
+   REAL(KIND=dp), PARAMETER         :: d_lp_row_threshold = 1.0E-16_dp
 
    PUBLIC :: assign_global_fit_atoms, build_phi_on_sphere, build_ri_rs_grid_and_Z_lP_gamma, &
-             ri_sizes_of_atoms
+             d_lp_row_threshold, ri_sizes_of_atoms
 
    ! Fitted Z_lP columns of one atom on the sphere rows grid_idx, kept for its translated images
    TYPE z_lp_fit_type

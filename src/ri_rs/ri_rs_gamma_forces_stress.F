@@ -27,8 +27,7 @@ MODULE ri_rs_gamma_forces_stress
    USE auto_ri_types,                   ONLY: auto_ri_contraction_of_atom,&
                                               auto_ri_type
    USE basis_set_types,                 ONLY: gto_basis_set_type
-   USE cell_types,                      ONLY: cell_type,&
-                                              pbc
+   USE cell_types,                      ONLY: pbc
    USE coulomb_integral_interface,      ONLY: coulomb_integral_cleanup,&
                                               coulomb_integral_context_type,&
                                               coulomb_integral_init
@@ -46,7 +45,13 @@ MODULE ri_rs_gamma_forces_stress
                                               cutoff_screen_factor,&
                                               library_libint
    USE kinds,                           ONLY: dp
+   USE mathlib,                         ONLY: unit_matrix
    USE message_passing,                 ONLY: mp_para_env_type
+   USE omp_lib,                         ONLY: omp_destroy_lock,&
+                                              omp_init_lock,&
+                                              omp_lock_kind,&
+                                              omp_set_lock,&
+                                              omp_unset_lock
    USE r12_fundamentals,                ONLY: r12_fundamentals_init
    USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid,&
                                               lattice_images_in_range
@@ -58,10 +63,13 @@ MODULE ri_rs_gamma_forces_stress
    USE ri_rs_kp_forces_stress,          ONLY: two_centre_derivative_of_atom_pair
    USE ri_rs_setup,                     ONLY: assign_global_fit_atoms,&
                                               build_phi_on_sphere,&
+                                              d_lp_row_threshold,&
                                               ri_sizes_of_atoms
-   USE ri_rs_three_centre_integrals,    ONLY: three_centre_context_create,&
+   USE ri_rs_three_centre_integrals,    ONLY: add_three_centre_derivatives_times_density,&
+                                              three_centre_context_create,&
                                               three_centre_context_release,&
-                                              three_centre_integral_derivatives_of_atom_triple,&
+                                              three_centre_integrals_of_atom_triple,&
+                                              three_centre_integrals_of_atom_triple_images,&
                                               three_centre_workspace_create,&
                                               three_centre_workspace_release
    USE ri_rs_types,                     ONLY: ri_rs_ao_radius,&
@@ -74,6 +82,9 @@ MODULE ri_rs_gamma_forces_stress
    PRIVATE
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_gamma_forces_stress'
+
+   ! Grid points l of one matrix product with the three-centre integrals of a pair of atoms
+   INTEGER, PARAMETER, PRIVATE :: grid_points_per_chunk = 1024
 
    PUBLIC :: exchange_energy_derivatives_on_grid, forces_stress_from_ao_values_gamma, &
              forces_stress_from_fit_coefficients_gamma, forces_stress_from_two_centre_integrals
@@ -233,8 +244,8 @@ CONTAINS
                                                             l_max, n_atom
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_RI, sizes_RI
       INTEGER, DIMENSION(3)                              :: n_hi, n_lo
-      REAL(KIND=dp)                                      :: dr_ab, ra(3), radius, rb(3), rb_image(3), &
-                                                            term(3)
+      REAL(KIND=dp)                                      :: dr_ab, ra(3), radius, rb(3), &
+                                                            rb_image(3), term(3)
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: G_ab, U_a, U_b
       TYPE(coulomb_integral_context_type)                :: context
       TYPE(gto_basis_set_type), POINTER                  :: basis_a, basis_b
@@ -259,7 +270,7 @@ CONTAINS
 
 !$OMP PARALLEL DEFAULT(NONE) REDUCTION(+:dE_dR, virial) &
 !$OMP    SHARED(n_atom, ri_rs, auto_ri, first_RI, sizes_RI, G, dr_ab, v_operator, prefactor, l_max) &
-!$OMP    PRIVATE(a, b, i, i_pair, basis_a, basis_b, G_ab, U_a, U_b, ra, rb, radius, n_lo, n_hi, &
+!$OMP    PRIVATE(A, b, i, i_pair, basis_a, basis_b, G_ab, U_a, U_b, ra, rb, radius, n_lo, n_hi, &
 !$OMP            ix, iy, iz, rb_image, term, context)
       context = coulomb_integral_context_type()
       CALL coulomb_integral_init(context, max_am_2c=l_max, derivative_order=1, library=library_libint)
@@ -349,14 +360,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_fit_coefficients_gamma'
 
-      INTEGER                                            :: atom, handle, i_my, k, mu, n_atom, n_rows, &
-                                                            rank_in_group, ranks_in_group
+      INTEGER                                            :: atom, handle, i_my, k, mu, n_atom, &
+                                                            n_rows, rank_in_group, ranks_in_group
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: ao_atoms, ao_col_start, first_AO, &
-                                                            first_RI, grid_idx, my_atoms, n_points, &
-                                                            sizes_RI
+                                                            first_RI, grid_idx, my_atoms, &
+                                                            n_points, sizes_RI
       LOGICAL                                            :: all_points, periodic
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, B_ref, dE_dphi_all, dE_dphi_atom, &
-                                                            phi_atom, U_Pp, Z_atom
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, dE_dphi_all, dE_dphi_atom, phi_atom, &
+                                                            U_Pp, Z_atom
       TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: B_of_atom, Z_of_atom
       TYPE(three_centre_context_type)                    :: context
 
@@ -412,17 +423,17 @@ CONTAINS
             END IF
          END IF
 
-         ! 3. B_lP of the reference functions of AUTO_RI, B_lP = Σ_p B_lp U_Pp
+         ! 3. The RI basis functions of the fit in the functions of the integrals
          IF (auto_ri%enabled) THEN
             CALL auto_ri_contraction_of_atom(auto_ri, atom, U_Pp)
-            B_ref = MATMUL(B, TRANSPOSE(U_Pp))
          ELSE
-            B_ref = B
+            ALLOCATE (U_Pp(sizes_RI(atom), sizes_RI(atom)))
+            CALL unit_matrix(U_Pp)
          END IF
 
          ! 4. Change of d_lP
          CALL forces_stress_from_three_centre_integrals(ri_rs, context, atom, phi_atom, ao_atoms, &
-                                                        ao_col_start, B_ref, rank_in_group, &
+                                                        ao_col_start, B, U_Pp, rank_in_group, &
                                                         ranks_in_group, dE_dphi_atom, dE_dR, virial)
          DO k = 1, SIZE(ao_atoms)
             DO mu = 0, ao_col_start(k + 1) - ao_col_start(k) - 1
@@ -431,7 +442,7 @@ CONTAINS
                   dE_dphi_atom(:, ao_col_start(k) + mu)
             END DO
          END DO
-         DEALLOCATE (dE_dphi_atom)
+         DEALLOCATE (dE_dphi_atom, U_Pp)
       END DO
       CALL three_centre_context_release(context)
 
@@ -654,7 +665,9 @@ CONTAINS
 !> \param phi ϕ_μ(r_l) of the grid points and of the atomic orbitals of the fit of atom_P
 !> \param ao_atoms atoms of the atomic orbitals
 !> \param ao_col_start first column of every atom of ao_atoms in phi
-!> \param B B_lP of the RI basis functions (reference functions of AUTO_RI)
+!> \param B B_lp of the RI basis functions p of the fit
+!> \param U_Pp the functions p in the RI basis functions P of the integrals: AUTO_RI contraction, or
+!>        the unit matrix without AUTO_RI
 !> \param rank_in_group this rank computes the pairs of the atoms with MOD(A - 1, ranks_in_group) =
 !>        rank_in_group
 !> \param ranks_in_group number of ranks that share atom_P
@@ -663,7 +676,7 @@ CONTAINS
 !> \param virial -dE/dε_ij
 ! **************************************************************************************************
    SUBROUTINE forces_stress_from_three_centre_integrals(ri_rs, context, atom_P, phi, ao_atoms, &
-                                                        ao_col_start, B, rank_in_group, &
+                                                        ao_col_start, B, U_Pp, rank_in_group, &
                                                         ranks_in_group, dE_dphi, dE_dR, virial)
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
       TYPE(three_centre_context_type), INTENT(IN)        :: context
@@ -671,46 +684,64 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: phi
       INTEGER, DIMENSION(:), INTENT(IN)                  :: ao_atoms, ao_col_start
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         INTENT(IN)                                      :: B
+         INTENT(IN)                                      :: B, U_Pp
       INTEGER, INTENT(IN)                                :: rank_in_group, ranks_in_group
       REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: dE_dphi
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_three_centre_integrals'
 
-      INTEGER                                            :: atom_j, atom_k, first_j, first_k, handle, &
-                                                            i, i_pair, j, k, kk, n_j, n_k, n_l, &
-                                                            n_pairs, n_RI, nu
+      INTEGER                                            :: atom_j, atom_k, first, first_j, first_k, &
+                                                            handle, i, i_pair, j, k, l, mu, n, &
+                                                            n_ao_atoms, n_j, n_k, n_kept, n_l, &
+                                                            n_p, n_pairs, n_RI, nu
+      INTEGER(KIND=omp_lock_kind), ALLOCATABLE, &
+         DIMENSION(:)                                    :: lock_of_atom
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: rows
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: pairs
-      REAL(KIND=dp)                                      :: pair_factor
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: BI, dE_dphi_thread, phi_phi
+      LOGICAL                                            :: in_range
+      REAL(KIND=dp)                                      :: largest_integral2, pair_factor
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: scale2
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B_chunk, BI, dE_dphi_j, dE_dphi_k, &
+                                                            density_p, integrals_p, norm2_of_atom, &
+                                                            phi_j, phi_k, phi_phi
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: density, integrals
       TYPE(three_centre_workspace_type)                  :: derivative_ws, value_ws
 
       CALL timeset(routineN, handle)
 
       n_l = SIZE(phi, 1)
-      n_RI = SIZE(B, 2)
+      n_RI = SIZE(U_Pp, 1)
+      n_p = SIZE(U_Pp, 2)
+      n_ao_atoms = SIZE(ao_atoms)
       ! (μν|P) = (νμ|P): the pairs of atoms j <= k, twice for j < k
-      ALLOCATE (pairs(2, SIZE(ao_atoms)*(SIZE(ao_atoms) + 1)/2))
+      ALLOCATE (pairs(2, n_ao_atoms*(n_ao_atoms + 1)/2))
       n_pairs = 0
-      DO j = 1, SIZE(ao_atoms)
+      DO j = 1, n_ao_atoms
          IF (MOD(ao_atoms(j) - 1, ranks_in_group) /= rank_in_group) CYCLE
-         DO k = j, SIZE(ao_atoms)
+         DO k = j, n_ao_atoms
             n_pairs = n_pairs + 1
             pairs(:, n_pairs) = [j, k]
          END DO
       END DO
+      ! Σ_{μ of atom j} ϕ_μ(r_l)² and [Σ_μ ϕ_μ(r_l)²]² of compute_d_lp
+      ALLOCATE (norm2_of_atom(n_l, n_ao_atoms), scale2(n_l), lock_of_atom(n_ao_atoms))
+      DO j = 1, n_ao_atoms
+         norm2_of_atom(:, j) = SUM(phi(:, ao_col_start(j):ao_col_start(j + 1) - 1)**2, DIM=2)
+         CALL omp_init_lock(lock_of_atom(j))
+      END DO
+      scale2(:) = SUM(norm2_of_atom, DIM=2)**2
 
 !$OMP PARALLEL DEFAULT(NONE) REDUCTION(+:dE_dR, virial) &
-!$OMP    SHARED(ri_rs, context, atom_P, phi, ao_atoms, ao_col_start, B, n_l, n_RI, n_pairs, pairs, &
-!$OMP           dE_dphi) &
-!$OMP    PRIVATE(i, i_pair, j, k, kk, nu, atom_j, atom_k, first_j, first_k, n_j, n_k, pair_factor, BI, &
-!$OMP            dE_dphi_thread, phi_phi, density, integrals, derivative_ws, value_ws)
+!$OMP    SHARED(ri_rs, context, atom_P, phi, ao_atoms, ao_col_start, B, U_Pp, n_l, n_RI, n_p, &
+!$OMP           n_pairs, pairs, dE_dphi, norm2_of_atom, scale2, lock_of_atom) &
+!$OMP    PRIVATE(i, i_pair, j, k, l, mu, nu, n, first, atom_j, atom_k, first_j, first_k, n_j, n_k, &
+!$OMP            n_kept, rows, in_range, largest_integral2, pair_factor, B_chunk, BI, dE_dphi_j, &
+!$OMP            dE_dphi_k, density_p, integrals_p, phi_j, phi_k, phi_phi, density, integrals, &
+!$OMP            derivative_ws, value_ws)
       CALL three_centre_workspace_create(value_ws, context)
       CALL three_centre_workspace_create(derivative_ws, context, derivative_order=1)
-      ALLOCATE (dE_dphi_thread(n_l, SIZE(phi, 2)))
-      dE_dphi_thread(:, :) = 0.0_dp
+      ALLOCATE (rows(n_l), B_chunk(n_p, grid_points_per_chunk))
 !$OMP DO SCHEDULE(DYNAMIC)
       DO i_pair = 1, n_pairs
          j = pairs(1, i_pair)
@@ -723,137 +754,106 @@ CONTAINS
          n_k = ao_col_start(k + 1) - ao_col_start(k)
          pair_factor = MERGE(1.0_dp, 2.0_dp, j == k)
 
-         ! Σ_l B_lP ϕ_μ(r_l) ϕ_ν(r_l)
-         ALLOCATE (phi_phi(n_l, n_j*n_k), density(n_j, n_k, n_RI), integrals(n_j, n_k, n_RI))
-         DO nu = 1, n_k
-            DO i = 1, n_j
-               phi_phi(:, (nu - 1)*n_j + i) = phi(:, first_j + i)*phi(:, first_k + nu)
+         ! (μν|m|p) = Σ_P (μν|m|P) U_Pp
+         ALLOCATE (integrals(n_j, n_k, n_RI))
+         integrals(:, :, :) = 0.0_dp
+         IF (ANY(ri_rs%cell%perd /= 0)) THEN
+            CALL three_centre_integrals_of_atom_triple_images(integrals, context, value_ws, &
+                                                              atom_j, atom_k, atom_P, in_range)
+         ELSE
+            CALL three_centre_integrals_of_atom_triple(integrals, context, value_ws, atom_j, &
+                                                       atom_k, atom_P, screened=in_range)
+            in_range = .NOT. in_range
+         END IF
+         IF (.NOT. in_range) THEN
+            DEALLOCATE (integrals)
+            CYCLE
+         END IF
+         ALLOCATE (integrals_p(n_j*n_k, n_p))
+         CALL dgemm("N", "N", n_j*n_k, n_p, n_RI, 1.0_dp, integrals, n_j*n_k, U_Pp, n_RI, 0.0_dp, &
+                    integrals_p, n_j*n_k)
+
+         ! the grid points l that compute_d_lp keeps for this pair of atoms
+         largest_integral2 = pair_factor**2*MAXVAL(SUM(integrals_p**2, DIM=1))
+         n_kept = 0
+         DO l = 1, n_l
+            IF (largest_integral2*norm2_of_atom(l, j)*norm2_of_atom(l, k) <= &
+                d_lp_row_threshold**2*scale2(l)) CYCLE
+            n_kept = n_kept + 1
+            rows(n_kept) = l
+         END DO
+
+         ! N_μνp = Σ_l B_lp ϕ_μ(r_l) ϕ_ν(r_l) and Σ_ν ϕ_ν(r_l) Σ_p (μν|m|p) B_lp
+         ALLOCATE (density_p(n_j*n_k, n_p), dE_dphi_j(n_j, n_kept), dE_dphi_k(n_k, n_kept))
+         ALLOCATE (phi_j(n_j, grid_points_per_chunk), phi_k(n_k, grid_points_per_chunk), &
+                   phi_phi(n_j*n_k, grid_points_per_chunk), BI(n_j*n_k, grid_points_per_chunk))
+         density_p(:, :) = 0.0_dp
+         DO first = 1, n_kept, grid_points_per_chunk
+            n = MIN(grid_points_per_chunk, n_kept - first + 1)
+            DO mu = 1, n_j
+               phi_j(mu, 1:n) = phi(rows(first:first + n - 1), first_j + mu)
+            END DO
+            DO nu = 1, n_k
+               phi_k(nu, 1:n) = phi(rows(first:first + n - 1), first_k + nu)
+            END DO
+            DO i = 1, n_p
+               B_chunk(i, 1:n) = B(rows(first:first + n - 1), i)
+            END DO
+            DO l = 1, n
+               DO nu = 1, n_k
+                  phi_phi((nu - 1)*n_j + 1:nu*n_j, l) = phi_j(:, l)*phi_k(nu, l)
+               END DO
+            END DO
+            CALL dgemm("N", "T", n_j*n_k, n_p, n, pair_factor, phi_phi, n_j*n_k, B_chunk, n_p, &
+                       1.0_dp, density_p, n_j*n_k)
+            CALL dgemm("N", "N", n_j*n_k, n, n_p, pair_factor, integrals_p, n_j*n_k, B_chunk, n_p, &
+                       0.0_dp, BI, n_j*n_k)
+            DO l = 1, n
+               dE_dphi_j(:, first + l - 1) = 0.0_dp
+               DO nu = 1, n_k
+                  i = (nu - 1)*n_j
+                  dE_dphi_j(:, first + l - 1) = dE_dphi_j(:, first + l - 1) + &
+                                                BI(i + 1:i + n_j, l)*phi_k(nu, l)
+                  dE_dphi_k(nu, first + l - 1) = DOT_PRODUCT(BI(i + 1:i + n_j, l), phi_j(:, l))
+               END DO
             END DO
          END DO
-         CALL dgemm("T", "N", n_j*n_k, n_RI, n_l, pair_factor, phi_phi, n_l, B, n_l, 0.0_dp, &
-                    density, n_j*n_k)
-
-         CALL contract_three_centre_derivatives(ri_rs, context, atom_j, atom_k, atom_P, density, &
-                                                value_ws, derivative_ws, integrals, dE_dR, virial)
-
-         ! Σ_P (μν|m|P) B_lP
-         ALLOCATE (BI(n_l, n_j*n_k))
-         CALL dgemm("N", "T", n_l, n_j*n_k, n_RI, pair_factor, B, n_l, integrals, n_j*n_k, 0.0_dp, &
-                    BI, n_l)
-         DO nu = 1, n_k
-            DO i = 1, n_j
-               kk = (nu - 1)*n_j + i
-               dE_dphi_thread(:, first_j + i) = dE_dphi_thread(:, first_j + i) + &
-                                                BI(:, kk)*phi(:, first_k + nu)
-               dE_dphi_thread(:, first_k + nu) = dE_dphi_thread(:, first_k + nu) + &
-                                                 BI(:, kk)*phi(:, first_j + i)
-            END DO
+         CALL omp_set_lock(lock_of_atom(j))
+         DO mu = 1, n_j
+            dE_dphi(rows(1:n_kept), first_j + mu) = dE_dphi(rows(1:n_kept), first_j + mu) + &
+                                                    dE_dphi_j(mu, :)
          END DO
-         DEALLOCATE (phi_phi, density, integrals, BI)
+         CALL omp_unset_lock(lock_of_atom(j))
+         CALL omp_set_lock(lock_of_atom(k))
+         DO nu = 1, n_k
+            dE_dphi(rows(1:n_kept), first_k + nu) = dE_dphi(rows(1:n_kept), first_k + nu) + &
+                                                    dE_dphi_k(nu, :)
+         END DO
+         CALL omp_unset_lock(lock_of_atom(k))
+
+         ! N_μνP = Σ_p N_μνp U_Pp
+         IF (n_kept > 0) THEN
+            ALLOCATE (density(n_j, n_k, n_RI))
+            CALL dgemm("N", "T", n_j*n_k, n_RI, n_p, 1.0_dp, density_p, n_j*n_k, U_Pp, n_RI, &
+                       0.0_dp, density, n_j*n_k)
+            CALL add_three_centre_derivatives_times_density(density, context, derivative_ws, &
+                                                            atom_j, atom_k, atom_P, dE_dR, virial)
+            DEALLOCATE (density)
+         END IF
+         DEALLOCATE (integrals, integrals_p, density_p, dE_dphi_j, dE_dphi_k, phi_j, phi_k, &
+                     phi_phi, BI)
       END DO
 !$OMP END DO
-!$OMP CRITICAL (add_dE_dphi_of_thread)
-      dE_dphi(:, :) = dE_dphi + dE_dphi_thread
-!$OMP END CRITICAL (add_dE_dphi_of_thread)
       CALL three_centre_workspace_release(value_ws)
       CALL three_centre_workspace_release(derivative_ws)
 !$OMP END PARALLEL
+      DO j = 1, n_ao_atoms
+         CALL omp_destroy_lock(lock_of_atom(j))
+      END DO
 
       CALL timestop(handle)
 
    END SUBROUTINE forces_stress_from_three_centre_integrals
-
-! **************************************************************************************************
-!> \brief Forces and stress Σ_μν Σ_P N_μνP d(μν|m|P) of the atomic orbitals μ of atom_j and ν of
-!>        atom_k and the RI basis functions P of atom_P, and the integrals, summed over the images
-!>        of atom_j and atom_k
-!> \param ri_rs atoms and cell
-!> \param context set-up of the three-centre integrals
-!> \param atom_j atom of μ
-!> \param atom_k atom of ν
-!> \param atom_P atom of P
-!> \param density N_μνP
-!> \param value_ws scratch arrays of the integrals
-!> \param derivative_ws scratch arrays of the derivatives
-!> \param integrals (μν|m|P)
-!> \param dE_dR dE/dR_A
-!> \param virial -dE/dε_ij
-! **************************************************************************************************
-   SUBROUTINE contract_three_centre_derivatives(ri_rs, context, atom_j, atom_k, atom_P, density, &
-                                                value_ws, derivative_ws, integrals, dE_dR, virial)
-      TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
-      TYPE(three_centre_context_type), INTENT(IN)        :: context
-      INTEGER, INTENT(IN)                                :: atom_j, atom_k, atom_P
-      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :, :), &
-         INTENT(IN), TARGET                              :: density
-      TYPE(three_centre_workspace_type), INTENT(INOUT)   :: value_ws, derivative_ws
-      REAL(KIND=dp), DIMENSION(:, :, :), INTENT(OUT)     :: integrals
-      REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
-
-      INTEGER                                            :: i, ix, iy, iz, jx, jy, jz, n_derivatives
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: element
-      INTEGER, DIMENSION(3)                              :: j_hi, j_lo, k_hi, k_lo
-      LOGICAL                                            :: screened
-      REAL(KIND=dp)                                      :: largest, r_j(3), r_k(3), r_P(3), &
-                                                            radius_j, radius_k, term(6)
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: derivatives, squares
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: integrals_of_images
-      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:), POINTER   :: density_1d
-
-      integrals(:, :, :) = 0.0_dp
-      density_1d(1:SIZE(density)) => density
-      ALLOCATE (integrals_of_images, MOLD=integrals)
-      ALLOCATE (element(SIZE(density)), derivatives(6, SIZE(density)))
-      j_lo(:) = 0
-      j_hi(:) = 0
-      k_lo(:) = 0
-      k_hi(:) = 0
-      r_P(:) = pbc(ri_rs%particle_set(atom_P)%r, ri_rs%cell)
-      IF (ANY(ri_rs%cell%perd /= 0)) THEN
-         radius_j = context%basis_j(context%kind_of(atom_j))%gto_basis_set%kind_radius + &
-                    context%basis_i(context%kind_of(atom_P))%gto_basis_set%kind_radius + context%dr_ij
-         radius_k = context%basis_k(context%kind_of(atom_k))%gto_basis_set%kind_radius + &
-                    context%basis_i(context%kind_of(atom_P))%gto_basis_set%kind_radius + context%dr_ik
-         CALL lattice_images_in_range(ri_rs%cell, pbc(ri_rs%particle_set(atom_j)%r, ri_rs%cell) - r_P, &
-                                      radius_j, j_lo, j_hi)
-         CALL lattice_images_in_range(ri_rs%cell, pbc(ri_rs%particle_set(atom_k)%r, ri_rs%cell) - r_P, &
-                                      radius_k, k_lo, k_hi)
-      END IF
-      DO jx = j_lo(1), j_hi(1)
-      DO jy = j_lo(2), j_hi(2)
-      DO jz = j_lo(3), j_hi(3)
-         r_j(:) = pbc(ri_rs%particle_set(atom_j)%r, ri_rs%cell) + &
-                  MATMUL(ri_rs%cell%hmat, REAL([jx, jy, jz], dp)) - r_P
-         DO ix = k_lo(1), k_hi(1)
-         DO iy = k_lo(2), k_hi(2)
-         DO iz = k_lo(3), k_hi(3)
-            CALL three_centre_integral_derivatives_of_atom_triple( &
-               derivatives, element, n_derivatives, context, derivative_ws, atom_j, atom_k, atom_P, &
-               [jx, jy, jz], [ix, iy, iz], [0, 0, 0], int_3c=integrals_of_images, &
-               value_ws=value_ws, screened=screened, block_max=largest, squares=squares)
-            IF (screened .OR. n_derivatives == 0) CYCLE
-            integrals(:, :, :) = integrals + integrals_of_images
-            ! derivatives with respect to the positions of μ and ν; P moves against both
-            term(:) = 0.0_dp
-            DO i = 1, n_derivatives
-               term(:) = term + density_1d(element(i))*derivatives(:, i)
-            END DO
-            dE_dR(:, atom_j) = dE_dR(:, atom_j) + term(1:3)
-            dE_dR(:, atom_k) = dE_dR(:, atom_k) + term(4:6)
-            dE_dR(:, atom_P) = dE_dR(:, atom_P) - term(1:3) - term(4:6)
-            r_k(:) = pbc(ri_rs%particle_set(atom_k)%r, ri_rs%cell) + &
-                     MATMUL(ri_rs%cell%hmat, REAL([ix, iy, iz], dp)) - r_P
-            DO i = 1, 3
-               virial(:, i) = virial(:, i) - term(1:3)*r_j(i) - term(4:6)*r_k(i)
-            END DO
-         END DO
-         END DO
-         END DO
-      END DO
-      END DO
-      END DO
-
-   END SUBROUTINE contract_three_centre_derivatives
 
 ! **************************************************************************************************
 !> \brief Forces and stress from the atomic orbitals on the grid,
@@ -875,8 +875,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_ao_values_gamma'
 
-      INTEGER                                            :: atom, atom_l, first, handle, i, ix, iy, iz, &
-                                                            k, l, mu, n_ao, n_l, n_near
+      INTEGER                                            :: atom, atom_l, first, handle, i, ix, iy, &
+                                                            iz, k, l, mu, n_ao, n_l, n_near
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: near
       INTEGER, DIMENSION(3)                              :: hi, lo, n_hi, n_lo
       REAL(KIND=dp)                                      :: r_atom(3), radius, separation(3), term(3)
