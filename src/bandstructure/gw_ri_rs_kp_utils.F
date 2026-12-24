@@ -63,8 +63,8 @@ MODULE gw_ri_rs_kp_utils
                                               mp_request_type,&
                                               mp_waitall
    USE parallel_gemm_api,               ONLY: parallel_gemm
-   USE post_scf_bandstructure_types,    ONLY: post_scf_bandstructure_type,&
-                                              stabilize_exp
+   USE post_scf_bandstructure_types,    ONLY: max_half_exponent_of_band,&
+                                              post_scf_bandstructure_type
    USE post_scf_bandstructure_utils,    ONLY: greens_function_half_exponent,&
                                               occupied_and_empty_band_range,&
                                               orbital_occupation
@@ -1356,11 +1356,11 @@ CONTAINS
                      tau_E = greens_function_half_exponent(bs_env, &
                                                            gwkp_env%eigenvalues_G(n, ikp, ispin) - &
                                                            bs_env%e_fermi(ispin), tau)
-                     IF (tau_E < stabilize_exp) occupied_weights(n) = EXP(-2.0_dp*tau_E)
+                     IF (tau_E < max_half_exponent_of_band) occupied_weights(n) = EXP(-2.0_dp*tau_E)
                      tau_E = greens_function_half_exponent(bs_env, bs_env%e_fermi(ispin) - &
                                                            gwkp_env%eigenvalues_G(n, ikp, ispin), &
                                                            tau)
-                     IF (tau_E < stabilize_exp) virtual_weights(n) = EXP(-2.0_dp*tau_E)
+                     IF (tau_E < max_half_exponent_of_band) virtual_weights(n) = EXP(-2.0_dp*tau_E)
                   END DO
                   occupied_weights(1:bs_env%n_frozen_core_bands) = 0.0_dp
                   DO v = 1, n_vectors
@@ -1825,7 +1825,7 @@ CONTAINS
 !>
 !>        with the occupations f_nk. At T = 0, w_nk(τ) = e^{-τ|ε_nk-ε_F|} for the n_occ lowest
 !>        bands (occupied) or the other bands (empty) and 0 else. Bands with
-!>        w_nk(τ) <= e^{-2 stabilize_exp} are left out, w_nk = 0, and so are the bands above
+!>        w_nk(τ) <= band_weight_cutoff are left out, w_nk = 0, and so are the bands above
 !>        n_mo_retained, whose energies the time and frequency grids do not cover, and the frozen
 !>        core
 !>        bands of all-electron GW (GW%FROZEN_CORE_BELOW_VBM).
@@ -1869,7 +1869,7 @@ CONTAINS
             energy = occupied_sign*(bs_env%gwkp_env%eigenvalues_G(n, ikp, ispin) - &
                                     bs_env%e_fermi(ispin))
             half_exponent = greens_function_half_exponent(bs_env, energy, tau)
-            IF (half_exponent >= stabilize_exp) CYCLE
+            IF (half_exponent >= max_half_exponent_of_band) CYCLE
             band_weights(n, ikp_local) = EXP(-2.0_dp*half_exponent)
             IF (PRESENT(band_weight_derivatives)) THEN
                ! dw/dε = ±[τ - (1 - f(energy))/k_BT] w with f' = -f (1 - f)/k_BT; at T = 0 ±τ w
@@ -2445,13 +2445,13 @@ CONTAINS
                DO i_time = 1, bs_env%num_time_freq_points
                   tau = ABS(bs_env%time_frequency_grid%imaginary_time(i_time))
                   IF (ANY((greens_function_half_exponent(bs_env, energies(:, ik) - energy_tolerance - bs_env%e_fermi(1), &
-                                                         tau) < stabilize_exp) .NEQV. &
+                                                         tau) < max_half_exponent_of_band) .NEQV. &
                           (greens_function_half_exponent(bs_env, energies(:, ik) + energy_tolerance - bs_env%e_fermi(1), &
-                                                         tau) < stabilize_exp)) .OR. &
+                                                         tau) < max_half_exponent_of_band)) .OR. &
                       ANY((greens_function_half_exponent(bs_env, bs_env%e_fermi(1) - energies(:, ik) - energy_tolerance, &
-                                                         tau) < stabilize_exp) .NEQV. &
+                                                         tau) < max_half_exponent_of_band) .NEQV. &
                           (greens_function_half_exponent(bs_env, bs_env%e_fermi(1) - energies(:, ik) + energy_tolerance, &
-                                                         tau) < stabilize_exp))) EXIT
+                                                         tau) < max_half_exponent_of_band))) EXIT
                END DO
                IF (i_time <= bs_env%num_time_freq_points) CYCLE
                weights_follow_eigenvalues(ik) = .TRUE.

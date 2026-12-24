@@ -98,6 +98,7 @@ MODULE post_scf_bandstructure_utils
    USE physcon,                         ONLY: angstrom,&
                                               evolt
    USE post_scf_bandstructure_types,    ONLY: band_edges_type,&
+                                              max_half_exponent_of_band,&
                                               post_scf_bandstructure_type,&
                                               soc_window_type,&
                                               stabilize_exp
@@ -3898,7 +3899,7 @@ CONTAINS
 !> \brief Bands of G: G(-iτ) is a sum over the bands 1, ..., last_occupied and G(+iτ) over
 !>        first_empty, ..., n_ao. At T = 0: last_occupied = n_occ, first_empty = n_occ + 1. At the
 !>        electronic temperature, last_occupied is the last band whose weight f e^{τ(ε-μ)} in
-!>        G(-iτ) is above e^{-2 stabilize_exp} at any k point and time point (below this weight a
+!>        G(-iτ) is above band_weight_cutoff at any k point and time point (below this weight a
 !>        band is left out of G), first_empty the first band with such a weight
 !>        (1-f) e^{-τ(ε-μ)} in G(+iτ). The weights are monotonic in τ and are checked at the
 !>        smallest and the largest time point.
@@ -3929,9 +3930,9 @@ CONTAINS
             xi(:) = eigenvalues(n, :) - bs_env%e_fermi(ispin)
             DO i_tau = 1, 2
                IF (ANY(greens_function_half_exponent(bs_env, xi, tau(i_tau)) < &
-                       stabilize_exp)) last_occupied = n
+                       max_half_exponent_of_band)) last_occupied = n
                IF (ANY(greens_function_half_exponent(bs_env, -xi, tau(i_tau)) < &
-                       stabilize_exp)) first_empty = MIN(first_empty, n)
+                       max_half_exponent_of_band)) first_empty = MIN(first_empty, n)
             END DO
          END DO
       END IF

@@ -620,8 +620,8 @@ CONTAINS
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT)        :: D_ll_k(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(IN)                                :: k_counts(0:)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN)           :: orbitals(:, :, :)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT) :: exchange_times_orbitals(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: orbitals(:, :, :)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: exchange_times_orbitals(:, :, :)
       LOGICAL, INTENT(IN), OPTIONAL                      :: project
       TYPE(X_ll_fft_type), INTENT(INOUT), OPTIONAL       :: plan_q
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: square_scale
