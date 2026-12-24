@@ -280,9 +280,8 @@ CONTAINS
          rb(:) = pbc(ri_rs%particle_set(b)%r, ri_rs%cell)
          n_lo(:) = 0
          n_hi(:) = 0
-         radius = dr_ab
+         radius = basis_a%kind_radius + basis_b%kind_radius + dr_ab
          IF (ANY(ri_rs%cell%perd /= 0)) THEN
-            radius = basis_a%kind_radius + basis_b%kind_radius + dr_ab
             CALL lattice_images_in_range(ri_rs%cell, rb - ra, radius, n_lo, n_hi)
          END IF
          DO ix = n_lo(1), n_hi(1)
