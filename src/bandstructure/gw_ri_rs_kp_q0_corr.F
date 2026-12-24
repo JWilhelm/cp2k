@@ -48,6 +48,9 @@ MODULE gw_ri_rs_kp_q0_corr
                                               gwkp_type
    USE input_constants,                 ONLY: do_potential_short,&
                                               do_potential_truncated
+   USE input_section_types,             ONLY: section_vals_get,&
+                                              section_vals_get_subs_vals,&
+                                              section_vals_type
    USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: dp,&
                                               int_8
@@ -211,13 +214,14 @@ CONTAINS
                                                             n_grid, t
       INTEGER, ALLOCATABLE                               :: metric_cells(:, :)
       INTEGER, DIMENSION(2)                              :: first_empty, last_occupied
-      LOGICAL                                            :: is_slab
+      LOGICAL                                            :: exact_exchange_in_scf, is_slab
       REAL(KIND=dp)                                      :: pi_trace_gw_k_mesh, slab_b(3, 2), &
                                                             thomas_fermi_k2, volume
       REAL(KIND=dp), ALLOCATABLE                         :: free_carrier_screening(:), q_mesh(:, :), &
                                                             response_tensor(:, :, :), &
                                                             shell_weights(:), xi(:)
       TYPE(cp_fm_type), ALLOCATABLE                      :: fm_metric(:)
+      TYPE(section_vals_type), POINTER                   :: hf_section
 
       CALL timeset(routineN, handle)
 
@@ -264,9 +268,13 @@ CONTAINS
       END DO
       ! Γ-correction matrix elements in the actual SCF MO gauge.  q_x cancels analytically against
       ! the 1/q and 1/q² factors, so q_x=1 is used after the limit has been taken.
-      IF (ALLOCATED(bs_env%cfm_mo_coeff_kp_valence)) THEN
+      hf_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
+      CALL section_vals_get(hf_section, explicit=exact_exchange_in_scf)
+      IF (ALLOCATED(bs_env%cfm_mo_coeff_kp_valence) .AND. .NOT. exact_exchange_in_scf) THEN
          ! all-electron GW: the transition moments need the eigenvectors of H(k); the orbitals
-         ! projected onto the valence basis are none (∂H/∂k of the hard functions does not cancel)
+         ! projected onto the valence basis are none (∂H/∂k of the hard functions does not cancel).
+         ! Exact exchange of the SCF is known only at the k points of the SCF, so that H(k) of the
+         ! dense k mesh cannot be interpolated from its images
          CALL gw_gamma_transition_moments(bs_env, gwkp_env, bs_env%kpoints_scf_desymm, &
                                           bs_env%cfm_mo_coeff_kp(1:bs_env%nkp_scf_desymm, :), &
                                           gwkp_env%eigenvalues_G, last_occupied(1:bs_env%n_spin), &
