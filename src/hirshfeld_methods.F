@@ -428,7 +428,6 @@ CONTAINS
             CALL get_qs_kind(qs_kind_set(ikind), zeff=zeff)
             IF (zeff <= 0.0_dp) weights(iatom) = 0.0_dp
          END DO
-         CALL gaussian_hirshfeld_tails(qs_env, hirshfeld_env, rho_r, charges)
          ! residual
          res = NORM2(weights - hirshfeld_env%charges)/SQRT(REAL(SIZE(weights), KIND=dp))
          IF (ounit > 0) THEN
