@@ -316,6 +316,9 @@ MODULE ri_rs_kp_types
       ! cells R of this rank as last index, of the diffuse functions
       INTEGER, ALLOCATABLE                      :: used_cells(:)
       REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
+      ! Bloch sums F(k) of the coefficients of the diffuse functions at the SCF k points of this
+      ! rank, kept for the next SCF steps
+      COMPLEX(KIND=dp), ALLOCATABLE             :: valence_k(:, :, :)
       ! points r_i r̂_a + R_A of the atom grid, index (i-1) n_angular + a, 4π w_a Y_lm(r̂_a), and
       ! the first radial shell needed per cell of ao_image_cells, zero for unused cells
       REAL(KIND=dp), ALLOCATABLE                :: grid_points(:, :), y_lm_weighted(:, :)
