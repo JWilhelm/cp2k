@@ -1422,7 +1422,7 @@ CONTAINS
 !> \param P_k P(k) of the owned k points, indexed (μ, ν, local k)
 !> \param orbitals ψ_n(k,r_l), indexed (l, n, local k)
 !> \param weights signed λ_n, indexed (n, local k)
-!> \param needed local points used to construct the grid density
+!> \param needed local points used to construct the density matrix on the grid
 ! **************************************************************************************************
    SUBROUTINE density_orbitals_on_grid(ri_rs_hfx, P_k, orbitals, weights, needed)
       TYPE(hfx_ri_rs_kp_type), POINTER                   :: ri_rs_hfx
@@ -2193,7 +2193,8 @@ CONTAINS
 !>        round of k points at a time, in the same order in both directions.
 !> \param ri_rs_hfx AO sizes, image cells and supercell weights
 !> \param images distributed matrices on the SCF neighbour list
-!> \param periodic_images use Born-von Karman weights for density and HFX, unit weights for overlap
+!> \param periodic_images use Born-von Karman weights for the density matrix and HFX, unit
+!>        weights for the overlap
 !> \param to_k receive the Bloch matrices at the owned k points
 !> \param from_k add these Bloch matrices to the images by inverse transformation
 !> \param xkp optional band k points for the forward transform
@@ -2657,8 +2658,8 @@ CONTAINS
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
       CALL get_qs_env(qs_env, qs_kind_set=qs_kind_set, nkind=nkind)
-      ! basis sets of pseudopotentials (largest exponent 11 for H, 15 for F in BASIS_MOLOPT) stay on
-      ! the RI-RS grid unless the input gives the separating exponent
+      ! with pseudopotentials on all atoms (largest exponent 11 for H, 15 for F in BASIS_MOLOPT) the
+      ! basis sets stay on the RI-RS grid unless the input gives the separating exponent
       CALL section_vals_val_get(ri_rs_section, "SEPARATE_CORE_VALENCE_BASIS", explicit=split_basis)
       DO ikind = 1, nkind
          CALL get_qs_kind(qs_kind_set(ikind), all_potential=all_potential)

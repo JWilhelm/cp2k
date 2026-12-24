@@ -289,8 +289,9 @@ MODULE ri_rs_kp_types
       INTEGER                                   :: mesh(3) = 0, nkp = 0
       INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, &
                                                    unit_nr = -1
-      ! s of the energy E = s/2 Σ_kn Σˣ_nn(k)/N_k: spin degeneracy; in Hartree-Fock times the
-      ! fraction of exact exchange, negative for a density matrix that is subtracted
+      ! s of the energy E = s/2 Σ_kn Σˣ_nn(k)/N_k: the spin degeneracy; for Hartree-Fock forces also
+      ! the fraction of exact exchange, the ADMM scaling and the weight (2 or -1) of the part of a
+      ! density matrix with negative eigenvalues
       REAL(KIND=dp)                             :: exchange_prefactor = 0.0_dp, temperature = 0.0_dp
       ! interaction a/r + b erf(ω r)/r: a, b and ω
       REAL(KIND=dp)                             :: scale_coulomb = 1.0_dp, &

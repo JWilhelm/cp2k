@@ -685,7 +685,7 @@ CONTAINS
                END IF
             END DO
             !$OMP END PARALLEL DO
-            IF (n_k > 0) THEN
+            IF (n_k > 0 .AND. n_occ > 0) THEN
                !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
                !$OMP SHARED(cols_per_thread, density_matrix_stacked, g_split, n_c, n_k, n_kp_scf) &
                !$OMP SHARED(n_occ) &
@@ -1490,7 +1490,7 @@ CONTAINS
             CALL zgemm('N', 'N', n, n_cells_bvk, n_kp_scf, z_one, &
                        potential_of_compensation(first_l - first_own_point + 1:, c, 1), &
                        n_own_points*n_comp, &
-                       bloch_phase, n_kp_scf, z_zero, potential_R(:, c, 1), n_batch*n_comp)
+                       bloch_phase, n_kp_scf, z_zero, potential_R(1, c, 1), n_batch*n_comp)
          END DO
          !$OMP END PARALLEL DO
          ! W_lc(R + N m) = (-1)^(m·shift_parity) W_lc(R), m = nint((r_l - R_a - R)/N) in lattice units;
@@ -1631,7 +1631,7 @@ CONTAINS
          !$OMP SHARED(bloch_phase, g_R, n, n_batch, n_cells_bvk, n_comp, n_kp_scf, n_own_points) &
          !$OMP SHARED(potential_adjoint, row)
          DO c = 1, n_comp
-            CALL zgemm('N', 'T', n, n_kp_scf, n_cells_bvk, z_one, g_R(:, c, 1), n_batch*n_comp, &
+            CALL zgemm('N', 'T', n, n_kp_scf, n_cells_bvk, z_one, g_R(1, c, 1), n_batch*n_comp, &
                        bloch_phase, n_kp_scf, z_one, potential_adjoint(row:row + n - 1, c, :), n)
          END DO
          !$OMP END PARALLEL DO
@@ -2055,11 +2055,9 @@ CONTAINS
       DO first_k = 1, n_k, k_per_thread
          n_k_block = MIN(k_per_thread, n_k - first_k + 1)
          CALL dgemm('N', 'N', n_elements, n_k_block, n_cells, 1.0_dp, f_cells, n_elements, &
-                    cos_phase(:, first_k), &
-                    MAX(1, n_cells), 0.0_dp, f_re(1, first_k), n_elements)
+                    cos_phase(:, first_k:), MAX(1, n_cells), 0.0_dp, f_re(1, first_k), n_elements)
          CALL dgemm('N', 'N', n_elements, n_k_block, n_cells, 1.0_dp, f_cells, n_elements, &
-                    sin_phase(:, first_k), &
-                    MAX(1, n_cells), 0.0_dp, f_im(1, first_k), n_elements)
+                    sin_phase(:, first_k:), MAX(1, n_cells), 0.0_dp, f_im(1, first_k), n_elements)
       END DO
       !$OMP END PARALLEL DO
       ALLOCATE (f_k(SIZE(f_cells, 1), SIZE(f_cells, 2), n_k))
@@ -2192,8 +2190,8 @@ CONTAINS
 !>        stored in an orthonormal radial basis u_lp(r_i): the eigenvectors of Σ_μR,m f f^T with
 !>        eigenvalues above eps_radial_basis times the largest one. The threshold is just above the
 !>        round-off of the eigenvalues: when the number of radial functions changes with the
-!>        geometry, the energy changes by less than 1E-8 Ha. A local function is (lm, p),
-!>        lm = l² + l + m + 1 first.
+!>        geometry, the energy changed by less than 1E-8 Ha in the tests with LiH. A local
+!>        function is (lm, p), lm = l² + l + m + 1 first.
 !>
 !>        For forces, the sum over f also has the radial functions of the derivative of ϕ_μ(r - R)
 !>        along the line from R_a to the atom of ϕ_μ: when an atom moves, the change of f_μR,lm is
