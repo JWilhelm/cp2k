@@ -1103,7 +1103,6 @@ CONTAINS
       IF (use_virial .AND. calculate_forces) THEN
          virial%pv_exx = virial%pv_exx - virial%pv_fock_4c
          virial%pv_virial = virial%pv_virial - virial%pv_fock_4c
-         virial%pv_calculate = .FALSE.
       END IF
 
       !update the hfx aux_fit matrix
@@ -1435,7 +1434,6 @@ CONTAINS
       IF (use_virial .AND. calculate_forces) THEN
          virial%pv_exx = virial%pv_exx - virial%pv_fock_4c
          virial%pv_virial = virial%pv_virial - virial%pv_fock_4c
-         virial%pv_calculate = .FALSE.
       END IF
 
       !! If we perform adiabatic rescaling we are now able to rescale the xc-potential
