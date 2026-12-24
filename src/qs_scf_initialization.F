@@ -101,8 +101,7 @@ MODULE qs_scf_initialization
    USE qs_harris_utils,                 ONLY: harris_density_update
    USE qs_initial_guess,                ONLY: calculate_first_density_matrix
    USE qs_kind_types,                   ONLY: get_qs_kind,&
-                                              qs_kind_type,&
-                                              set_qs_kind
+                                              qs_kind_type
    USE qs_kpoint_density_state,         ONLY: kpoint_density_state_accept,&
                                               kpoint_density_state_capture,&
                                               kpoint_density_state_restore
@@ -1018,9 +1017,7 @@ CONTAINS
                                                             iw, nao, ndep, needed_evals, nmo, &
                                                             output_unit
       LOGICAL                                            :: dft_plus_u_atom, do_kpoints, &
-                                                            init_u_ramping_each_scf, omit_headers, &
-                                                            s_minus_half_available
-      REAL(KIND=dp)                                      :: u_ramping
+                                                            omit_headers, s_minus_half_available
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: evals
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct
@@ -1246,18 +1243,6 @@ CONTAINS
                END IF
             END IF
          END IF
-         DO ikind = 1, SIZE(qs_kind_set)
-            qs_kind => qs_kind_set(ikind)
-            CALL get_qs_kind(qs_kind=qs_kind, &
-                             dft_plus_u_atom=dft_plus_u_atom, &
-                             u_ramping=u_ramping, &
-                             init_u_ramping_each_scf=init_u_ramping_each_scf)
-            IF (dft_plus_u_atom .AND. (u_ramping /= 0.0_dp)) THEN
-               IF (init_u_ramping_each_scf) THEN
-                  CALL set_qs_kind(qs_kind=qs_kind, u_minus_j=0.0_dp)
-               END IF
-            END IF
-         END DO
          IF (dft_control%plus_u_method_id == plus_u_tensorial) THEN
             IF (do_kpoints) THEN
                IF ((scf_env%method /= general_diag_method_nr .AND. scf_env%method /= ot_method_nr) .OR. &
