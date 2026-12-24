@@ -48,6 +48,9 @@ MODULE ri_rs_types
       LOGICAL                                          :: available = .FALSE.
       LOGICAL                                          :: forces_in_run = .FALSE.
       LOGICAL                                          :: d_lP_by_quadrature = .FALSE.
+      ! without k-points: Z_lP is fitted on all grid points instead of the spheres of the atoms
+      LOGICAL                                          :: fit_domain_available = .FALSE.
+      LOGICAL                                          :: fit_on_all_grid_points = .FALSE.
       ! grid points relative to their atoms, and as fractional coordinates (input order of atoms)
       TYPE(ri_rs_atomic_grid_type), ALLOCATABLE        :: atomic_grids(:)
       REAL(KIND=dp), ALLOCATABLE                       :: fractional_grid(:, :)
@@ -150,6 +153,10 @@ MODULE ri_rs_types
 
       ! Memory of the Z_lP fit (D_ll', ϕ_μ(r_l), d_lP with one copy per thread), collected during setup.
       INTEGER                                          :: fit_max_grid = 0
+      ! Z_lP is fitted on all grid points instead of the spheres of the atoms, as in the first
+      ! geometry of an MD or optimisation
+      LOGICAL                                          :: fit_domain_of_first_geometry = .FALSE.
+      LOGICAL                                          :: fit_on_all_grid_points = .FALSE.
       REAL(KIND=dp)                                    :: fit_peak_bytes = 0.0_dp
 
       ! Spatial extent of most diffuse Gaussian primitive of AO/RI basis for each atom

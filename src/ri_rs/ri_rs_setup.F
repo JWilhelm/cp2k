@@ -90,7 +90,8 @@ MODULE ri_rs_setup
    ! Threshold of the terms of d_lP relative to the Jacobi scale S_l = Σ_μ ϕ_μ(r_l)² of the fit
    REAL(KIND=dp), PARAMETER, PRIVATE :: d_lp_row_threshold = 1.0E-16_dp
 
-   PUBLIC :: build_ri_rs_grid_and_Z_lP_gamma, ri_sizes_of_atoms
+   PUBLIC :: assign_global_fit_atoms, build_phi_on_sphere, build_ri_rs_grid_and_Z_lP_gamma, &
+             ri_sizes_of_atoms
 
    ! Fitted Z_lP columns of one atom on the sphere rows grid_idx, kept for its translated images
    TYPE z_lp_fit_type
@@ -412,6 +413,9 @@ CONTAINS
                                       atom_j_mepos_all, atom_j_stride_all)
          CALL choose_fit_on_all_grid_points(ri_rs, n_local_grid_atom, n_ao_sphere, n_rhs_atom, &
                                             my_atoms_all, n_trans > 1, mem_avail_GB, global_fit)
+         ! later geometries of an MD or optimisation keep the fit domain, for a smooth energy
+         IF (ri_rs%fit_domain_of_first_geometry) global_fit = ri_rs%fit_on_all_grid_points
+         ri_rs%fit_on_all_grid_points = global_fit
          DEALLOCATE (n_ao_sphere)
 
          IF (global_fit) THEN

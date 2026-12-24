@@ -77,6 +77,8 @@ CONTAINS
       ri_rs%atomic_grids = first_geometry%atomic_grids
       ALLOCATE (ri_rs%fractional_grid_first_geometry, SOURCE=first_geometry%fractional_grid)
       ri_rs%d_lP_by_quadrature = first_geometry%d_lP_by_quadrature
+      ri_rs%fit_domain_of_first_geometry = first_geometry%fit_domain_available
+      ri_rs%fit_on_all_grid_points = first_geometry%fit_on_all_grid_points
 
    END SUBROUTINE grid_and_auto_ri_from_first_geometry
 
@@ -138,6 +140,8 @@ CONTAINS
          first_geometry%d_lP_by_quadrature = ri_rs%d_lP_by_quadrature
          first_geometry%available = .TRUE.
       END IF
+      first_geometry%fit_domain_available = .TRUE.
+      first_geometry%fit_on_all_grid_points = ri_rs%fit_on_all_grid_points
       CALL store_auto_ri_basis_of_first_geometry(first_geometry, auto_ri)
       IF ((grid_is_new .OR. auto_ri_basis_is_new) .AND. para_env%is_source()) THEN
          CALL write_first_geometry_restart_file(first_geometry, particle_set, method)
