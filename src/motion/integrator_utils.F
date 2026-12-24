@@ -1106,6 +1106,10 @@ CONTAINS
          END SELECT
       END IF
 
+      ! NPT_F moves the cell with the upper triangle (including the diagonal), but the kinetic energy
+      ! counts all elements: rounding errors must not let the two halves drift apart
+      npt(:, :)%v = 0.5_dp*(npt(:, :)%v + TRANSPOSE(npt(:, :)%v))
+
    END SUBROUTINE update_veps
 
 ! **************************************************************************************************
