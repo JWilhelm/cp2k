@@ -63,7 +63,7 @@ CONTAINS
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: charge_lq(:, :)
       REAL(dp), INTENT(IN), OPTIONAL                     :: mesh_qpoints(:, :)
 
-      INTEGER                                            :: first_l, last_l
+      INTEGER                                            :: extent_of_cells(3), first_l, last_l
       LOGICAL                                            :: analytic_d_lP
       REAL(dp)                                           :: available_GB, block_mib, budget_GB
       TYPE(ri_rs_translation_map_type)                   :: map, map_of_quadrature
@@ -76,10 +76,13 @@ CONTAINS
       END IF
       IF (PRESENT(mesh_qpoints)) THEN
          CALL map_cells_under_lattice_translations(cells_R_d_lP, map, ri_rs_kp%kpoints%nkp_grid, mesh_qpoints)
-         ! The derivative of d_lP on the uniform grid uses the q mesh for any number of cells
+         ! The derivative of d_lP on the uniform grid uses the q mesh for any number of cells. The energy
+         ! alone uses the smaller mesh: the q mesh or the smallest mesh on which all cells T differ.
+         extent_of_cells(:) = MAXVAL(cells_R_d_lP, DIM=2) - MINVAL(cells_R_d_lP, DIM=2) + 1
          CALL map_cells_under_lattice_translations(cells_R_d_lP, map_of_quadrature, &
                                                    ri_rs_kp%kpoints%nkp_grid, mesh_qpoints, &
-                                                   fold_few_cells=.TRUE.)
+                                                   fold_few_cells=ri_rs_kp%keep_derivative_intermediates .OR. &
+                                                   PRODUCT(ri_rs_kp%kpoints%nkp_grid) <= PRODUCT(extent_of_cells))
       ELSE
          CALL map_cells_under_lattice_translations(cells_R_d_lP, map)
          CALL map_cells_under_lattice_translations(cells_R_d_lP, map_of_quadrature)
