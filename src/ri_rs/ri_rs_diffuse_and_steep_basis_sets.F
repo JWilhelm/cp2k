@@ -22,6 +22,8 @@ MODULE ri_rs_diffuse_and_steep_basis_sets
                                               section_vals_val_get
    USE kinds,                           ONLY: dp
    USE mathlib,                         ONLY: get_pseudo_inverse_diag
+   USE orbital_pointers,                ONLY: nco,&
+                                              nso
    USE particle_types,                  ONLY: particle_type
 #include "../base/base_uses.f90"
 
@@ -89,18 +91,17 @@ CONTAINS
 !> \brief Splits every contracted function exactly into a diffuse and a steep part, ϕ_μ = v_μ + h_μ.
 !>        A primitive g_p is steep when its exponent is above the separating exponent of its angular
 !>        momentum (SEPARATE_CORE_VALENCE_BASIS; the smallest value of the l range for sets with
-!>        several l). In a set with only diffuse (only
-!>        steep) primitives, v_μ = ϕ_μ (h_μ = ϕ_μ). In a set with both, v_μ is a weighted
-!>        least-squares fit of ϕ_μ by all diffuse primitives of the set and h_μ = ϕ_μ - v_μ
-!>        (fit_diffuse_parts_of_mixed_sets). A band is then
+!>        several l). A function without steep primitives has v_μ = ϕ_μ and no steep part, a function
+!>        of a set with only steep primitives has h_μ = ϕ_μ and no diffuse part. For the other
+!>        functions, v_μ is a weighted least-squares fit of ϕ_μ by all diffuse primitives of the set
+!>        and h_μ = ϕ_μ - v_μ (fit_diffuse_parts_of_mixed_sets). A band is then
 !>
 !>           ψ_n(k) = Σ_μ C_μn(k) v_μ + Σ_μ C_μn(k) h_μ
 !>
 !>        with the same coefficients C_μn(k). The v_μ go to basis_set_AO_valence (RI-RS grid: the
 !>        exchange of the diffuse parts, in GW and RPA also χ, W and Σᶜ), the h_μ to
 !>        basis_set_AO_steep (exchange terms on atom-centred grids). The indices μ of the functions
-!>        with a diffuse part go to valence_aos, those with a steep part to steep_aos; a function
-!>        with only diffuse (only steep) primitives has no steep (no diffuse) part. Both index
+!>        with a diffuse part go to valence_aos, those with a steep part to steep_aos. Both index
 !>        arrays are allocated only if the basis has steep primitives.
 !> \param basis_set_AO AO basis set of each element
 !> \param particle_set atoms
@@ -126,10 +127,11 @@ CONTAINS
       INTEGER, ALLOCATABLE, INTENT(OUT)                  :: valence_aos(:), steep_aos(:)
 
       INTEGER                                            :: first_ao, first_sgf, i_ao, iatom, ikind, &
-                                                            iset, kind_of_atom, last_sgf, n_ao, &
-                                                            n_pgf, nkind
+                                                            iset, ishell, kind_of_atom, last_sgf, &
+                                                            n_ao, n_pgf, nkind
       LOGICAL, ALLOCATABLE :: ao_is_steep(:), ao_is_valence(:), is_diffuse_pgf(:, :), &
-         is_steep_pgf(:, :), is_steep_set_pgf(:, :), is_steep_sgf(:), is_valence_sgf(:)
+         is_diffuse_shell(:, :), is_steep_pgf(:, :), is_steep_set_pgf(:, :), is_steep_sgf(:), &
+         is_steep_shell(:, :), is_valence_sgf(:)
       REAL(KIND=dp)                                      :: threshold
       TYPE(gto_basis_set_type), POINTER                  :: basis, steep, valence
 
@@ -145,7 +147,9 @@ CONTAINS
          basis => basis_set_AO(ikind)%gto_basis_set
          ALLOCATE (is_diffuse_pgf(SIZE(basis%zet, 1), basis%nset), &
                    is_steep_pgf(SIZE(basis%zet, 1), basis%nset), &
-                   is_steep_set_pgf(SIZE(basis%zet, 1), basis%nset), SOURCE=.FALSE.)
+                   is_steep_set_pgf(SIZE(basis%zet, 1), basis%nset), &
+                   is_diffuse_shell(SIZE(basis%l, 1), basis%nset), &
+                   is_steep_shell(SIZE(basis%l, 1), basis%nset), SOURCE=.FALSE.)
          ALLOCATE (is_valence_sgf(basis%nsgf), is_steep_sgf(basis%nsgf), SOURCE=.FALSE.)
          DO iset = 1, basis%nset
             threshold = MINVAL(separating_exponent(basis%lmin(iset):basis%lmax(iset)))
@@ -154,10 +158,15 @@ CONTAINS
             is_steep_pgf(1:n_pgf, iset) = basis%zet(1:n_pgf, iset) > threshold
             ! h_μ = ϕ_μ - v_μ has all primitives of its set
             is_steep_set_pgf(1:n_pgf, iset) = ANY(is_steep_pgf(:, iset))
-            first_sgf = basis%first_sgf(1, iset)
-            last_sgf = basis%last_sgf(basis%nshell(iset), iset)
-            is_valence_sgf(first_sgf:last_sgf) = ANY(is_diffuse_pgf(:, iset))
-            is_steep_sgf(first_sgf:last_sgf) = ANY(is_steep_pgf(:, iset))
+            DO ishell = 1, basis%nshell(iset)
+               is_diffuse_shell(ishell, iset) = ANY(is_diffuse_pgf(:, iset))
+               is_steep_shell(ishell, iset) = ANY(is_steep_pgf(1:n_pgf, iset) .AND. &
+                                                  basis%gcc(1:n_pgf, ishell, iset) /= 0.0_dp)
+               first_sgf = basis%first_sgf(ishell, iset)
+               last_sgf = basis%last_sgf(ishell, iset)
+               is_valence_sgf(first_sgf:last_sgf) = is_diffuse_shell(ishell, iset)
+               is_steep_sgf(first_sgf:last_sgf) = is_steep_shell(ishell, iset)
+            END DO
          END DO
          IF (.NOT. ANY(is_diffuse_pgf)) THEN
             CALL cp_abort(__LOCATION__, &
@@ -166,10 +175,10 @@ CONTAINS
          END IF
 
          NULLIFY (valence, steep)
-         CALL basis_set_of_marked_primitives(basis, is_diffuse_pgf, valence)
-         IF (ANY(is_steep_pgf)) THEN
-            CALL basis_set_of_marked_primitives(basis, is_steep_set_pgf, steep)
-            CALL fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_pgf, valence, &
+         CALL basis_set_of_marked_functions(basis, is_diffuse_pgf, is_diffuse_shell, valence)
+         IF (ANY(is_steep_shell)) THEN
+            CALL basis_set_of_marked_functions(basis, is_steep_set_pgf, is_steep_shell, steep)
+            CALL fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_shell, valence, &
                                                  steep)
             CALL init_cphi_and_sphi(steep, lccon=.TRUE.)
          END IF
@@ -191,7 +200,8 @@ CONTAINS
             WRITE (unit_nr, '(T2,A,T61,2I10)') 'Steep and diffuse parts of functions of '// &
                TRIM(basis%name), COUNT(is_steep_sgf), COUNT(is_valence_sgf)
          END IF
-         DEALLOCATE (is_diffuse_pgf, is_steep_pgf, is_steep_set_pgf, is_valence_sgf, is_steep_sgf)
+         DEALLOCATE (is_diffuse_pgf, is_steep_pgf, is_steep_set_pgf, is_diffuse_shell, is_steep_shell, &
+                     is_valence_sgf, is_steep_sgf)
       END DO
       IF (ANY(ao_is_steep)) THEN
          ALLOCATE (valence_aos(COUNT(ao_is_valence)), steep_aos(COUNT(ao_is_steep)))
@@ -202,33 +212,36 @@ CONTAINS
    END SUBROUTINE split_ao_functions_into_diffuse_and_steep_parts
 
 ! **************************************************************************************************
-!> \brief New basis set made of the marked primitives of a basis set: each contracted function
-!>        keeps the contraction coefficients of its marked primitives; sets without a marked
-!>        primitive are left out. cphi, sphi, scon and ccon are set by init_cphi_and_sphi once the
-!>        contraction coefficients are final.
+!> \brief New basis set made of the marked contracted functions of a basis set, each with the
+!>        contraction coefficients of the marked primitives; sets without a marked function are left
+!>        out. cphi, sphi, scon and ccon are set by init_cphi_and_sphi once the contraction
+!>        coefficients are final.
 !> \param basis ...
 !> \param is_kept_pgf marked primitives (primitive, set)
+!> \param is_kept_shell marked contracted functions (all m of one l; index in the set, set)
 !> \param part new basis set
 ! **************************************************************************************************
-   SUBROUTINE basis_set_of_marked_primitives(basis, is_kept_pgf, part)
+   SUBROUTINE basis_set_of_marked_functions(basis, is_kept_pgf, is_kept_shell, part)
       TYPE(gto_basis_set_type), POINTER                  :: basis
-      LOGICAL, INTENT(IN)                                :: is_kept_pgf(:, :)
+      LOGICAL, INTENT(IN)                                :: is_kept_pgf(:, :), is_kept_shell(:, :)
       TYPE(gto_basis_set_type), POINTER                  :: part
 
-      INTEGER                                            :: first_cgf, first_sgf, i_cgf, i_sgf, &
-                                                            ipgf, iset, jpgf, jset, last_cgf, &
-                                                            last_sgf, n_cgf, n_sgf
+      INTEGER                                            :: i_cgf, i_sgf, ipgf, iset, ishell, jpgf, &
+                                                            jset, jshell, n_cgf, n_sgf
       INTEGER, ALLOCATABLE                               :: cgf(:), sets(:), sgf(:)
       LOGICAL, ALLOCATABLE                               :: is_kept_cgf(:), is_kept_set(:), &
                                                             is_kept_sgf(:)
 
       ALLOCATE (is_kept_set(basis%nset))
-      is_kept_set(:) = ANY(is_kept_pgf, DIM=1)
+      is_kept_set(:) = ANY(is_kept_shell, DIM=1)
       ALLOCATE (is_kept_cgf(basis%ncgf), is_kept_sgf(basis%nsgf), SOURCE=.FALSE.)
       DO iset = 1, basis%nset
-         IF (.NOT. is_kept_set(iset)) CYCLE
-         is_kept_cgf(basis%first_cgf(1, iset):basis%last_cgf(basis%nshell(iset), iset)) = .TRUE.
-         is_kept_sgf(basis%first_sgf(1, iset):basis%last_sgf(basis%nshell(iset), iset)) = .TRUE.
+         DO ishell = 1, basis%nshell(iset)
+            is_kept_cgf(basis%first_cgf(ishell, iset):basis%last_cgf(ishell, iset)) = &
+               is_kept_shell(ishell, iset)
+            is_kept_sgf(basis%first_sgf(ishell, iset):basis%last_sgf(ishell, iset)) = &
+               is_kept_shell(ishell, iset)
+         END DO
       END DO
       ALLOCATE (sets(COUNT(is_kept_set)), cgf(COUNT(is_kept_cgf)), sgf(COUNT(is_kept_sgf)))
       sets(:) = PACK([(iset, iset=1, basis%nset)], is_kept_set)
@@ -268,11 +281,13 @@ CONTAINS
       part%m(:) = basis%m(sgf)
       part%lmax(:) = basis%lmax(sets)
       part%lmin(:) = basis%lmin(sets)
-      part%ncgf_set(:) = basis%ncgf_set(sets)
-      part%nsgf_set(:) = basis%nsgf_set(sets)
-      part%nshell(:) = basis%nshell(sets)
-      part%l(:, :) = basis%l(:, sets)
-      part%n(:, :) = basis%n(:, sets)
+      part%nshell(:) = COUNT(is_kept_shell(:, sets), DIM=1)
+      part%l(:, :) = 0
+      part%n(:, :) = 0
+      part%first_cgf(:, :) = 0
+      part%last_cgf(:, :) = 0
+      part%first_sgf(:, :) = 0
+      part%last_sgf(:, :) = 0
       part%pgf_radius(:, :) = 0.0_dp
       part%zet(:, :) = 0.0_dp
       part%gcc(:, :, :) = 0.0_dp
@@ -285,36 +300,42 @@ CONTAINS
       n_sgf = 0
       DO jset = 1, SIZE(sets)
          iset = sets(jset)
-         first_cgf = basis%first_cgf(1, iset)
-         last_cgf = basis%last_cgf(basis%nshell(iset), iset)
-         first_sgf = basis%first_sgf(1, iset)
-         last_sgf = basis%last_sgf(basis%nshell(iset), iset)
-         part%first_cgf(:, jset) = basis%first_cgf(:, iset) - first_cgf + n_cgf + 1
-         part%last_cgf(:, jset) = basis%last_cgf(:, iset) - first_cgf + n_cgf + 1
-         part%first_sgf(:, jset) = basis%first_sgf(:, iset) - first_sgf + n_sgf + 1
-         part%last_sgf(:, jset) = basis%last_sgf(:, iset) - first_sgf + n_sgf + 1
+         part%npgf(jset) = COUNT(is_kept_pgf(:, iset))
+         jshell = 0
+         DO ishell = 1, basis%nshell(iset)
+            IF (.NOT. is_kept_shell(ishell, iset)) CYCLE
+            jshell = jshell + 1
+            part%l(jshell, jset) = basis%l(ishell, iset)
+            part%n(jshell, jset) = basis%n(ishell, iset)
+            part%gcc(1:part%npgf(jset), jshell, jset) = PACK(basis%gcc(:, ishell, iset), &
+                                                             is_kept_pgf(:, iset))
+            part%first_cgf(jshell, jset) = n_cgf + 1
+            part%first_sgf(jshell, jset) = n_sgf + 1
+            n_cgf = n_cgf + nco(basis%l(ishell, iset))
+            n_sgf = n_sgf + nso(basis%l(ishell, iset))
+            part%last_cgf(jshell, jset) = n_cgf
+            part%last_sgf(jshell, jset) = n_sgf
+         END DO
+         part%ncgf_set(jset) = n_cgf - part%first_cgf(1, jset) + 1
+         part%nsgf_set(jset) = n_sgf - part%first_sgf(1, jset) + 1
          jpgf = 0
          DO ipgf = 1, basis%npgf(iset)
             IF (.NOT. is_kept_pgf(ipgf, iset)) CYCLE
             jpgf = jpgf + 1
             part%zet(jpgf, jset) = basis%zet(ipgf, iset)
             part%pgf_radius(jpgf, jset) = basis%pgf_radius(ipgf, iset)
-            part%gcc(jpgf, :, jset) = basis%gcc(ipgf, :, iset)
          END DO
-         part%npgf(jset) = jpgf
          part%set_radius(jset) = MAXVAL(part%pgf_radius(1:jpgf, jset))
-         n_cgf = n_cgf + last_cgf - first_cgf + 1
-         n_sgf = n_sgf + last_sgf - first_sgf + 1
       END DO
       part%kind_radius = MAXVAL(part%set_radius)
       part%short_kind_radius = MIN(basis%short_kind_radius, part%kind_radius)
 
-   END SUBROUTINE basis_set_of_marked_primitives
+   END SUBROUTINE basis_set_of_marked_functions
 
 ! **************************************************************************************************
-!> \brief Diffuse and steep parts of the contracted functions of the sets with diffuse and steep
-!>        primitives. v_μ is the weighted least-squares fit of ϕ_μ by the diffuse primitives g_p of
-!>        the set with the same l,
+!> \brief Diffuse and steep parts of the functions with steep primitives in the sets that also have
+!>        diffuse primitives. v_μ is the weighted least-squares fit of ϕ_μ by the diffuse
+!>        primitives g_p of the set with the same l,
 !>
 !>           v_μ = Σ_(p diffuse) g_p T_pμ,   T_pμ = Σ_(q diffuse) [D (D S D)⁺ D]_pq ⟨g_q|r⁸|ϕ_μ⟩,
 !>
@@ -331,20 +352,21 @@ CONTAINS
 !>        opposite sign; Σˣ of a band would then be a small difference of large terms.
 !> \param basis ...
 !> \param is_diffuse_pgf diffuse primitives (primitive, set)
-!> \param is_steep_pgf steep primitives (primitive, set)
+!> \param is_steep_shell functions with a steep primitive (index in the set, set)
 !> \param valence on input the diffuse primitives with the contraction coefficients of ϕ_μ
-!>        (basis_set_of_marked_primitives), on output the v_μ
-!> \param steep on input ϕ_μ of the sets with a steep primitive (basis_set_of_marked_primitives of
-!>        all their primitives), on output the h_μ
+!>        (basis_set_of_marked_functions), on output the v_μ
+!> \param steep on input ϕ_μ of the functions with a steep primitive (basis_set_of_marked_functions
+!>        with all primitives of their sets), on output the h_μ
 ! **************************************************************************************************
-   SUBROUTINE fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_pgf, valence, steep)
+   SUBROUTINE fit_diffuse_parts_of_mixed_sets(basis, is_diffuse_pgf, is_steep_shell, valence, steep)
       TYPE(gto_basis_set_type), POINTER                  :: basis
-      LOGICAL, INTENT(IN)                                :: is_diffuse_pgf(:, :), is_steep_pgf(:, :)
+      LOGICAL, INTENT(IN)                                :: is_diffuse_pgf(:, :), &
+                                                            is_steep_shell(:, :)
       TYPE(gto_basis_set_type), POINTER                  :: valence, steep
 
       INTEGER                                            :: i, ipgf, iset, l, n_diffuse, n_pgf, &
                                                             n_shell, set_h, set_v
-      INTEGER, ALLOCATABLE                               :: diffuse(:), shells(:)
+      INTEGER, ALLOCATABLE                               :: diffuse(:), shells(:), steep_shells(:)
       REAL(KIND=dp), ALLOCATABLE                         :: norm_diffuse(:), overlap_diffuse(:, :), &
                                                             overlap_pgf(:, :), pinv_diffuse(:, :)
 
@@ -352,19 +374,21 @@ CONTAINS
       set_h = 0
       DO iset = 1, basis%nset
          IF (ANY(is_diffuse_pgf(:, iset))) set_v = set_v + 1
-         IF (ANY(is_steep_pgf(:, iset))) set_h = set_h + 1
-         IF (.NOT. (ANY(is_diffuse_pgf(:, iset)) .AND. ANY(is_steep_pgf(:, iset)))) CYCLE
+         IF (ANY(is_steep_shell(:, iset))) set_h = set_h + 1
+         IF (.NOT. (ANY(is_diffuse_pgf(:, iset)) .AND. ANY(is_steep_shell(:, iset)))) CYCLE
          n_pgf = basis%npgf(iset)
          n_diffuse = COUNT(is_diffuse_pgf(1:n_pgf, iset))
          ALLOCATE (diffuse(n_diffuse), norm_diffuse(n_diffuse))
          diffuse(:) = PACK([(ipgf, ipgf=1, n_pgf)], is_diffuse_pgf(1:n_pgf, iset))
          DO l = basis%lmin(iset), basis%lmax(iset)
-            n_shell = COUNT(basis%l(1:basis%nshell(iset), iset) == l)
+            n_shell = COUNT(is_steep_shell(:, iset) .AND. basis%l(:, iset) == l)
             IF (n_shell == 0) CYCLE
-            ALLOCATE (shells(n_shell), overlap_pgf(n_pgf, n_pgf), &
+            ALLOCATE (shells(n_shell), steep_shells(n_shell), overlap_pgf(n_pgf, n_pgf), &
                       overlap_diffuse(n_diffuse, n_diffuse), pinv_diffuse(n_diffuse, n_diffuse))
-            shells(:) = PACK([(i, i=1, basis%nshell(iset))], &
-                             basis%l(1:basis%nshell(iset), iset) == l)
+            shells(:) = PACK([(i, i=1, SIZE(is_steep_shell, 1))], &
+                             is_steep_shell(:, iset) .AND. basis%l(:, iset) == l)
+            ! index in the set of the steep parts, which has only the functions with a steep primitive
+            steep_shells(:) = [(COUNT(is_steep_shell(1:shells(i), iset)), i=1, n_shell)]
             ! ⟨g_p|r⁸|g_q⟩ is the radial overlap of primitives r^l' exp(-ζ r²) with l' = l + 4
             CALL sg_overlap(overlap_pgf, l + 4, basis%zet(1:n_pgf, iset), basis%zet(1:n_pgf, iset))
             ! pseudo-inverse of ⟨g_p|r⁸|g_q⟩ from the overlap of the normalised diffuse primitives
@@ -381,9 +405,9 @@ CONTAINS
             valence%gcc(1:n_diffuse, shells, set_v) = &
                MATMUL(pinv_diffuse, MATMUL(overlap_pgf(diffuse, :), &
                                            basis%gcc(1:n_pgf, shells, iset)))
-            steep%gcc(diffuse, shells, set_h) = steep%gcc(diffuse, shells, set_h) - &
-                                                valence%gcc(1:n_diffuse, shells, set_v)
-            DEALLOCATE (shells, overlap_pgf, overlap_diffuse, pinv_diffuse)
+            steep%gcc(diffuse, steep_shells, set_h) = steep%gcc(diffuse, steep_shells, set_h) - &
+                                                      valence%gcc(1:n_diffuse, shells, set_v)
+            DEALLOCATE (shells, steep_shells, overlap_pgf, overlap_diffuse, pinv_diffuse)
          END DO
          DEALLOCATE (diffuse, norm_diffuse)
       END DO
