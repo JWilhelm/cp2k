@@ -131,6 +131,7 @@ MODULE post_scf_bandstructure_utils
                                               create_cfm_double,&
                                               get_cfm_submat
    USE string_utilities,                ONLY: uppercase
+   USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -201,6 +202,14 @@ CONTAINS
 
          CALL compute_cfm_mo_coeff_kp_and_eigenval_scf_kp(qs_env, bs_env)
 
+         IF (bs_env%gw_implementation == ri_rs_kp .AND. bs_env%temperature > 0.0_dp .AND. &
+             (bs_env%do_gw .OR. bs_env%do_ri_rs_rpa)) THEN
+            CALL zero_temperature_for_large_scf_gap(bs_env)
+            ! setup_kpoints_DOS_kp refines the mesh of G in 3D only at zero electronic temperature
+            IF (bs_env%temperature == 0.0_dp .AND. ALL(bs_env%periodic == 1) .AND. &
+                .NOT. bs_env%do_ri_rs_rpa) CALL renew_band_kpoints_and_orbitals(qs_env, bs_env)
+         END IF
+
       END SELECT
 
       CALL read_bse_input(qs_env, bs_env)
@@ -208,6 +217,106 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE create_and_init_bs_env
+
+! **************************************************************************************************
+!> \brief RPA and GW at zero electronic temperature when the indirect band gap of the SCF on the
+!>        k mesh is larger than 0.5 eV: the smearing of the SCF then only helps the SCF to converge,
+!>        and the algorithms at T = 0 are more robust than those at the electronic temperature.
+!>        With N = number of electrons / maximum occupation of a state and ε_1(k) <= ε_2(k) <= ...
+!>        the energies of all spin channels at k,
+!>
+!>          E_gap = min_k ε_N+1(k) - max_k ε_N(k);
+!>
+!>        a non-integer N (a partly filled band) or overlapping bands (E_gap <= 0) are a metal.
+!> \param bs_env ...
+! **************************************************************************************************
+   SUBROUTINE zero_temperature_for_large_scf_gap(bs_env)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      REAL(KIND=dp), PARAMETER :: max_gap_finite_temperature = 0.5_dp
+
+      INTEGER                                            :: ikp, n_filled, n_kp, n_states, u
+      INTEGER, ALLOCATABLE                               :: order(:)
+      LOGICAL                                            :: is_metal
+      REAL(KIND=dp)                                      :: cbm, gap, n_filled_real, vbm
+      REAL(KIND=dp), ALLOCATABLE                         :: energies(:)
+
+      n_kp = bs_env%kpoints_G%nkp
+      n_states = bs_env%n_ao*bs_env%n_spin
+      n_filled_real = REAL(SUM(bs_env%n_electron(1:bs_env%n_spin)), dp)/bs_env%spin_degeneracy
+      n_filled = NINT(n_filled_real)
+      is_metal = ABS(n_filled_real - REAL(n_filled, dp)) > 0.01_dp .OR. n_filled >= n_states
+
+      gap = 0.0_dp
+      IF (.NOT. is_metal) THEN
+         ALLOCATE (energies(n_states), order(n_states))
+         vbm = -HUGE(1.0_dp)
+         cbm = HUGE(1.0_dp)
+         DO ikp = 1, n_kp
+            energies(:) = RESHAPE(bs_env%eigenval_scf(:, ikp, 1:bs_env%n_spin), [n_states])
+            CALL sort(energies, n_states, order)
+            vbm = MAX(vbm, energies(n_filled))
+            cbm = MIN(cbm, energies(n_filled + 1))
+         END DO
+         gap = cbm - vbm
+         is_metal = gap <= 0.0_dp
+         DEALLOCATE (energies, order)
+      END IF
+
+      IF (gap*evolt > max_gap_finite_temperature) bs_env%temperature = 0.0_dp
+
+      u = bs_env%unit_nr
+      IF (u > 0) THEN
+         WRITE (u, '(T2,A)') ''
+         IF (is_metal) THEN
+            WRITE (u, '(T2,A)') 'Partly filled or overlapping bands in the SCF (metal): '// &
+               'RPA and GW at the'
+            WRITE (u, '(T2,A)') 'electronic temperature of the Fermi-Dirac smearing of the SCF.'
+         ELSE
+            WRITE (u, '(T2,A,T61,F20.3)') 'Indirect band gap of the SCF on the k mesh (eV):', &
+               gap*evolt
+            IF (bs_env%temperature == 0.0_dp) THEN
+               WRITE (u, '(T2,A)') 'Band gap of the SCF above 0.5 eV: RPA and GW at zero '// &
+                  'electronic temperature,'
+               WRITE (u, '(T2,A)') 'not at the temperature of the Fermi-Dirac smearing of the SCF.'
+            ELSE
+               WRITE (u, '(T2,A)') 'Band gap of the SCF below 0.5 eV: RPA and GW at the '// &
+                  'electronic temperature'
+               WRITE (u, '(T2,A)') 'of the Fermi-Dirac smearing of the SCF.'
+            END IF
+         END IF
+      END IF
+
+   END SUBROUTINE zero_temperature_for_large_scf_gap
+
+! **************************************************************************************************
+!> \brief Sets up the band k-points again, after the electronic temperature was set to zero, and
+!>        diagonalises the Kohn-Sham matrix on them.
+!> \param qs_env ...
+!> \param bs_env ...
+! **************************************************************************************************
+   SUBROUTINE renew_band_kpoints_and_orbitals(qs_env, bs_env)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      INTEGER                                            :: ikp, ispin
+
+      DO ikp = 1, bs_env%nkp_bs_and_DOS
+         DO ispin = 1, bs_env%n_spin
+            CALL cp_cfm_release(bs_env%cfm_mo_coeff_kp(ikp, ispin))
+            CALL cp_cfm_release(bs_env%cfm_ks_kp(ikp, ispin))
+         END DO
+         CALL cp_cfm_release(bs_env%cfm_s_kp(ikp))
+      END DO
+      DEALLOCATE (bs_env%cfm_mo_coeff_kp, bs_env%cfm_ks_kp, bs_env%cfm_s_kp, bs_env%eigenval_scf)
+      CALL kpoint_release(bs_env%kpoints_DOS)
+      CALL kpoint_release(bs_env%kpoints_sigma_mesh)
+
+      CALL setup_kpoints_DOS_kp(bs_env, bs_env%kpoints_DOS)
+      ALLOCATE (bs_env%eigenval_scf(bs_env%n_ao, bs_env%nkp_bs_and_DOS, bs_env%n_spin))
+      CALL compute_cfm_mo_coeff_kp_and_eigenval_scf_kp(qs_env, bs_env)
+
+   END SUBROUTINE renew_band_kpoints_and_orbitals
 
 ! **************************************************************************************************
 !> \brief What PROPERTIES%BSE needs the GW to keep and, with FULLDIAG, the early memory check of the
@@ -707,7 +816,8 @@ CONTAINS
 !>        exact on the refined mesh, and the path between its points is interpolated from a
 !>        supercell sigma_mesh_refinement times larger. The points of the refined mesh follow
 !>        the k mesh (whose order χ and W use), then come the path k-points. For a slab the mesh
-!>        is always refined, since χ and V(q) of Σˣ also converge faster on it.
+!>        is always refined, since χ and V(q) of Σˣ also converge faster on it. In 3D at an
+!>        electronic temperature the mesh is not refined.
 !> \param bs_env ...
 !> \param kpoints band k-points, created here
 ! **************************************************************************************************
@@ -753,10 +863,13 @@ CONTAINS
          IF (.NOT. on_k_mesh(path%xkp(:, ikp), n_coarse)) path_off_mesh = .TRUE.
       END DO
       n_sigma(:) = n_coarse
-      ! all-electron GW: the exchange with core functions sums over the k mesh, so G stays on it
+      ! G stays on the k mesh in all-electron GW, whose exchange with core functions sums over the
+      ! k mesh, and in 3D at an electronic temperature, where the band weights of G near μ are
+      ! averages over the cells of the k mesh (cell_averaged_band_weights)
       IF (bs_env%gw_implementation == ri_rs_kp .AND. bs_env%do_gw .AND. &
           .NOT. bs_env%do_ri_rs_rpa .AND. &
           bs_env%frozen_core_below_vbm <= 0.0_dp .AND. &
+          .NOT. (bs_env%temperature > 0.0_dp .AND. ALL(bs_env%periodic == 1)) .AND. &
           (path_off_mesh .OR. ALL(bs_env%periodic == [1, 1, 0]))) THEN
          WHERE (bs_env%periodic == 1) n_sigma = sigma_mesh_refinement*n_coarse
       END IF
@@ -4019,7 +4132,9 @@ CONTAINS
 !>        G(-iτ) is above e^{-2 stabilize_exp} at any k point and time point (below this weight a
 !>        band is left out of G), first_empty the first band with such a weight
 !>        (1-f) e^{-τ(ε-μ)} in G(+iτ). The weights are monotonic in τ and are checked at the
-!>        smallest and the largest time point.
+!>        smallest and the largest time point. The weights of the bands near μ of a metal that are
+!>        averaged over the cells of the k mesh (cell_averaged_band_weights) are checked as well: a
+!>        pocket between the k points gives a weight that no ε_nk of the k mesh shows.
 !> \param bs_env ...
 !> \param eigenvalues ε_nk of spin ispin
 !> \param ispin ...
@@ -4052,6 +4167,18 @@ CONTAINS
                        stabilize_exp)) first_empty = MIN(first_empty, n)
             END DO
          END DO
+         IF (ALLOCATED(bs_env%gwkp_env%cell_averaged_band_weights)) THEN
+            ASSOCIATE (averaged => bs_env%gwkp_env%cell_averaged_band_weights)
+               DO n = LBOUND(averaged, 1), UBOUND(averaged, 1)
+                  IF (MAXVAL(averaged(n, :, 1:, 1, ispin)) > EXP(-2.0_dp*stabilize_exp)) THEN
+                     last_occupied = MAX(last_occupied, n)
+                  END IF
+                  IF (MAXVAL(averaged(n, :, 1:, 2, ispin)) > EXP(-2.0_dp*stabilize_exp)) THEN
+                     first_empty = MIN(first_empty, n)
+                  END IF
+               END DO
+            END ASSOCIATE
+         END IF
       END IF
 
    END SUBROUTINE occupied_and_empty_band_range
