@@ -218,9 +218,9 @@ CONTAINS
                CPABORT("GW of metals (periodic in x, y, z) with DFT+U not implemented")
             END IF
          END IF
-         ALLOCATE (gwkp_env%symmetry_orbit_of_k(bs_env%nkp_scf_desymm))
+         ALLOCATE (gwkp_env%symmetry_orbit_of_k(bs_env%kpoints_sigma_mesh%nkp))
          gwkp_env%symmetry_orbit_of_k(:) = symmetry_orbits_of_k_points( &
-                                           bs_env%kpoints_scf_desymm, particle_set, cell, kpoints_scf%eps_geo)
+                                           bs_env%kpoints_sigma_mesh, particle_set, cell, kpoints_scf%eps_geo)
       END IF
       CALL kp_transform_plan_create(gwkp_env%gamma_corr_plan, kpoints_all%sab_nl, &
                                     kpoints_all%cell_to_index, SIZE(gwkp_env%gamma_corr_d, 2))
@@ -248,9 +248,9 @@ CONTAINS
    END SUBROUTINE prepare_ri_rs_gamma_correction
 
 ! **************************************************************************************************
-!> \brief Orbits of the GW k points under the symmetry operations of the crystal and time reversal: k
+!> \brief Orbits of the k points of a mesh under the symmetry operations of the crystal and time reversal: k
 !>        points with the same number are connected by an operation that maps the k mesh onto itself.
-!> \param kpoints k mesh of GW
+!> \param kpoints k mesh
 !> \param particle_set ...
 !> \param cell ...
 !> \param position_tolerance EPS_SYMMETRY of the SCF
@@ -280,7 +280,7 @@ CONTAINS
       CALL kpoint_gen(crystal_symmetry, kpoints%nkp_grid, symm=.TRUE., shift=kpoints%xkp(:, 1) - first_k, &
                       use_spglib_reduction=crystal_symmetry%symlib, use_spglib_backend=crystal_symmetry%symlib)
       orbit(:) = 0
-      orbit(gw_k_points_with_cells_around(kpoints, crystal_symmetry%kpmesh)) = crystal_symmetry%kplink(1, :)
+      orbit(k_points_with_cells_around(kpoints, crystal_symmetry%kpmesh)) = crystal_symmetry%kplink(1, :)
       CPASSERT(ALL(orbit > 0))
       CALL release_csym_type(crystal_symmetry)
 
@@ -383,9 +383,7 @@ CONTAINS
       CALL accumulate_time_state(bs_env, gwkp_env%psi_lm_k, dipole, volume, last_occupied, &
                                  first_empty, first_row, time_response, time_head)
       ! used in the wings and the head only
-      IF (ALLOCATED(gwkp_env%fine_mesh_share)) THEN
-         DEALLOCATE (gwkp_env%fine_mesh_share, gwkp_env%cell_averaged_pair_weights)
-      END IF
+      IF (ALLOCATED(gwkp_env%cell_averaged_pair_weights)) DEALLOCATE (gwkp_env%cell_averaged_pair_weights)
       IF (ALLOCATED(dense_head)) THEN
          IF (bs_env%unit_nr > 0) THEN
             WRITE (bs_env%unit_nr, '(T2,A,T61,F10.3,F10.3)') &
@@ -3613,7 +3611,7 @@ CONTAINS
                                                             chemical_potential(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'fermi_window_head_on_adaptive_k_mesh'
-      INTEGER, PARAMETER                                 :: cubes_per_gw_cell = 2, &
+      INTEGER, PARAMETER                                 :: cubes_per_cell = 2, &
                                                             max_k_points = 2000000
       REAL(KIND=dp), PARAMETER :: band_margin_ev = 1.0_dp, integral_tolerance = 2.0E-2_dp, &
          max_occupation_change = 1.0E-1_dp, mesh_spacing = 0.1_dp, min_window_ev = 0.5_dp, &
@@ -3625,8 +3623,7 @@ CONTAINS
                                                             n_level0, n_lo, n_new, n_per_cell, &
                                                             n_spin, previous_level
       INTEGER, ALLOCATABLE :: cube_edge(:), cube_k(:), cube_level(:), cube_parent(:), &
-         first_equivalent_k(:), grown_level(:), grown_parent(:), level0_neighbour(:, :), &
-         own_cubes(:)
+         grown_level(:), grown_parent(:), level0_neighbour(:, :)
       INTEGER, DIMENSION(3)                              :: corner, grid, mesh
       LOGICAL                                            :: steady, too_many_k_points, &
                                                             window_too_narrow
@@ -3635,13 +3632,13 @@ CONTAINS
          fermi_carriers, fermi_drude(3, 3), grid_shift(3), gw_mesh_electrons, h_inv(3, 3), &
          half_diagonal, kT, plasma_frequency, previous_carriers, previous_drude(3, 3), &
          previous_mu, unresolved_weight
-      REAL(KIND=dp), ALLOCATABLE :: band_character(:, :, :, :), cell_occupation(:, :, :), &
-         cube_weight(:), cube_x(:, :), eps(:, :, :), grown_x(:, :), mu(:), mu_scf(:), &
-         previous_occupation(:, :, :), vel(:, :, :, :), vnorm(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE :: cell_occupation(:, :, :), cube_weight(:), cube_x(:, :), &
+         eps(:, :, :), grown_x(:, :), mu(:), mu_scf(:), previous_occupation(:, :, :), &
+         vel(:, :, :, :), vnorm(:, :, :)
 
-! cubes_per_gw_cell: the level-0 cubes per GW k point and direction are a multiple of this even
-! number, so the GW k points lie on cube corners; a cube centred on a GW k point at a band
-! extremum (zero velocity) extrapolates a flat band over its whole cell and misses a pocket
+! cubes_per_cell: the level-0 cubes per point of the mesh of G in Σ and direction are a multiple of this
+! even number, so these k points, which include the GW k points, lie on cube corners; a cube centred
+! on a GW k point at a band extremum (zero velocity) extrapolates a flat band over its whole cell and misses a pocket
 ! integral_tolerance: relative change of k² and D from one level to the next that counts as steady;
 ! the finer level is used, whose error is smaller than this change when the levels converge,
 ! occupation_tolerance: the same for the occupations f of each band and spin averaged over the cells of
@@ -3668,14 +3665,14 @@ CONTAINS
       band_margin = band_margin_ev/evolt
 
       ! level 0: midpoints of the cubes of a uniform mesh, b_i in the columns of b_cart; the mesh is a
-      ! multiple of cubes_per_gw_cell times the GW k mesh and shifted with it, so that every cube lies
-      ! in the cell of one GW k point (cell_averaged_band_and_pair_weights)
+      ! multiple of cubes_per_cell times the mesh of G in Σ and shifted with the GW k mesh, so that every
+      ! cube lies in the cell of one point of each mesh (cell_averaged_band_and_pair_weights)
       CALL get_cell(cell=bs_env%ri_rs%cell, h_inv=h_inv)
       b_cart(:, :) = twopi*TRANSPOSE(h_inv)
       grid(:) = kpoints%nkp_grid
       CPASSERT(kpoints%nkp == PRODUCT(grid))
       DO n = 1, 3
-         n_per_cell = cubes_per_gw_cell*grid(n)
+         n_per_cell = cubes_per_cell*bs_env%kpoints_sigma_mesh%nkp_grid(n)
          mesh(n) = n_per_cell*MAX(1, CEILING(NORM2(b_cart(:, n))/(mesh_spacing*n_per_cell)))
       END DO
       grid_shift(:) = kpoints%xkp(:, 1)*grid - ANINT(kpoints%xkp(:, 1)*grid)
@@ -3736,7 +3733,7 @@ CONTAINS
             IF (window_too_narrow) EXIT
             IF (ALLOCATED(cube_weight)) DEALLOCATE (cube_k, cube_weight)
             ALLOCATE (cube_k(n_cubes), cube_weight(n_cubes))
-            cube_k(:) = gw_k_points_with_cells_around(kpoints, cube_x)
+            cube_k(:) = k_points_with_cells_around(kpoints, cube_x)
             cube_weight(:) = 1.0_dp/(REAL(n_level0, dp)*parts_of_split_cube**cube_level(:))
             ! the sub-cubes are chosen for the bands near μ: again when μ changes by more than k_BT. Their
             ! number per cube never decreases, so the loop ends.
@@ -3830,24 +3827,18 @@ CONTAINS
                       "k mesh of the Fermi window.")
       END IF
 
-      ALLOCATE (first_equivalent_k(kpoints%nkp))
-      first_equivalent_k(:) = first_equivalent_k_points(eigenvalues(n_lo:n_hi, 1:kpoints%nkp, 1:n_spin), &
-                                                        bs_env%gwkp_env%symmetry_orbit_of_k, &
-                                                        bs_env%ri_rs_kp%index_of_minus_q(1:kpoints%nkp))
-      IF (ALLOCATED(bs_env%gwkp_env%degenerate_group_end)) DEALLOCATE (bs_env%gwkp_env%degenerate_group_end)
-      ALLOCATE (bs_env%gwkp_env%degenerate_group_end(n_hi - n_lo + 1, kpoints%nkp, n_spin))
-      DO i_spin = 1, n_spin
-         bs_env%gwkp_env%degenerate_group_end(:, :, i_spin) = &
-            last_bands_of_degenerate_groups(eigenvalues(n_lo:n_hi, 1:kpoints%nkp, i_spin), first_equivalent_k)
-      END DO
-      CALL fine_mesh_share_of_bands(cube_active, cube_level, cube_k, eps, vel, mesh, b_cart, &
-                                    eigenvalues(n_lo:n_hi, 1:kpoints%nkp, 1:n_spin), &
-                                    first_equivalent_k, bs_env%gwkp_env%degenerate_group_end, kT, mu, n_lo, &
-                                    bs_env%gwkp_env%fine_mesh_share)
-      CALL window_head_and_band_characters(bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, &
-                                           n_ao, kpoints, cube_active, cube_x, cube_level, cube_edge, &
-                                           cube_weight, cube_k, mesh, b_cart, bs_env%gwkp_env%fine_mesh_share, &
-                                           n_lo, n_hi, mu, volume, window_head, own_cubes, band_character)
+      CALL band_weights_averaged_over_k_cells( &
+         bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, n_ao, kpoints, eigenvalues, cube_active, &
+         cube_x, cube_level, cube_edge, cube_weight, eps, vel, mesh, b_cart, n_lo, n_hi, mu, volume, &
+         bs_env%gwkp_env%cell_averaged_band_weights, bs_env%gwkp_env%cell_averaged_pair_weights, window_head)
+      ! G in Σ on a finer mesh than in χ: averages over the smaller cells
+      IF (bs_env%kpoints_sigma_mesh%nkp > kpoints%nkp) THEN
+         CALL band_weights_averaged_over_k_cells( &
+            bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, n_ao, bs_env%kpoints_sigma_mesh, &
+            bs_env%eigenval_scf(:, 1:bs_env%kpoints_sigma_mesh%nkp, :), cube_active, cube_x, cube_level, &
+            cube_edge, cube_weight, eps, vel, mesh, b_cart, n_lo, n_hi, mu, volume, &
+            bs_env%gwkp_env%sigma_mesh_band_weights)
+      END IF
       ! intraband terms: Thomas-Fermi term at ω = 0, Drude limit at ω > 0
       thomas_fermi_k2 = fourpi*bs_env%spin_degeneracy*fermi_carriers/volume
       drude(:, :) = bs_env%spin_degeneracy*fermi_drude/volume
@@ -3879,18 +3870,106 @@ CONTAINS
             plasma_frequency*evolt
       END IF
       chemical_potential(:) = mu
-      CALL cell_averaged_band_and_pair_weights(bs_env, kpoints, own_cubes, band_character, cube_level, &
-                                               cube_edge, cube_weight, cube_k, eps, vel, mesh, b_cart, &
-                                               bs_env%gwkp_env%fine_mesh_share, first_equivalent_k, n_lo, n_hi, mu, &
-                                               bs_env%gwkp_env%cell_averaged_band_weights, &
-                                               bs_env%gwkp_env%cell_averaged_pair_weights)
       IF (ALLOCATED(cell_occupation)) DEALLOCATE (cell_occupation)
       DEALLOCATE (eps, cube_active, cube_edge, cube_k, cube_level, cube_parent, cube_weight, cube_x, &
-                  first_equivalent_k, level0_neighbour, mu, mu_scf, split, vel, vnorm)
+                  level0_neighbour, mu, mu_scf, split, vel, vnorm)
 
       CALL timestop(handle)
 
    END SUBROUTINE fermi_window_head_on_adaptive_k_mesh
+
+! **************************************************************************************************
+!> \brief Band weights of G(iτ) near μ, averaged over the cells of a k mesh with the cubes of the
+!>        adaptive k mesh. For the GW k mesh also the weights of the pairs of bands and the head
+!>        of χ(q → 0) from the pairs of the Fermi window.
+!> \param bs_env ...
+!> \param s_cols ...
+!> \param h_cols ...
+!> \param d_cols ...
+!> \param index_to_cell ...
+!> \param cell_cartesian ...
+!> \param n_ao ...
+!> \param kpoints k mesh whose first points are the GW k points
+!> \param eigenvalues ε_nk of this k mesh
+!> \param cube_active cubes of the adaptive k mesh in use
+!> \param cube_x centres of the cubes in reduced coordinates
+!> \param cube_level ...
+!> \param cube_edge sub_cubes_per_edge
+!> \param cube_weight ...
+!> \param eps ...
+!> \param vel ...
+!> \param mesh level-0 mesh
+!> \param b_cart reciprocal lattice vectors in the columns
+!> \param n_lo ...
+!> \param n_hi ...
+!> \param mu ...
+!> \param volume ...
+!> \param weights cell_averaged_band_and_pair_weights
+!> \param pair_weights cell_averaged_band_and_pair_weights
+!> \param window_head window_head_and_band_characters
+! **************************************************************************************************
+   SUBROUTINE band_weights_averaged_over_k_cells(bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, &
+                                                 n_ao, kpoints, eigenvalues, cube_active, cube_x, cube_level, &
+                                                 cube_edge, cube_weight, eps, vel, mesh, b_cart, n_lo, n_hi, mu, &
+                                                 volume, weights, pair_weights, window_head)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: s_cols(:, :, :, :), h_cols(:, :, :, :), &
+                                                            d_cols(:, :, :, :)
+      INTEGER, INTENT(IN)                                :: index_to_cell(:, :)
+      REAL(KIND=dp), INTENT(IN)                          :: cell_cartesian(:, :)
+      INTEGER, INTENT(IN)                                :: n_ao
+      TYPE(kpoint_type), INTENT(IN), POINTER             :: kpoints
+      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:, :, :)
+      LOGICAL, INTENT(IN)                                :: cube_active(:)
+      REAL(KIND=dp), INTENT(IN)                          :: cube_x(:, :)
+      INTEGER, INTENT(IN)                                :: cube_level(:), cube_edge(:)
+      REAL(KIND=dp), INTENT(IN)                          :: cube_weight(:), eps(:, :, :), &
+                                                            vel(:, :, :, :)
+      INTEGER, INTENT(IN)                                :: mesh(3)
+      REAL(KIND=dp), INTENT(IN)                          :: b_cart(3, 3)
+      INTEGER, INTENT(IN)                                :: n_lo, n_hi
+      REAL(KIND=dp), INTENT(IN)                          :: mu(:), volume
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: weights(:, :, :, :, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT), OPTIONAL  :: pair_weights(:, :, :, :, :)
+      COMPLEX(KIND=dp), INTENT(OUT), OPTIONAL            :: window_head(:, :, :)
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'band_weights_averaged_over_k_cells'
+
+      INTEGER                                            :: handle, i_spin
+      INTEGER, ALLOCATABLE                               :: cube_k(:), first_equivalent_k(:), &
+                                                            own_cubes(:)
+      REAL(KIND=dp), ALLOCATABLE                         :: band_character(:, :, :, :), &
+                                                            fine_mesh_share(:, :, :)
+
+      CALL timeset(routineN, handle)
+
+      ALLOCATE (cube_k, SOURCE=k_points_with_cells_around(kpoints, cube_x))
+      ALLOCATE (first_equivalent_k, SOURCE=first_equivalent_k_points( &
+                eigenvalues(n_lo:n_hi, :, :), bs_env%gwkp_env%symmetry_orbit_of_k(1:kpoints%nkp), &
+                k_points_with_cells_around(kpoints, -kpoints%xkp(:, 1:kpoints%nkp))))
+      IF (ALLOCATED(bs_env%gwkp_env%degenerate_group_end)) DEALLOCATE (bs_env%gwkp_env%degenerate_group_end)
+      ALLOCATE (bs_env%gwkp_env%degenerate_group_end(n_hi - n_lo + 1, kpoints%nkp, bs_env%n_spin))
+      DO i_spin = 1, bs_env%n_spin
+         bs_env%gwkp_env%degenerate_group_end(:, :, i_spin) = &
+            last_bands_of_degenerate_groups(eigenvalues(n_lo:n_hi, :, i_spin), first_equivalent_k)
+      END DO
+      CALL fine_mesh_share_of_bands(cube_active, cube_level, cube_k, eps, vel, mesh, b_cart, &
+                                    eigenvalues(n_lo:n_hi, :, :), first_equivalent_k, &
+                                    bs_env%gwkp_env%degenerate_group_end, bs_env%temperature, mu, n_lo, &
+                                    fine_mesh_share)
+      CALL window_head_and_band_characters(bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, &
+                                           n_ao, kpoints, cube_active, cube_x, cube_level, cube_edge, &
+                                           cube_weight, cube_k, mesh, b_cart, fine_mesh_share, n_lo, n_hi, mu, &
+                                           volume, own_cubes, band_character, window_head)
+      CALL cell_averaged_band_and_pair_weights(bs_env, kpoints, eigenvalues, own_cubes, band_character, &
+                                               cube_level, cube_edge, cube_weight, cube_k, eps, vel, mesh, &
+                                               b_cart, fine_mesh_share, first_equivalent_k, n_lo, n_hi, mu, &
+                                               weights, pair_weights)
+      DEALLOCATE (band_character, cube_k, fine_mesh_share, first_equivalent_k, own_cubes)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE band_weights_averaged_over_k_cells
 
 ! **************************************************************************************************
 !> \brief Level-0 cubes of the adaptive k mesh, one of each pair of cubes at k and -k. By time
@@ -3948,12 +4027,12 @@ CONTAINS
    END SUBROUTINE half_of_level0_cubes
 
 ! **************************************************************************************************
-!> \brief GW k points whose cells contain the points x.
-!> \param kpoints GW k mesh
+!> \brief Points of a k mesh whose cells contain the points x.
+!> \param kpoints k mesh
 !> \param x points in reduced coordinates, e.g. the centres of the cubes of the adaptive k mesh
-!> \return index of the GW k point
+!> \return index of the k point
 ! **************************************************************************************************
-   FUNCTION gw_k_points_with_cells_around(kpoints, x) RESULT(k_of_point)
+   FUNCTION k_points_with_cells_around(kpoints, x) RESULT(k_of_point)
       TYPE(kpoint_type), INTENT(IN), POINTER             :: kpoints
       REAL(KIND=dp), INTENT(IN)                          :: x(:, :)
       INTEGER                                            :: k_of_point(SIZE(x, 2))
@@ -3965,7 +4044,7 @@ CONTAINS
 
       grid(:) = kpoints%nkp_grid
       grid_shift(:) = kpoints%xkp(:, 1)*grid - ANINT(kpoints%xkp(:, 1)*grid)
-      ! cell of the GW k mesh of a point x: MODULO(NINT(x grid - shift), grid)
+      ! cell of the k mesh of a point x: MODULO(NINT(x grid - shift), grid)
       ALLOCATE (k_of_cell(0:grid(1) - 1, 0:grid(2) - 1, 0:grid(3) - 1), SOURCE=0)
       DO i_k = 1, kpoints%nkp
          cell(:) = MODULO(NINT(kpoints%xkp(:, i_k)*grid - grid_shift), grid)
@@ -3977,11 +4056,11 @@ CONTAINS
          k_of_point(i_point) = k_of_cell(cell(1), cell(2), cell(3))
       END DO
 
-   END FUNCTION gw_k_points_with_cells_around
+   END FUNCTION k_points_with_cells_around
 
 ! **************************************************************************************************
 !> \brief Share s_nk of the adaptive k mesh in the Green's function and the head of band n in the
-!>        cell of the GW k point k; the GW k mesh has the share 1 - s_nk:
+!>        cell of the k point k; the k mesh itself has the share 1 - s_nk:
 !>
 !>          s_nk = exp(-(max(0, d_nk - full_share_reach)/share_decay)²),
 !>
@@ -3989,20 +4068,20 @@ CONTAINS
 !>        when the band crosses μ. A partly occupied band needs the adaptive mesh. A band far from μ
 !>        is taken from the k mesh of χ(q), because the k mesh errors of W then cancel in the band
 !>        gap. The form of s_nk is a choice; it is smooth, so no level changes its treatment abruptly
-!>        with the k mesh. Bands degenerate at the GW k point get the largest share of their group, so
+!>        with the k mesh. Bands degenerate at the k point get the largest share of their group, so
 !>        that nothing depends on the rotation of the eigenvectors within the degenerate space.
 !>        The cells are parallelepipeds without the symmetry of the crystal, so the range of the
 !>        energies is taken over the cells of all k points equivalent by symmetry.
 !> \param cube_active cubes of the adaptive k mesh in use
 !> \param cube_level ...
-!> \param cube_k GW k point in whose cell each cube lies
+!> \param cube_k k point in whose cell each cube lies
 !> \param eps energies of the bands from n_lo at the centres of the cubes
 !> \param vel band velocities at the centres of the cubes
 !> \param mesh level-0 mesh
 !> \param b_cart reciprocal lattice vectors in the columns
-!> \param eigenvalues ε_nk of the bands from n_lo at the GW k points
+!> \param eigenvalues ε_nk of the bands from n_lo at the k points
 !> \param first_equivalent_k first_equivalent_k_points
-!> \param degenerate_group_end last_bands_of_degenerate_groups at each GW k point
+!> \param degenerate_group_end last_bands_of_degenerate_groups at each k point
 !> \param kT ...
 !> \param mu ...
 !> \param n_lo ...
@@ -4031,7 +4110,7 @@ CONTAINS
 
 ! a band closer to μ than full_share_reach k_BT is taken from the adaptive k mesh alone, beyond
 ! it the share of the adaptive mesh decays within share_decay k_BT; a band with less than
-! negligible_share keeps its weight at the GW k point
+! negligible_share keeps its weight at the k point
 
       ALLOCATE (lowest, SOURCE=eigenvalues)
       ALLOCATE (highest, SOURCE=eigenvalues)
@@ -4077,11 +4156,11 @@ CONTAINS
    END SUBROUTINE fine_mesh_share_of_bands
 
 ! **************************************************************************************************
-!> \brief First of the GW k points equivalent to each GW k point: -k, and the k points that a symmetry
+!> \brief First of the k points equivalent to each k point: -k, and the k points that a symmetry
 !>        operation of the crystal connects with k or -k when their band energies are equal.
-!> \param eigenvalues ε_nk of the bands of the Fermi window at the GW k points
+!> \param eigenvalues ε_nk of the bands of the Fermi window at the k points
 !> \param symmetry_orbit_of_k symmetry_orbits_of_k_points
-!> \param index_of_minus_k GW k point -k
+!> \param index_of_minus_k k point -k
 !> \return ...
 ! **************************************************************************************************
    PURE FUNCTION first_equivalent_k_points(eigenvalues, symmetry_orbit_of_k, index_of_minus_k) &
@@ -4111,9 +4190,9 @@ CONTAINS
    END FUNCTION first_equivalent_k_points
 
 ! **************************************************************************************************
-!> \brief Last band of the degenerate group of each band at each GW k point. Neighbouring bands are in one
+!> \brief Last band of the degenerate group of each band at each k point. Neighbouring bands are in one
 !>        group when they are degenerate at any of the k points equivalent by symmetry.
-!> \param eigenvalues ε_nk of one spin, in ascending order at each GW k point
+!> \param eigenvalues ε_nk of one spin, in ascending order at each k point
 !> \param first_equivalent_k first_equivalent_k_points
 !> \return ...
 ! **************************************************************************************************
@@ -4144,7 +4223,7 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Head of χ(q → 0) from the pairs of the Fermi window (add_k_point_to_window_head) and the
-!>        characters of the bands (band_character_of_cube), both from one diagonalisation at each GW k
+!>        characters of the bands (band_character_of_cube), both from one diagonalisation at each k
 !>        point and each cube of the adaptive k mesh.
 !> \param bs_env ...
 !> \param s_cols ...
@@ -4153,13 +4232,13 @@ CONTAINS
 !> \param index_to_cell ...
 !> \param cell_cartesian ...
 !> \param n_ao ...
-!> \param kpoints GW k mesh
+!> \param kpoints k mesh
 !> \param cube_active cubes of the adaptive k mesh in use
 !> \param cube_x centres of the cubes in reduced coordinates
 !> \param cube_level ...
 !> \param cube_edge sub_cubes_per_edge
 !> \param cube_weight ...
-!> \param cube_k GW k point in whose cell each cube lies
+!> \param cube_k k point in whose cell each cube lies
 !> \param mesh level-0 mesh
 !> \param b_cart reciprocal lattice vectors in the columns
 !> \param fine_mesh_share s_nk; cells where no band has a share need no characters
@@ -4167,14 +4246,14 @@ CONTAINS
 !> \param n_hi ...
 !> \param mu ...
 !> \param volume ...
-!> \param window_head Π_ab at the frequencies ω_j
 !> \param own_cubes cubes with characters on this rank
 !> \param band_character B_ni, indexed (n from n_lo, i from n_lo, spin, own cube)
+!> \param window_head Π_ab at the frequencies ω_j; absent: only the characters are computed
 ! **************************************************************************************************
    SUBROUTINE window_head_and_band_characters(bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, &
                                               n_ao, kpoints, cube_active, cube_x, cube_level, cube_edge, &
                                               cube_weight, cube_k, mesh, b_cart, fine_mesh_share, n_lo, n_hi, &
-                                              mu, volume, window_head, own_cubes, band_character)
+                                              mu, volume, own_cubes, band_character, window_head)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       REAL(KIND=dp), INTENT(IN)                          :: s_cols(:, :, :, :), h_cols(:, :, :, :), &
                                                             d_cols(:, :, :, :)
@@ -4190,45 +4269,53 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: b_cart(3, 3), fine_mesh_share(:, :, :)
       INTEGER, INTENT(IN)                                :: n_lo, n_hi
       REAL(KIND=dp), INTENT(IN)                          :: mu(:), volume
-      COMPLEX(KIND=dp), INTENT(OUT)                      :: window_head(:, :, :)
       INTEGER, ALLOCATABLE, INTENT(OUT)                  :: own_cubes(:)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: band_character(:, :, :, :)
+      COMPLEX(KIND=dp), INTENT(OUT), OPTIONAL            :: window_head(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'window_head_and_band_characters'
       REAL(KIND=dp), PARAMETER                           :: at_k_point(3, 1) = 0.0_dp
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: coeff(:, :, :, :), coeff_gw(:, :, :, :), &
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: coeff(:, :, :, :), &
+                                                            coeff_k_mesh(:, :, :, :), &
                                                             operators_k(:, :, :, :)
       INTEGER                                            :: first, first_of_rank, handle, i, i_cube, &
                                                             i_k, i_local, i_point, n_b, n_batch, &
-                                                            n_edge, n_gw, n_of_rank, n_own, &
+                                                            n_edge, n_k_mesh, n_of_rank, n_own, &
                                                             n_points
       INTEGER, ALLOCATABLE                               :: n_mo(:), point_cube(:), used_cubes(:)
+      LOGICAL, ALLOCATABLE                               :: cube_needed(:)
       REAL(KIND=dp)                                      :: delta(3)
       REAL(KIND=dp), ALLOCATABLE                         :: eigenvalues(:, :, :), xk(:, :)
 
       CALL timeset(routineN, handle)
 
-      window_head(:, :, :) = z_zero
+      IF (PRESENT(window_head)) window_head(:, :, :) = z_zero
       n_b = n_hi - n_lo + 1
-      ! list of k points: the GW k points, whose orbitals the characters need, then the cubes
-      n_gw = kpoints%nkp
-      n_points = n_gw + COUNT(cube_active)
-      ALLOCATE (point_cube(n_gw + 1:n_points), xk(3, n_points))
-      point_cube(:) = PACK([(i, i=1, SIZE(cube_k))], cube_active)
-      xk(:, :n_gw) = kpoints%xkp(:, 1:n_gw)
-      xk(:, n_gw + 1:) = cube_x(:, point_cube)
-      ALLOCATE (coeff_gw(n_ao, n_b, bs_env%n_spin, n_gw), SOURCE=z_zero)
+      ! list of k points: the k points, whose orbitals the characters need, then the cubes
+      n_k_mesh = kpoints%nkp
+      ALLOCATE (cube_needed, SOURCE=cube_active)
+      IF (.NOT. PRESENT(window_head)) THEN
+         DO i_cube = 1, SIZE(cube_k)
+            cube_needed(i_cube) = cube_active(i_cube) .AND. ANY(fine_mesh_share(:, cube_k(i_cube), :) > 0.0_dp)
+         END DO
+      END IF
+      n_points = n_k_mesh + COUNT(cube_needed)
+      ALLOCATE (point_cube(n_k_mesh + 1:n_points), xk(3, n_points))
+      point_cube(:) = PACK([(i, i=1, SIZE(cube_k))], cube_needed)
+      xk(:, :n_k_mesh) = kpoints%xkp(:, 1:n_k_mesh)
+      xk(:, n_k_mesh + 1:) = cube_x(:, point_cube)
+      ALLOCATE (coeff_k_mesh(n_ao, n_b, bs_env%n_spin, n_k_mesh), SOURCE=z_zero)
       ! at most this many cubes of a batch are on one rank, and only cells with a share have characters
       n_batch = k_points_per_batch(bs_env, n_ao)
-      n_own = MIN(((n_points - n_gw)/n_batch + 1)*((n_batch - 1)/bs_env%para_env%num_pe + 1), &
-                  COUNT([(ANY(fine_mesh_share(:, cube_k(point_cube(i)), :) > 0.0_dp), i=n_gw + 1, n_points)]))
+      n_own = MIN(((n_points - n_k_mesh)/n_batch + 1)*((n_batch - 1)/bs_env%para_env%num_pe + 1), &
+                  COUNT([(ANY(fine_mesh_share(:, cube_k(point_cube(i)), :) > 0.0_dp), i=n_k_mesh + 1, n_points)]))
       ALLOCATE (own_cubes(n_own), band_character(n_b, n_b, bs_env%n_spin, n_own))
       n_own = 0
       first = 1
       DO WHILE (first <= n_points)
-         ! the GW k points and the cubes are in separate batches
-         n_batch = MIN(k_points_per_batch(bs_env, n_ao), MERGE(n_gw, n_points, first <= n_gw) - first + 1)
+         ! the k points and the cubes are in separate batches
+         n_batch = MIN(k_points_per_batch(bs_env, n_ao), MERGE(n_k_mesh, n_points, first <= n_k_mesh) - first + 1)
          CALL eigenvectors_and_k_derivatives_of_batch(bs_env, s_cols, h_cols, d_cols, index_to_cell, &
                                                       cell_cartesian, n_ao, xk(:, first:first + n_batch - 1), &
                                                       first_of_rank, n_of_rank, operators_k, coeff, &
@@ -4236,39 +4323,43 @@ CONTAINS
          DO i_local = 1, n_of_rank
             i_point = first + first_of_rank + i_local - 2
             CPASSERT(n_mo(i_local) >= n_hi)
-            IF (i_point <= n_gw) THEN
-               coeff_gw(:, :, :, i_point) = coeff(:, n_lo:n_hi, :, i_local)
-               CALL add_k_point_to_window_head(bs_env, operators_k(:, :, :, i_local), coeff(:, :, :, i_local), &
-                                               eigenvalues(:, :, i_local), n_mo(i_local), kpoints%wkp(i_point), &
-                                               at_k_point, i_point, .FALSE., fine_mesh_share, n_lo, n_hi, mu, &
-                                               volume, window_head)
+            IF (i_point <= n_k_mesh) THEN
+               coeff_k_mesh(:, :, :, i_point) = coeff(:, n_lo:n_hi, :, i_local)
+               IF (PRESENT(window_head)) THEN
+                  CALL add_k_point_to_window_head(bs_env, operators_k(:, :, :, i_local), coeff(:, :, :, i_local), &
+                                                  eigenvalues(:, :, i_local), n_mo(i_local), kpoints%wkp(i_point), &
+                                                  at_k_point, i_point, .FALSE., fine_mesh_share, n_lo, n_hi, mu, &
+                                                  volume, window_head)
+               END IF
                CYCLE
             END IF
             i_cube = point_cube(i_point)
             i_k = cube_k(i_cube)
             n_edge = MIN(cube_edge(i_cube), max_sub_cubes_per_edge_of_pairs)
-            CALL add_k_point_to_window_head(bs_env, operators_k(:, :, :, i_local), coeff(:, :, :, i_local), &
-                                            eigenvalues(:, :, i_local), n_mo(i_local), cube_weight(i_cube), &
-                                            sub_cube_offsets(b_cart, mesh, cube_level(i_cube), n_edge), i_k, &
-                                            .TRUE., fine_mesh_share, n_lo, n_hi, mu, volume, window_head)
+            IF (PRESENT(window_head)) THEN
+               CALL add_k_point_to_window_head(bs_env, operators_k(:, :, :, i_local), coeff(:, :, :, i_local), &
+                                               eigenvalues(:, :, i_local), n_mo(i_local), cube_weight(i_cube), &
+                                               sub_cube_offsets(b_cart, mesh, cube_level(i_cube), n_edge), i_k, &
+                                               .TRUE., fine_mesh_share, n_lo, n_hi, mu, volume, window_head)
+            END IF
             IF (ALL(fine_mesh_share(:, i_k, :) == 0.0_dp)) CYCLE
             n_own = n_own + 1
             own_cubes(n_own) = i_cube
             delta(:) = xk(:, i_point) - xk(:, i_k)
             delta(:) = MATMUL(b_cart, delta - ANINT(delta))
             CALL band_character_of_cube(bs_env, operators_k(:, :, :, i_local), coeff(:, :, :, i_local), &
-                                        coeff_gw(:, :, :, i_k), delta, i_k, fine_mesh_share, n_lo, n_hi, &
+                                        coeff_k_mesh(:, :, :, i_k), delta, i_k, fine_mesh_share, n_lo, n_hi, &
                                         band_character(:, :, :, n_own))
          END DO
          first = first + n_batch
-         IF (first == n_gw + 1) CALL bs_env%para_env%sum(coeff_gw)
+         IF (first == n_k_mesh + 1) CALL bs_env%para_env%sum(coeff_k_mesh)
       END DO
-      CALL bs_env%para_env%sum(window_head)
+      IF (PRESENT(window_head)) CALL bs_env%para_env%sum(window_head)
       ! keep the entries in use only
       ALLOCATE (used_cubes(n_own))
       used_cubes(:) = own_cubes(:n_own)
       CALL MOVE_ALLOC(used_cubes, own_cubes)
-      DEALLOCATE (coeff, coeff_gw, eigenvalues, n_mo, operators_k, point_cube, xk)
+      DEALLOCATE (coeff, coeff_k_mesh, cube_needed, eigenvalues, n_mo, operators_k, point_cube, xk)
 
       CALL timestop(handle)
 
@@ -4276,7 +4367,7 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Character C_ni(k,k') = |U_ni|² of band i at the centre k' of a cube of the adaptive k mesh in
-!>        the orbital n at the GW k point k of its cell. Near a band crossing the orbitals exchange
+!>        the orbital n at the k point k of its cell. Near a band crossing the orbitals exchange
 !>        their character within the cell although the order of the energies stays the same. U is the
 !>        unitary matrix closest to the overlap <u_nk|u_ik'> of the lattice-periodic parts
 !>        within the bands n_lo, ..., n_hi, so that Σ_n C_ni = Σ_i C_ni = 1 keeps the number of
@@ -4298,21 +4389,21 @@ CONTAINS
 !> \param bs_env ...
 !> \param operators_k AO matrices at k', see eigenvectors_and_k_derivatives_of_batch
 !> \param coeff eigenvectors per spin at k'
-!> \param coeff_gw eigenvectors of the bands n_lo, ..., n_hi per spin at k
+!> \param coeff_k_mesh eigenvectors of the bands n_lo, ..., n_hi per spin at k
 !> \param delta k' - k
-!> \param gw_k index of k
+!> \param i_k index of k
 !> \param fine_mesh_share s_nk
 !> \param n_lo ...
 !> \param n_hi ...
 !> \param band_character B_ni, indexed (n from n_lo, i from n_lo, spin)
 ! **************************************************************************************************
-   SUBROUTINE band_character_of_cube(bs_env, operators_k, coeff, coeff_gw, delta, gw_k, fine_mesh_share, &
+   SUBROUTINE band_character_of_cube(bs_env, operators_k, coeff, coeff_k_mesh, delta, i_k, fine_mesh_share, &
                                      n_lo, n_hi, band_character)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       COMPLEX(KIND=dp), INTENT(IN)                       :: operators_k(:, :, :), coeff(:, :, :), &
-                                                            coeff_gw(:, :, :)
+                                                            coeff_k_mesh(:, :, :)
       REAL(KIND=dp), INTENT(IN)                          :: delta(3)
-      INTEGER, INTENT(IN)                                :: gw_k
+      INTEGER, INTENT(IN)                                :: i_k
       REAL(KIND=dp), INTENT(IN)                          :: fine_mesh_share(:, :, :)
       INTEGER, INTENT(IN)                                :: n_lo, n_hi
       REAL(KIND=dp), INTENT(OUT)                         :: band_character(:, :, :)
@@ -4342,17 +4433,17 @@ CONTAINS
                                  (shifted_overlap(i, :) + (1.0_dp + gaussi*phase)*operators_k(i, :, i_s))
       END DO
       DO i_spin = 1, bs_env%n_spin
-         CALL project_operator_on_bands(shifted_overlap, coeff_gw(:, :, i_spin), &
+         CALL project_operator_on_bands(shifted_overlap, coeff_k_mesh(:, :, i_spin), &
                                         coeff(:, n_lo:n_hi, i_spin), overlap)
          CALL zgesvd('A', 'A', n_b, n_b, overlap, n_b, singular_values, left, n_b, right, n_b, &
                      work, n_work, rwork, info)
          IF (info /= 0) CPABORT("Singular value decomposition failed")
          ASSOCIATE (character_of_cube => band_character(:, :, i_spin), &
-                    share => fine_mesh_share(:, gw_k, i_spin))
+                    share => fine_mesh_share(:, i_k, i_spin))
             character_of_cube(:, :) = ABS(MATMUL(left, right))**2
-            ! orbitals degenerate at the GW k point get the mean character of their group, which
+            ! orbitals degenerate at the k point get the mean character of their group, which
             ! does not depend on the rotation of the orbitals within the degenerate space
-            group_end(:) = bs_env%gwkp_env%degenerate_group_end(:, gw_k, i_spin)
+            group_end(:) = bs_env%gwkp_env%degenerate_group_end(:, i_k, i_spin)
             i = 1
             DO WHILE (i <= n_b)
                n_group = group_end(i) - i + 1
@@ -4374,29 +4465,31 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Band weights of G(iτ) of the bands n_lo, ..., n_hi, averaged over the cell of each k point
-!>        of the GW k mesh with the sub-cubes of the adaptive k mesh of the Fermi window,
+!>        of the k mesh with the sub-cubes of the adaptive k mesh of the Fermi window,
 !>
 !>          w⁻_nk(τ) = <Σ_i B_ni f(ξ_i) e^{τξ_i}>_cell,   ξ_i = ε_i(k') - μ,
 !>          w⁺_nk(τ) = <Σ_i B_ni (1 - f(ξ_i)) e^{-τξ_i}>_cell,
 !>
-!>        with the character B_ni(k,k') of band i at k' in the orbital n at the GW k point
-!>        (band_character_of_cube), because G is formed with the orbitals at the GW k points. The
+!>        with the character B_ni(k,k') of band i at k' in the orbital n at the k point
+!>        (band_character_of_cube), because G is formed with the orbitals at the k points. The
 !>        pair weights of the wings are the averages of the products of the two sums, which differ
 !>        from w⁻_nk w⁺_mk when both bands cross μ within the cell.
 !>        A partly occupied band of a metal then enters with the occupation of the whole cell
-!>        instead of the one of the k point, so the free carriers of the GW k mesh no longer depend on
-!>        whether a k point falls into a small Fermi pocket. The level-0 mesh is a multiple of the GW
-!>        k mesh and shifted with it, so every cube lies in the cell of one GW k point. A band far from μ in
+!>        instead of the one of the k point, so the free carriers of the k mesh no longer depend on
+!>        whether a k point falls into a small Fermi pocket. The level-0 mesh is an even multiple
+!>        of the mesh of G in Σ, which contains the k mesh, and is shifted with it, so every cube lies
+!>        in the cell of one point of either mesh. A band far from μ in
 !>        the cell keeps its weight at the k point: the average has the share s_nk of
 !>        fine_mesh_share_of_bands, in the pair weights 1 - (1 - s_nk)(1 - s_mk).
 !> \param bs_env ...
-!> \param kpoints GW k mesh
+!> \param kpoints k mesh of G
+!> \param eigenvalues ε_nk of this k mesh
 !> \param own_cubes cubes of this rank in the cells with a share of the adaptive mesh
 !> \param band_character B_ni of the cubes of this rank, indexed (n, i, spin, own cube)
 !> \param cube_level ...
 !> \param cube_edge sub_cubes_per_edge
 !> \param cube_weight ...
-!> \param cube_k GW k point in whose cell each cube lies
+!> \param cube_k k point in whose cell each cube lies
 !> \param eps ...
 !> \param vel ...
 !> \param mesh level-0 mesh
@@ -4407,13 +4500,15 @@ CONTAINS
 !> \param n_hi ...
 !> \param mu ...
 !> \param weights indexed (band, k, time point 0..n_t with τ_0 = 0, occupied 1 / empty 2, spin)
-!> \param pair_weights indexed (occupied band n, empty band m, k, time point 1..n_t, spin)
+!> \param pair_weights indexed (occupied band n, empty band m, k, time point 1..n_t, spin), needed for
+!>        the GW k mesh only
 ! **************************************************************************************************
-   SUBROUTINE cell_averaged_band_and_pair_weights(bs_env, kpoints, own_cubes, band_character, cube_level, cube_edge, &
+   SUBROUTINE cell_averaged_band_and_pair_weights(bs_env, kpoints, eigenvalues, own_cubes, band_character, cube_level, cube_edge, &
                                                   cube_weight, cube_k, eps, vel, mesh, b_cart, fine_mesh_share, &
                                                   first_equivalent_k, n_lo, n_hi, mu, weights, pair_weights)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), INTENT(IN), POINTER             :: kpoints
+      REAL(KIND=dp), INTENT(IN)                          :: eigenvalues(:, :, :)
       INTEGER, INTENT(IN)                                :: own_cubes(:)
       REAL(KIND=dp), INTENT(IN)                          :: band_character(:, :, :, :)
       INTEGER, INTENT(IN)                                :: cube_level(:), cube_edge(:)
@@ -4426,35 +4521,36 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: fine_mesh_share(n_lo:, :, :)
       INTEGER, INTENT(IN)                                :: n_hi
       REAL(KIND=dp), INTENT(IN)                          :: mu(:)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: weights(:, :, :, :, :), &
-                                                            pair_weights(:, :, :, :, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: weights(:, :, :, :, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT), OPTIONAL  :: pair_weights(:, :, :, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'cell_averaged_band_and_pair_weights'
       REAL(KIND=dp), PARAMETER :: cell_weight_tolerance = 1.0E-8_dp
 
       INTEGER                                            :: handle, i_cube, i_first, i_k, i_own, &
                                                             i_spin, i_t, m, m_last, n, n_edge, &
-                                                            n_last, n_t
+                                                            n_last, n_t, n_t_pairs
       INTEGER, ALLOCATABLE                               :: group_end(:), n_equivalent(:)
       REAL(KIND=dp)                                      :: available_GB, pair_share, sub_weight
       REAL(KIND=dp), ALLOCATABLE :: cell_weight(:), empty_at_k(:), empty_weight(:, :), &
-         occupied_at_k(:), occupied_weight(:, :), taus(:), xi(:, :)
+         occupied_at_k(:), occupied_weight(:, :), pairs(:, :, :, :, :), taus(:), xi(:, :)
 
 ! allowed relative deviation of the summed weights of the cubes in a cell from its volume
 
       CALL timeset(routineN, handle)
 
       n_t = bs_env%num_time_freq_points
+      n_t_pairs = MERGE(n_t, 0, PRESENT(pair_weights))
       ALLOCATE (taus(0:n_t))
       taus(0) = 0.0_dp
       taus(1:n_t) = bs_env%time_frequency_grid%imaginary_time(1:n_t)
       CALL mp_mem_avail_per_rank_GB(bs_env%para_env, available_GB)
-      IF (real_bytes*REAL(n_hi - n_lo + 1, dp)**2*REAL(kpoints%nkp, dp)*REAL(n_t*bs_env%n_spin, dp) > &
+      IF (real_bytes*REAL(n_hi - n_lo + 1, dp)**2*REAL(kpoints%nkp, dp)*REAL(n_t_pairs*bs_env%n_spin, dp) > &
           budget_after_reserve(available_GB)) THEN
          CPWARN("GW with smearing: the band pair weights need most of the memory")
       END IF
       ALLOCATE (weights(n_lo:n_hi, kpoints%nkp, 0:n_t, 2, bs_env%n_spin), SOURCE=0.0_dp)
-      ALLOCATE (pair_weights(n_lo:n_hi, n_lo:n_hi, kpoints%nkp, n_t, bs_env%n_spin), SOURCE=0.0_dp)
+      ALLOCATE (pairs(n_lo:n_hi, n_lo:n_hi, kpoints%nkp, n_t_pairs, bs_env%n_spin), SOURCE=0.0_dp)
       ALLOCATE (cell_weight(kpoints%nkp), SOURCE=0.0_dp)
       ALLOCATE (occupied_at_k(n_lo:n_hi), empty_at_k(n_lo:n_hi), group_end(n_lo:n_hi))
       DO i_own = 1, SIZE(own_cubes)
@@ -4469,7 +4565,7 @@ CONTAINS
                        MATMUL(TRANSPOSE(vel(:, :, i_spin, i_cube)), &
                               sub_cube_offsets(b_cart, mesh, cube_level(i_cube), n_edge))
             !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) PRIVATE(empty_weight, i_t, occupied_weight) &
-            !$OMP SHARED(band_character, bs_env, i_k, i_own, i_spin, n_hi, n_lo, n_t, pair_weights, sub_weight, &
+            !$OMP SHARED(band_character, bs_env, i_k, i_own, i_spin, n_hi, n_lo, n_t, n_t_pairs, pairs, sub_weight, &
             !$OMP        taus, weights, xi)
             DO i_t = 0, n_t
                ! weights of the orbitals n at the sub-cubes
@@ -4479,8 +4575,9 @@ CONTAINS
                                            EXP(-2.0_dp*greens_function_half_exponent(bs_env, -xi, taus(i_t))))
                weights(:, i_k, i_t, 1, i_spin) = weights(:, i_k, i_t, 1, i_spin) + sub_weight*SUM(occupied_weight, 2)
                weights(:, i_k, i_t, 2, i_spin) = weights(:, i_k, i_t, 2, i_spin) + sub_weight*SUM(empty_weight, 2)
-               IF (i_t > 0) pair_weights(:, :, i_k, i_t, i_spin) = pair_weights(:, :, i_k, i_t, i_spin) + &
-                                                                   sub_weight*MATMUL(occupied_weight, TRANSPOSE(empty_weight))
+               IF (i_t == 0 .OR. i_t > n_t_pairs) CYCLE
+               pairs(:, :, i_k, i_t, i_spin) = pairs(:, :, i_k, i_t, i_spin) + &
+                                               sub_weight*MATMUL(occupied_weight, TRANSPOSE(empty_weight))
             END DO
             !$OMP END PARALLEL DO
          END DO
@@ -4488,7 +4585,7 @@ CONTAINS
       END DO
       DO i_spin = 1, bs_env%n_spin
          CALL bs_env%para_env%sum(weights(:, :, :, :, i_spin))
-         CALL bs_env%para_env%sum(pair_weights(:, :, :, :, i_spin))
+         CALL bs_env%para_env%sum(pairs(:, :, :, :, i_spin))
       END DO
       CALL bs_env%para_env%sum(cell_weight)
       ! mean over the k points equivalent by symmetry: the cells are parallelepipeds without the symmetry
@@ -4501,47 +4598,47 @@ CONTAINS
          IF (i_first == i_k) CYCLE
          cell_weight(i_first) = cell_weight(i_first) + cell_weight(i_k)
          weights(:, i_first, :, :, :) = weights(:, i_first, :, :, :) + weights(:, i_k, :, :, :)
-         pair_weights(:, :, i_first, :, :) = pair_weights(:, :, i_first, :, :) + pair_weights(:, :, i_k, :, :)
+         pairs(:, :, i_first, :, :) = pairs(:, :, i_first, :, :) + pairs(:, :, i_k, :, :)
       END DO
       DO i_k = kpoints%nkp, 1, -1
          i_first = first_equivalent_k(i_k)
          cell_weight(i_k) = cell_weight(i_first)/REAL(n_equivalent(i_first), dp)
          weights(:, i_k, :, :, :) = weights(:, i_first, :, :, :)/REAL(n_equivalent(i_first), dp)
-         pair_weights(:, :, i_k, :, :) = pair_weights(:, :, i_first, :, :)/REAL(n_equivalent(i_first), dp)
+         pairs(:, :, i_k, :, :) = pairs(:, :, i_first, :, :)/REAL(n_equivalent(i_first), dp)
       END DO
       IF (ANY(cell_weight > 0.0_dp .AND. ABS(cell_weight*kpoints%nkp - 1.0_dp) > cell_weight_tolerance)) THEN
-         CPABORT("The cubes do not fill the cells of the GW k mesh.")
+         CPABORT("The cubes of the adaptive k mesh do not fill the cells of the k mesh.")
       END IF
       weights(:, :, :, :, :) = weights*kpoints%nkp
-      pair_weights(:, :, :, :, :) = pair_weights*kpoints%nkp
-      ! mix with the weights at the GW k point
+      pairs(:, :, :, :, :) = pairs*kpoints%nkp
+      ! mix with the weights at the k point
       DO i_spin = 1, bs_env%n_spin
          DO i_k = 1, kpoints%nkp
             DO i_t = 0, n_t
                occupied_at_k(:) = EXP(-2.0_dp*greens_function_half_exponent( &
-                                      bs_env, bs_env%gwkp_env%eigenvalues_G(n_lo:n_hi, i_k, i_spin) - mu(i_spin), taus(i_t)))
+                                      bs_env, eigenvalues(n_lo:n_hi, i_k, i_spin) - mu(i_spin), taus(i_t)))
                empty_at_k(:) = EXP(-2.0_dp*greens_function_half_exponent( &
-                                   bs_env, mu(i_spin) - bs_env%gwkp_env%eigenvalues_G(n_lo:n_hi, i_k, i_spin), taus(i_t)))
+                                   bs_env, mu(i_spin) - eigenvalues(n_lo:n_hi, i_k, i_spin), taus(i_t)))
                ASSOCIATE (share => fine_mesh_share(:, i_k, i_spin))
                   weights(:, i_k, i_t, 1, i_spin) = (1.0_dp - share)*occupied_at_k + &
                                                     share*weights(:, i_k, i_t, 1, i_spin)
                   weights(:, i_k, i_t, 2, i_spin) = (1.0_dp - share)*empty_at_k + &
                                                     share*weights(:, i_k, i_t, 2, i_spin)
                END ASSOCIATE
-               IF (i_t == 0) CYCLE
+               IF (i_t == 0 .OR. i_t > n_t_pairs) CYCLE
                DO m = n_lo, n_hi
                   DO n = n_lo, n_hi
                      pair_share = 1.0_dp - (1.0_dp - fine_mesh_share(n, i_k, i_spin))* &
                                   (1.0_dp - fine_mesh_share(m, i_k, i_spin))
-                     pair_weights(n, m, i_k, i_t, i_spin) = &
+                     pairs(n, m, i_k, i_t, i_spin) = &
                         (1.0_dp - pair_share)*occupied_at_k(n)*empty_at_k(m) + &
-                        pair_share*pair_weights(n, m, i_k, i_t, i_spin)
+                        pair_share*pairs(n, m, i_k, i_t, i_spin)
                   END DO
                END DO
             END DO
          END DO
       END DO
-      ! bands degenerate at the GW k point get the mean weight of their group, and pairs the mean
+      ! bands degenerate at the k point get the mean weight of their group, and pairs the mean
       ! weight of their two groups, so that G and the wings do not depend on the rotation of the
       ! eigenvectors within the degenerate space
       DO i_spin = 1, bs_env%n_spin
@@ -4555,9 +4652,9 @@ CONTAINS
                m = n_lo
                DO WHILE (m <= n_hi)
                   m_last = group_end(m)
-                  DO i_t = 1, n_t
-                     pair_weights(n:n_last, m:m_last, i_k, i_t, i_spin) = &
-                        SUM(pair_weights(n:n_last, m:m_last, i_k, i_t, i_spin))/REAL((n_last - n + 1)*(m_last - m + 1), dp)
+                  DO i_t = 1, n_t_pairs
+                     pairs(n:n_last, m:m_last, i_k, i_t, i_spin) = &
+                        SUM(pairs(n:n_last, m:m_last, i_k, i_t, i_spin))/REAL((n_last - n + 1)*(m_last - m + 1), dp)
                   END DO
                   m = m_last + 1
                END DO
@@ -4566,12 +4663,13 @@ CONTAINS
          END DO
       END DO
       IF (bs_env%unit_nr > 0) THEN
-         WRITE (bs_env%unit_nr, '(T2,A,T61,F20.6)') &
-            'Γ-point correction: electrons with cell averages minus N', &
+         WRITE (bs_env%unit_nr, '(T2,A,2(I0,A),I0,A,T61,F20.6)') 'Cells of the ', kpoints%nkp_grid(1), 'x', &
+            kpoints%nkp_grid(2), 'x', kpoints%nkp_grid(3), ' k mesh: electrons in G minus N', &
             bs_env%spin_degeneracy*(SUM(weights(:, :, 0, 1, :))/REAL(kpoints%nkp, dp) + &
                                     REAL(n_lo - 1, dp)*bs_env%n_spin - &
                                     REAL(SUM(bs_env%n_electron(1:bs_env%n_spin)), dp)/bs_env%spin_degeneracy)
       END IF
+      IF (PRESENT(pair_weights)) CALL MOVE_ALLOC(pairs, pair_weights)
       DEALLOCATE (cell_weight, empty_at_k, group_end, n_equivalent, occupied_at_k, taus)
 
       CALL timestop(handle)

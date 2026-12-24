@@ -4256,6 +4256,77 @@ CONTAINS
    END SUBROUTINE heuristic_RI_regularization
 
 ! **************************************************************************************************
+!> \brief RPA and GW at zero electronic temperature when the indirect band gap of the SCF on the
+!>        k mesh is larger than 0.5 eV: the smearing of the SCF then only helps the SCF to converge,
+!>        and the algorithms at T = 0 are more robust than those at the electronic temperature.
+!>        With N = number of electrons / maximum occupation of a state and ε_1(k) <= ε_2(k) <= ...
+!>        the energies of all spin channels at k,
+!>
+!>          E_gap = min_k ε_N+1(k) - max_k ε_N(k);
+!>
+!>        a non-integer N (a partly filled band) or overlapping bands (E_gap <= 0) are a metal.
+!> \param bs_env ...
+! **************************************************************************************************
+   SUBROUTINE zero_temperature_for_large_scf_gap(bs_env)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+
+      REAL(KIND=dp), PARAMETER :: max_gap_finite_temperature = 0.5_dp
+
+      INTEGER                                            :: ikp, n_filled, n_kp, n_states, u
+      INTEGER, ALLOCATABLE                               :: order(:)
+      LOGICAL                                            :: is_metal
+      REAL(KIND=dp)                                      :: cbm, gap, n_filled_real, vbm
+      REAL(KIND=dp), ALLOCATABLE                         :: energies(:)
+
+      n_kp = bs_env%kpoints_G%nkp
+      n_states = bs_env%n_ao*bs_env%n_spin
+      n_filled_real = REAL(SUM(bs_env%n_electron(1:bs_env%n_spin)), dp)/bs_env%spin_degeneracy
+      n_filled = NINT(n_filled_real)
+      is_metal = ABS(n_filled_real - REAL(n_filled, dp)) > 0.01_dp .OR. n_filled >= n_states
+
+      gap = 0.0_dp
+      IF (.NOT. is_metal) THEN
+         ALLOCATE (energies(n_states), order(n_states))
+         vbm = -HUGE(1.0_dp)
+         cbm = HUGE(1.0_dp)
+         DO ikp = 1, n_kp
+            energies(:) = RESHAPE(bs_env%eigenval_scf(:, ikp, 1:bs_env%n_spin), [n_states])
+            CALL sort(energies, n_states, order)
+            vbm = MAX(vbm, energies(n_filled))
+            cbm = MIN(cbm, energies(n_filled + 1))
+         END DO
+         gap = cbm - vbm
+         is_metal = gap <= 0.0_dp
+         DEALLOCATE (energies, order)
+      END IF
+
+      IF (gap*evolt > max_gap_finite_temperature) bs_env%temperature = 0.0_dp
+
+      u = bs_env%unit_nr
+      IF (u > 0) THEN
+         WRITE (u, '(T2,A)') ''
+         IF (is_metal) THEN
+            WRITE (u, '(T2,A)') 'Partly filled or overlapping bands in the SCF (metal): '// &
+               'RPA and GW at the'
+            WRITE (u, '(T2,A)') 'electronic temperature of the Fermi-Dirac smearing of the SCF.'
+         ELSE
+            WRITE (u, '(T2,A,T61,F20.3)') 'Indirect band gap of the SCF on the k mesh (eV):', &
+               gap*evolt
+            IF (bs_env%temperature == 0.0_dp) THEN
+               WRITE (u, '(T2,A)') 'Band gap of the SCF above 0.5 eV: RPA and GW at zero '// &
+                  'electronic temperature,'
+               WRITE (u, '(T2,A)') 'not at the temperature of the Fermi-Dirac smearing of the SCF.'
+            ELSE
+               WRITE (u, '(T2,A)') 'Band gap of the SCF below 0.5 eV: RPA and GW at the '// &
+                  'electronic temperature'
+               WRITE (u, '(T2,A)') 'of the Fermi-Dirac smearing of the SCF.'
+            END IF
+         END IF
+      END IF
+
+   END SUBROUTINE zero_temperature_for_large_scf_gap
+
+! **************************************************************************************************
 !> \brief RPA and GW (grand potential, self-energy) at the electronic temperature k_B T of the
 !>        Fermi-Dirac smearing of the SCF for a metal or a band gap of the SCF below 0.5 eV (T = 0
 !>        otherwise, and for an SCF without Fermi-Dirac smearing), and the chemical potential μ
@@ -4275,10 +4346,15 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE                         :: occupation(:, :, :)
       TYPE(scf_control_type), POINTER                    :: scf_control
 
-      ! zero also for a large band gap of the SCF (zero_temperature_for_large_scf_gap)
       IF (bs_env%temperature == 0.0_dp) RETURN
 
       CALL timeset(routineN, handle)
+
+      CALL zero_temperature_for_large_scf_gap(bs_env)
+      IF (bs_env%temperature == 0.0_dp) THEN
+         CALL timestop(handle)
+         RETURN
+      END IF
 
       CALL get_qs_env(qs_env, scf_control=scf_control)
       IF (bs_env%n_spin == 2 .AND. smearing_separate_spin(scf_control%smear%fixed_mag_mom)) THEN

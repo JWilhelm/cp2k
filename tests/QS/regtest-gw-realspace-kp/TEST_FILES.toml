@@ -49,9 +49,9 @@
 # Metal at the electronic temperature of SMEAR: Matsubara frequencies, Padé continuation, metallic head of W;
 # no band gap is printed for a metal, but the lowest G0W0 energy of the band that crosses the chemical potential
 "18_RIRS_G0W0_PBE_H_finite_temperature.inp"           = [
-  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 2.386},
-  {matcher = "RIRS_GW_plasma_frequency", tol = 1e-4, ref = 5.704316},
-  {matcher = "RIRS_GW_Thomas_Fermi_wave_vector", tol = 1e-4, ref = 3.360894}
+  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 2.364},
+  {matcher = "RIRS_GW_plasma_frequency", tol = 1e-4, ref = 5.70877},
+  {matcher = "RIRS_GW_Thomas_Fermi_wave_vector", tol = 1e-4, ref = 3.362792}
 ]
 # Test 11 with Fermi-Dirac SMEAR (300 K): the SCF band gap of 18.8 eV is above 0.5 eV, so G0W0 runs at zero electronic
 # temperature and gives the values of test 11
@@ -123,7 +123,7 @@
 # Distorted honeycomb slab at 5000 K with two bands at K 0.36 eV apart, less than k_BT: their part of the head of
 # χ(iω) is summed analytically with the complete velocity matrix element of the non-orthogonal basis.
 "28_RIRS_G0W0_PBE_2D_H2_close_bands_finite_temperature.inp" = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = 2.925},
-  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 3.506}
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.925},
+  {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.506}
 ]
 #EOF

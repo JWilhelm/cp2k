@@ -450,6 +450,9 @@ CONTAINS
       DEALLOCATE (gwkp_env%eigenvalues_G)
       ALLOCATE (gwkp_env%eigenvalues_G, &
                 SOURCE=bs_env%eigenval_scf(:, 1:bs_env%kpoints_sigma_mesh%nkp, :))
+      IF (ALLOCATED(gwkp_env%sigma_mesh_band_weights)) THEN
+         CALL MOVE_ALLOC(gwkp_env%sigma_mesh_band_weights, gwkp_env%cell_averaged_band_weights)
+      END IF
       CALL collect_band_bloch_orbitals(bs_env, bs_env%cfm_mo_coeff_kp, gwkp_env%band_orbitals)
       CALL prepare_sigma_projection(bs_env, bs_env%para_env, gwkp_env%band_orbitals, gwkp_env%sigma_projection)
       CALL compute_Sigma_x_from_V(bs_env, gwkp_env)
