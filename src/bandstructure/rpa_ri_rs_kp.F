@@ -186,6 +186,10 @@ CONTAINS
       END IF
       gwkp_env => bs_env%gwkp_env
       gwkp_env%rpa_derivative = calc_forces
+      IF (ANY(bs_env%q_mesh_ratio /= 1) .AND. (calc_forces .OR. ALLOCATED(bs_env%valence_aos) .OR. &
+                                               ANY(bs_env%periodic == 0))) THEN
+         CPABORT("RI_RS_RPA: Q_MESH_RATIO works only for energies of bulk crystals")
+      END IF
 
       ! Z_lP(q) and ψ_nk(r_l)
       CALL prepare_ri_rs(bs_env, gwkp_env)

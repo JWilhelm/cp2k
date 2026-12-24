@@ -63,8 +63,10 @@ MODULE ri_rs_kp_types
       ! Keep the intermediates of the derivatives with respect to Z_lP, M and V (forces, stress)
       LOGICAL                                   :: keep_derivative_intermediates = .FALSE.
       ! Rank MOD(q,P) owns q; of ±q only q <= index_of_minus_q(q) is kept, in the local column
-      ! local_index_of_q(q)
+      ! local_index_of_q(q). Both are 0 for the points of the k mesh outside a coarser q mesh
       INTEGER, ALLOCATABLE                      :: index_of_minus_q(:), local_index_of_q(:)
+      ! Number N_q of points of the q mesh, q and -q both counted; nkp unless the q mesh is coarser
+      INTEGER                                   :: n_q = 0
       ! Index of q = 0 in the q mesh, 0 if q = 0 is not a mesh point (shifted q meshes)
       INTEGER                                   :: iq_zero = 0
       ! Cells R of the lattice transforms between the k mesh and real space, indexed (1:3, cell)

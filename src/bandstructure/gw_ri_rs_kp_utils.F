@@ -146,7 +146,8 @@ CONTAINS
       CALL ri_rs_kp_create(bs_env%ri_rs_kp, bs_env%ri_rs, bs_env%kpoints_scf_desymm, &
                            bs_env%nkp_scf_desymm, bs_env%auto_ri, bs_env%index_to_cell_3c, &
                            bs_env%fm_RI_RI%matrix_struct, bs_env%eps_filter, &
-                           bs_env%regularization_RI, gwkp_env%rpa_derivative)
+                           bs_env%regularization_RI, gwkp_env%rpa_derivative, &
+                           q_mesh_ratio=bs_env%q_mesh_ratio)
       IF (ALLOCATED(bs_env%valence_aos)) THEN
          ! all-electron GW: χ, W and Σᶜ from the orbitals projected onto the valence basis
          CALL bloch_orbitals_on_grid(bs_env%ri_rs_kp, &
@@ -334,7 +335,7 @@ CONTAINS
                IF (w_group_env%mepos == 0) THEN
                   gwkp_env%e_c_rpa = gwkp_env%e_c_rpa + MERGE(1.0_dp, 2.0_dp, bs_env%ri_rs_kp%index_of_minus_q(ikp) == ikp)* &
                                      bs_env%time_frequency_grid%frequency_weights(j_w)*rpa_integrand/ &
-                                     (8.0_dp*pi*REAL(nkp, dp))
+                                     (8.0_dp*pi*REAL(bs_env%ri_rs_kp%n_q, dp))
                END IF
             END IF
             DO q_group = 0, n_qgroups - 1

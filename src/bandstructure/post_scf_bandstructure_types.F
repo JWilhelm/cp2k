@@ -225,6 +225,9 @@ MODULE post_scf_bandstructure_types
       LOGICAL                                      :: gamma_point_W = .FALSE.
       REAL(KIND=dp), DIMENSION(3, 3)               :: hmat = -1.0_dp
 
+      ! RPA energy of metals: number of k points per q point along each reciprocal lattice vector
+      INTEGER                                      :: q_mesh_ratio(3) = 1
+
       ! imaginary time and frequency grids
       INTEGER                                      :: num_time_freq_points = -1, &
                                                       num_freq_points_fit = -1, &

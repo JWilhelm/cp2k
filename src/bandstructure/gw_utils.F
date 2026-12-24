@@ -458,6 +458,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_gw_input_parameters'
 
       INTEGER                                            :: handle, n_l
+      INTEGER, DIMENSION(:), POINTER                     :: q_mesh_ratio
       LOGICAL                                            :: cutoff_ri_explicit, do_evgw0
       REAL(KIND=dp), DIMENSION(:), POINTER               :: threshold_per_l
       TYPE(section_vals_type), POINTER                   :: auto_ri_sec, chi_sec, cohsex_sec, &
@@ -489,6 +490,10 @@ CONTAINS
       END SELECT
 
       CALL section_vals_val_get(chi_sec, "NUM_TIME_FREQ_POINTS", i_val=bs_env%num_time_freq_points)
+      IF (PRESENT(rpa_sec)) THEN
+         CALL section_vals_val_get(rpa_sec, "Q_MESH_RATIO", i_vals=q_mesh_ratio)
+         bs_env%q_mesh_ratio(:) = q_mesh_ratio
+      END IF
       CALL section_vals_val_get(chi_sec, "EPS_FILTER", r_val=bs_env%eps_filter)
       CALL section_vals_val_get(chi_sec, "REGULARIZATION_RI", r_val=bs_env%input_regularization_RI)
       CALL section_vals_val_get(chi_sec, "REGULARIZATION_MINIMAX", r_val=bs_env%input_regularization_minimax)

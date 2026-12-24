@@ -57,7 +57,7 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE ri_rs_kp_create(ri_rs_kp, ri_rs, kpoints, nkp, auto_ri, ao_image_cells, &
                               ri_matrix_struct, eps_filter, regularization_RI, derivatives, &
-                              qpoints)
+                              qpoints, q_mesh_ratio)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(ri_rs_env), INTENT(INOUT), TARGET             :: ri_rs
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -68,6 +68,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter, regularization_RI
       LOGICAL, INTENT(IN)                                :: derivatives
       TYPE(kpoint_type), OPTIONAL, POINTER               :: qpoints
+      INTEGER, INTENT(IN), OPTIONAL                      :: q_mesh_ratio(3)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ri_rs_kp_create'
 
@@ -139,6 +140,12 @@ CONTAINS
                                            ri_rs%ao_radius_factor*eps_filter, ri_rs%unit_nr)
       CALL setup_ri_rs_grid(ri_rs)
       CALL indices_of_minus_q(ri_rs_kp%qpoints%xkp(:, :nkp), ri_rs_kp%index_of_minus_q)
+      IF (PRESENT(q_mesh_ratio)) CALL omit_q_outside_coarse_mesh(ri_rs_kp%qpoints, q_mesh_ratio, &
+                                                                 ri_rs_kp%index_of_minus_q)
+      IF (ri_rs_kp%iq_zero > 0) THEN
+         IF (ri_rs_kp%index_of_minus_q(ri_rs_kp%iq_zero) == 0) ri_rs_kp%iq_zero = 0
+      END IF
+      ri_rs_kp%n_q = COUNT(ri_rs_kp%index_of_minus_q > 0)
       CALL local_index_of_q_points_of_rank(ri_rs_kp%index_of_minus_q, ri_rs%para_env%num_pe, &
                                            ri_rs_kp%local_index_of_q)
       CALL compute_Z_lP_q(ri_rs_kp, ri_rs%grid_points, ri_rs_kp%local_index_of_q, &
@@ -172,6 +179,38 @@ CONTAINS
          CPASSERT(index_of_minus_q(ikp) > 0)
       END DO
    END SUBROUTINE indices_of_minus_q
+
+! **************************************************************************************************
+!> \brief Coarser q mesh of M_i = N_i/r_i points along b_i inside the N1 x N2 x N3 mesh, whose points
+!>        are (n_i + s_i)/N_i with s_i = 0 (Γ-centred) or 1/2. The coarser mesh (n_i + t_i)/M_i avoids
+!>        q = 0 where it can: t_i = 1/2 for an even r_i, which needs s_i = 0, and t_i = s_i for an
+!>        odd r_i. The points of the N1 x N2 x N3 mesh outside it get index_of_minus_q = 0.
+!> \param qpoints the N1 x N2 x N3 mesh
+!> \param q_mesh_ratio r_i
+!> \param index_of_minus_q index of -q for every q, set to 0 for q outside the coarser mesh
+! **************************************************************************************************
+   SUBROUTINE omit_q_outside_coarse_mesh(qpoints, q_mesh_ratio, index_of_minus_q)
+      TYPE(kpoint_type), INTENT(IN)                      :: qpoints
+      INTEGER, INTENT(IN)                                :: q_mesh_ratio(3)
+      INTEGER, INTENT(INOUT)                             :: index_of_minus_q(:)
+
+      INTEGER                                            :: iq, n_coarse(3)
+      REAL(KIND=dp)                                      :: difference(3), shift(3)
+
+      IF (ANY(q_mesh_ratio < 1)) CPABORT("RI_RS_RPA: Q_MESH_RATIO needs positive integers")
+      IF (ANY(MODULO(qpoints%nkp_grid, q_mesh_ratio) /= 0)) THEN
+         CPABORT("RI_RS_RPA: the k mesh is not a multiple of Q_MESH_RATIO")
+      END IF
+      n_coarse(:) = qpoints%nkp_grid/q_mesh_ratio
+      shift(:) = MERGE(0.5_dp, REAL(qpoints%nkp_grid, dp)*qpoints%xkp(:, 1), MODULO(q_mesh_ratio, 2) == 0)
+      DO iq = 1, qpoints%nkp
+         difference(:) = REAL(n_coarse, dp)*qpoints%xkp(:, iq) - shift
+         IF (ANY(ABS(difference - ANINT(difference)) > eps_kpoint)) index_of_minus_q(iq) = 0
+      END DO
+      IF (COUNT(index_of_minus_q > 0) /= PRODUCT(n_coarse)) THEN
+         CPABORT("RI_RS_RPA: an even Q_MESH_RATIO needs a Gamma-centred k mesh")
+      END IF
+   END SUBROUTINE omit_q_outside_coarse_mesh
 
 ! **************************************************************************************************
 !> \brief Number representative q points in native order within each cyclic owner.

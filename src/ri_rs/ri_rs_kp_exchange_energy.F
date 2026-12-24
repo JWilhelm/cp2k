@@ -101,7 +101,8 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_exchange_energy_ri_rs'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: D_k(:, :, :)
-      INTEGER                                            :: handle, ispin, n_local, nkp
+      INTEGER                                            :: handle, ikp, ispin, n_local, nkp
+      INTEGER, ALLOCATABLE                               :: q_on_mesh(:)
       REAL(KIND=dp)                                      :: singular_weight
       REAL(KIND=dp), ALLOCATABLE                         :: D_R(:, :, :), V_R(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
@@ -143,9 +144,10 @@ CONTAINS
          IF (ri_rs_kp%ri_rs%unit_nr > 0) WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T55,2F13.6)') &
             'RI-RS-RPA| Electrons, weight W of the q -> 0 term:', n_electron, singular_weight
       END IF
+      q_on_mesh = PACK([(ikp, ikp=1, nkp)], ri_rs_kp%index_of_minus_q > 0)
       CALL add_exchange_energy_singular_correction(ri_rs_kp%ri_rs%cell%hmat, &
                                                    ri_rs_kp%ri_rs%cell%perd, &
-                                                   ri_rs_kp%qpoints%xkp(1:3, 1:nkp), &
+                                                   ri_rs_kp%qpoints%xkp(1:3, q_on_mesh), &
                                                    singular_weight, &
                                                    ri_rs_kp%ri_rs%unit_nr, e_exx)
 
@@ -246,6 +248,8 @@ CONTAINS
                                      ri_rs_kp%Z_lP_q, coulomb_q, 1, ri_rs_kp%ri_rs%para_env, &
                                      plan, V_ll_q)
       CALL X_ll_k_to_cells(V_ll_q, plan, values_R=V_R)
+      ! 1/N_k of the transform -> 1/N_q of a coarser q mesh
+      V_R(:, :, :) = REAL(ri_rs_kp%nkp, dp)/REAL(ri_rs_kp%n_q, dp)*V_R
 
    END SUBROUTINE coulomb_interaction_of_ll
 

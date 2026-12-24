@@ -427,7 +427,11 @@ CONTAINS
       !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC, 1) IF(SIZE(X_ll_k, 1) > 256) &
       !$OMP SHARED(X_ll_k, source) PRIVATE(i_input)
       DO i_input = 1, SIZE(source)
-         IF (source(i_input) /= i_input) X_ll_k(:, 1, i_input) = CONJG(X_ll_k(:, 1, source(i_input)))
+         IF (source(i_input) == 0) THEN
+            X_ll_k(:, 1, i_input) = z_zero
+         ELSE IF (source(i_input) /= i_input) THEN
+            X_ll_k(:, 1, i_input) = CONJG(X_ll_k(:, 1, source(i_input)))
+         END IF
       END DO
       !$OMP END PARALLEL DO
    END SUBROUTINE fill_conjugate_ll
@@ -729,6 +733,9 @@ CONTAINS
          CALL local_index_of_q_points_of_rank(index_of_minus_q, n_rank, plan%local_index_of_q)
          DO isource = 1, n_k
             ik = input_to_native(isource)
+            ! 0 for a q outside a coarser q mesh
+            plan%q_source(isource) = 0
+            IF (index_of_minus_q(ik) == 0) CYCLE
             plan%q_source(isource) = native_to_input(MIN(ik, index_of_minus_q(ik)))
          END DO
       END IF

@@ -28,7 +28,8 @@ MODULE input_cp2k_ri_rs
                                               section_create,&
                                               section_release,&
                                               section_type
-   USE input_val_types,                 ONLY: real_t
+   USE input_val_types,                 ONLY: integer_t,&
+                                              real_t
    USE kinds,                           ONLY: dp
    USE string_utilities,                ONLY: s2a
 !&>
@@ -578,6 +579,15 @@ CONTAINS
       CALL add_frozen_core_keywords(section)
 
       CALL add_restart_file_name_keyword(section, "RI_RS_RPA")
+
+      CALL keyword_create(keyword, __LOCATION__, name="Q_MESH_RATIO", &
+                          description="TEST: number of k-points per q-point along the three "// &
+                          "reciprocal lattice vectors. The k-point mesh divided by these numbers "// &
+                          "is the mesh of the momentum transfers q.", &
+                          usage="Q_MESH_RATIO 3 3 3", &
+                          n_var=3, type_of_var=integer_t, default_i_vals=[1, 1, 1])
+      CALL section_add_keyword(section, keyword)
+      CALL keyword_release(keyword)
 
       NULLIFY (subsection)
       CALL create_ri_rs_section(subsection)
