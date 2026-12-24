@@ -266,9 +266,9 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief With STANDARD or LANCZOS diagonalization and CHOLESKY OFF, the SCF removes combinations of
-!>        basis functions with an eigenvalue of the overlap matrix S(k) below SCF%EPS_EIGVAL. RPA sums over
-!>        all virtual orbitals and keeps these combinations. E^DFT - E^xc then belongs to fewer basis
-!>        functions than E^EXX + E_c^RPA, and the forces assume the orbitals of the SCF: abort.
+!>        basis functions with an eigenvalue of the overlap matrix S(k) below SCF%EPS_EIGVAL. RPA keeps
+!>        all combinations above 1e-12. If the SCF removed some of them, E^DFT - E^xc is computed with
+!>        fewer basis functions than E^EXX + E_c^RPA, and energy, forces and stress are wrong: abort.
 !> \param qs_env Quickstep environment containing the converged SCF state
 !> \param bs_env band-structure environment after the diagonalization of H(k)
 ! **************************************************************************************************

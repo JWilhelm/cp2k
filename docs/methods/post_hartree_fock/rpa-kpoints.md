@@ -274,11 +274,12 @@ the GitHub repository
   Energies, forces and the stress tensor are available, also for contracted basis functions with
   steep and diffuse exponents. Check the result with a second value of
   `SEPARATE_CORE_VALENCE_BASIS`.
-- **Nearly linearly dependent basis sets:** With standard diagonalization and `CHOLESKY OFF`, the
-  SCF removes combinations of basis functions whose eigenvalue of the overlap matrix is below
-  [EPS_EIGVAL](#CP2K_INPUT.FORCE_EVAL.DFT.SCF.EPS_EIGVAL). RI_RS_RPA needs them, because it sums
-  over all virtual orbitals, and stops with an error. Set `EPS_EIGVAL` to a smaller value, e.g.
-  1.0E-11. If the SCF then does not converge, use a basis set with fewer diffuse functions.
+- **Nearly linearly dependent basis sets:** With `STANDARD` or `LANCZOS` diagonalization and
+  `CHOLESKY OFF`, the SCF removes combinations of basis functions whose eigenvalue of the overlap
+  matrix is below [EPS_EIGVAL](#CP2K_INPUT.FORCE_EVAL.DFT.SCF.EPS_EIGVAL). RI_RS_RPA keeps all
+  combinations above 1.0E-12 and stops with an error if the SCF removed one of them. Set
+  `EPS_EIGVAL` below the value in the error message. If the SCF then does not converge, use a basis
+  set with fewer diffuse functions.
 
 ## Molecules and large cells without *k*-points
 
