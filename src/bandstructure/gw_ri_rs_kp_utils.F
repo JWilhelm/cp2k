@@ -193,7 +193,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_W0'
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: chi_k_w(:, :), coulomb_interaction(:, :), &
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: chi_k_w(:, :), &
+                                                            coulomb_interaction(:, :), &
                                                             MWM_k_w(:, :)
       INTEGER :: handle, i_batch, i_group_size, ikp, ikp_local, j_w, my_qgroup, n_qgroups, n_RI, &
          next_progress, nkp, nkp_local, q_group, q_owner, q_root
@@ -351,8 +352,8 @@ CONTAINS
                      IF (gwkp_env%rpa_derivative) THEN
                         chi_k_w(:, :) = chi_k_w*bs_env%time_frequency_grid%frequency_weights(j_w)/ &
                                         (8.0_dp*pi)
-                        CALL accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, chi_k_w, &
-                                                               coulomb_interaction)
+                        CALL accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, &
+                                                               chi_k_w, coulomb_interaction)
                      END IF
                      CALL add_hermitian_columns_to_real(chi_k_w, 1, n_RI, gwkp_env%W_PQ_tau(ikp_local)%values(:, :, j_w))
                   END IF
@@ -2898,10 +2899,8 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(IN)                       :: A_j(:, :)
       COMPLEX(KIND=dp), INTENT(INOUT)                    :: coulomb_interaction(:, :)
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: A_e(:), a_q(:), c_q(:), chi(:, :), &
-                                                            chi_U(:, :), M_A_e(:), M_u(:), &
-                                                            partial_product(:, :), &
-                                                            screened_coulomb(:, :), u_vector(:)
+      COMPLEX(KIND=dp), ALLOCATABLE :: A_e(:), a_q(:), c_q(:), chi(:, :), chi_U(:, :), M_A_e(:), &
+         M_u(:), partial_product(:, :), screened_coulomb(:, :), u_vector(:)
       INTEGER                                            :: i_RI, ikp_local, j, n_RI
       LOGICAL                                            :: neutralised
       REAL(KIND=dp)                                      :: q_multiplicity, weight
@@ -2933,7 +2932,8 @@ CONTAINS
             ! K = U f(λ) Uᴴ V U f(λ) Uᴴ
             IF (j_w == 1) THEN
                f_lambda(:) = regularized_inverse_eigenvalues( &
-                             bs_env%ri_rs_kp%metric_eigenvalues(:, ikp_local), bs_env%regularization_RI)
+                             bs_env%ri_rs_kp%metric_eigenvalues(:, ikp_local), &
+                             bs_env%regularization_RI)
                DO j = 1, n_RI
                   screened_coulomb(:, j) = f_lambda*V(:, j)*f_lambda(j)
                END DO
@@ -2978,8 +2978,8 @@ CONTAINS
             END DO
          END IF
       END ASSOCIATE
-      DEALLOCATE (chi, chi_U, screened_coulomb, partial_product, u_vector, A_e, f_lambda, a_q, c_q, &
-                  M_u, M_A_e)
+      DEALLOCATE (chi, chi_U, screened_coulomb, partial_product, u_vector, A_e, f_lambda, a_q, &
+                  c_q, M_u, M_A_e)
 
    END SUBROUTINE accumulate_metric_coulomb_adjoint
 

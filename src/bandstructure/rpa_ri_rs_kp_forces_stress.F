@@ -401,7 +401,8 @@ CONTAINS
       COMPLEX(KIND=dp), ALLOCATABLE                      :: ao_matrices(:, :, :), overlap(:, :), &
                                                             s_omega_s(:, :), s_times_c(:, :)
       INTEGER                                            :: handle, ikp_local, ikp_mesh, ikp_scf, &
-                                                            ispin, jkp_mesh, n_ao, nkp_scf, owner
+                                                            ikp_theta, ispin, jkp_mesh, n_ao, &
+                                                            nkp_scf, owner
       INTEGER, DIMENSION(2)                              :: kp_range
       REAL(KIND=dp)                                      :: n_k_times_weight, scale, shift(3)
       REAL(KIND=dp), DIMENSION(:), POINTER               :: wkp_scf
@@ -437,13 +438,16 @@ CONTAINS
             CALL cp_abort(__LOCATION__, &
                           "RI_RS_RPA forces: the SCF k-point weights are not those of a k mesh")
          END IF
+         ! Θ(k), Θ̃(k) are known for one k point of each pair k, -k (compute_rpa_theta); the AO
+         ! matrices at -k are the complex conjugates
+         ikp_theta = MIN(ikp_mesh, bs_env%ri_rs_kp%index_of_minus_q(ikp_mesh))
          ! cp_cfm_get_submatrix is collective; the rank of bs_env that owns the mesh k point
          ! computes S C Θ Cᴴ S and S C Θ̃ Cᴴ S and sends them to all ranks
-         CALL cp_cfm_get_submatrix(bs_env%cfm_s_kp(ikp_mesh), overlap)
-         owner = MODULO(ikp_mesh - 1, bs_env%para_env%num_pe)
+         CALL cp_cfm_get_submatrix(bs_env%cfm_s_kp(ikp_theta), overlap)
+         owner = MODULO(ikp_theta - 1, bs_env%para_env%num_pe)
          DO ispin = 1, bs_env%n_spin
             IF (bs_env%para_env%mepos == owner) THEN
-               ikp_local = (ikp_mesh - 1)/bs_env%para_env%num_pe + 1
+               ikp_local = (ikp_theta - 1)/bs_env%para_env%num_pe + 1
                CALL ZGEMM("N", "N", n_ao, n_ao, n_ao, z_one, overlap, n_ao, &
                           coefficients(:, :, ikp_local, ispin), n_ao, z_zero, s_times_c, n_ao)
                CALL similarity_transform(s_times_c, .FALSE., theta(:, :, ikp_local, ispin), &
@@ -457,6 +461,7 @@ CONTAINS
                   ao_matrices(:, :, 2) = ao_matrices(:, :, 2) - s_omega_s
                END IF
                ao_matrices(:, :, :) = scale*ao_matrices
+               IF (ikp_theta /= ikp_mesh) ao_matrices(:, :, :) = CONJG(ao_matrices)
             END IF
             CALL bs_env%para_env%bcast(ao_matrices, owner)
             IF (ikp_scf < kp_range(1) .OR. ikp_scf > kp_range(2)) CYCLE
