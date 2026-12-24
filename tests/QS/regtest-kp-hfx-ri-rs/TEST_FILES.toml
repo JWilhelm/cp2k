@@ -4,7 +4,8 @@
 # differences of the energy; 04 PBE0 Al with Fermi-Dirac smearing (metal), forces and stress;
 # 05 HSE06 HI with DFT%SOC PERTURBATIVE (HFX and the XWPBE kernel in the Z-vector equation), forces and stress;
 # 06 POTENTIAL_TYPE MIX_CL (a/r + b erf(w r)/r as in CAM-B3LYP), forces and stress; 07 HSE06 with the RI-RS grid and AUTO_RI basis of the
-# restart file of 01, band structure; 08 HF forces and stress with D_LP_COMPUTATION NUMERIC;
+# restart file of 01, band structure; 08 HF forces and stress with D_LP_COMPUTATION NUMERIC (direct
+# sum over the images of the atomic orbitals) and 11 with a large radius of the atomic orbitals (Fourier transform);
 # 09 HF HI with DFT%SOC PERTURBATIVE, forces and stress (Z-vector equation without an
 # exchange-correlation functional); 10 HF energy with AUTO_RI%REBUILD_INTERVAL 3 and
 # REBUILD_EPS_SCF_FACTOR (one rebuild of the AUTO_RI basis on the grid of the start)
@@ -46,3 +47,10 @@
   {matcher = "M031", tol = 1e-4, ref = -5179.09292}
 ]
 "10_RIRS_HF_Si_rebuild_auto_ri.inp"           = [{matcher = "M011", tol = 1e-8, ref = -7.581898053}]
+"11_RIRS_HF_Si_numeric_dlp_fourier_forces_stress.inp" = [
+  {matcher = "M011", tol = 1e-8, ref = -7.574020297},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00941598431},
+  {matcher = "M031", tol = 1e-4, ref = -168443.092}
+]
+# Fourier transform with diffuse orbitals in a small cell: too few lattice translations change the energy by 3E-4 Ha
+"12_RIRS_HF_He_numeric_dlp_fourier_diffuse.inp"       = [{matcher = "M011", tol = 1e-7, ref = -2.448436424764}]
