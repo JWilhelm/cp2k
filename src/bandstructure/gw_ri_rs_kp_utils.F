@@ -98,7 +98,6 @@ MODULE gw_ri_rs_kp_utils
              compute_sigma_c_from_w_pq, &
              prepare_ri_rs, &
              release_gw_work, &
-             sum_of_squared_occupations, &
              f_one_minus_f_and_derivative, &
              start_time_loop_progress, &
              count_time_loop_k_points, &
@@ -1582,30 +1581,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE exchange_of_steep_functions_for_forces
-
-! **************************************************************************************************
-!> \brief (s/N_k) Σ_σ Σ_nk f_nk², the prefactor of the 1/q² term of the E^EXX integrand (from the
-!>        pair densities |ψ_nk|², weighted f_nk²). At T = 0 the number of electrons.
-!> \param bs_env ...
-!> \return (s/N_k) Σ_σ Σ_nk f_nk²
-! **************************************************************************************************
-   FUNCTION sum_of_squared_occupations(bs_env) RESULT(occupation_sum)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      REAL(KIND=dp)                                      :: occupation_sum
-
-      INTEGER                                            :: ispin
-
-      occupation_sum = 0.0_dp
-      DO ispin = 1, bs_env%n_spin
-         ASSOCIATE (eigenvalues => bs_env%eigenval_scf(:, 1:bs_env%nkp_scf_desymm, ispin))
-            occupation_sum = occupation_sum + &
-                             SUM(orbital_occupation(eigenvalues - bs_env%e_fermi(ispin), &
-                                                    bs_env%temperature)**2)
-         END ASSOCIATE
-      END DO
-      occupation_sum = bs_env%spin_degeneracy*occupation_sum/REAL(bs_env%nkp_scf_desymm, dp)
-
-   END FUNCTION sum_of_squared_occupations
 
 ! **************************************************************************************************
 !> \brief Form Σc with one owner per unordered (r_l, r_l') through both lattice FFTs.
