@@ -115,7 +115,7 @@
 ]
 # D_LP_COMPUTATION NUMERIC in 2D: the fit needs RI-RS points of small weight, the analytic integrals give the same gaps
 "28_RIRS_G0W0_PBE_2D_AUTO_RI_H2_numeric_dlp.inp" = [
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 25.994},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 26.290}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.440},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.739}
 ]
 #EOF

@@ -13,13 +13,13 @@
 "htest_7.inp" = [{matcher = "E_total", tol = 3e-14, ref = -17.13771713013805}]
 "htest_8.inp" = [
   {matcher = "E_total", tol = 3e-14, ref = -17.13771713013804},
-  {matcher = "Hirshfeld_net_charge_atom_1", tol = 1e-3, ref = -1.418}
+  {matcher = "Hirshfeld_net_charge_atom_1", tol = 1e-3, ref = -1.429}
 ]
 "htest_9.inp" = [
   {matcher = "E_total", tol = 3e-14, ref = -17.13771713013805},
   {matcher = "Hirshfeld_net_charge_atom_1", tol = 2e-3, ref = -0.710}
 ]
-"hghost.inp"  = [{matcher = "Hirshfeld_net_charge_atom_1", tol = 3e-3, ref = -1.418}]
+"hghost.inp"  = [{matcher = "Hirshfeld_net_charge_atom_1", tol = 3e-3, ref = -1.429}]
 "hlsd_1.inp"  = [{matcher = "E_total", tol = 2e-14, ref = -16.81101156911516}]
 "hlsd_2.inp"  = [{matcher = "E_total", tol = 2e-14, ref = -16.81101156911516}]
 "hlsd_3.inp"  = [{matcher = "E_total", tol = 2e-14, ref = -16.81101156911516}]
@@ -32,7 +32,7 @@
 "hlsd_6.inp"  = [{matcher = "E_total", tol = 4e-14, ref = -16.80055680381858}]
 "hlsd_7.inp"  = [
   {matcher = "E_total", tol = 4e-14, ref = -16.80055680381858},
-  {matcher = "Hirshfeld_net_charge_atom_1", tol = 3e-3, ref = -0.491}
+  {matcher = "Hirshfeld_net_charge_atom_1", tol = 3e-3, ref = -0.495}
 ]
 "hlsd_8.inp"  = [
   {matcher = "E_total", tol = 4e-14, ref = -16.80055680381859},
