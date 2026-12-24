@@ -140,7 +140,8 @@ CONTAINS
 !> \param part ...
 !> \param is_fixed ...
 !> \param vcom ...
-!> \param ecom ...
+!> \param ecom kinetic energy of the center of mass along the directions with conserved momentum,
+!>             i.e. the directions along which no atom is fixed
 !> \par History
 !>      2007-11-6: created
 !> \author Toon Verstraelen <Toon.Verstraelen@gmail.com>
@@ -152,6 +153,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ecom
 
       INTEGER                                            :: i
+      LOGICAL, DIMENSION(3)                              :: momentum_is_conserved
       REAL(KIND=dp)                                      :: denom, mass
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind
 
@@ -172,7 +174,16 @@ CONTAINS
       END DO
       vcom = vcom/denom
       IF (PRESENT(ecom)) THEN
-         ecom = 0.5_dp*denom*SUM(vcom*vcom)
+         momentum_is_conserved(1) = .NOT. ANY(is_fixed == use_perd_x .OR. &
+                                              is_fixed == use_perd_xy .OR. &
+                                              is_fixed == use_perd_xz .OR. is_fixed == use_perd_xyz)
+         momentum_is_conserved(2) = .NOT. ANY(is_fixed == use_perd_y .OR. &
+                                              is_fixed == use_perd_xy .OR. &
+                                              is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
+         momentum_is_conserved(3) = .NOT. ANY(is_fixed == use_perd_z .OR. &
+                                              is_fixed == use_perd_xz .OR. &
+                                              is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
+         ecom = 0.5_dp*denom*SUM(vcom*vcom, MASK=momentum_is_conserved)
       END IF
 
    END SUBROUTINE compute_vcom
@@ -1324,15 +1335,17 @@ CONTAINS
       TYPE(md_environment_type), POINTER                 :: md_env
       INTEGER, DIMENSION(:), INTENT(INOUT)               :: is_fixed
 
+      LOGICAL                                            :: only_one_atom_moves
       REAL(KIND=dp)                                      :: ekin
       REAL(KIND=dp), DIMENSION(3)                        :: rcom, vang, vcom
       TYPE(cell_type), POINTER                           :: cell
 
       NULLIFY (cell)
 
-      ! Subtract the vcom
+      ! Subtract the vcom, but not if this is the velocity of the only atom that moves
+      only_one_atom_moves = ANY(is_fixed == use_perd_xyz) .AND. COUNT(is_fixed /= use_perd_xyz) == 1
       CALL compute_vcom(part, is_fixed, vcom)
-      CALL subtract_vcom(part, is_fixed, vcom)
+      IF (.NOT. only_one_atom_moves) CALL subtract_vcom(part, is_fixed, vcom)
       ! If requested and the system is not periodic, subtract the angular velocity
       CALL force_env_get(force_env, cell=cell)
       IF (SUM(cell%perd(1:3)) == 0 .AND. simpar%angvel_zero) THEN
