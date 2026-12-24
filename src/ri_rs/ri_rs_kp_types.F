@@ -13,7 +13,9 @@
 ! **************************************************************************************************
 MODULE ri_rs_kp_types
    USE auto_ri_types,                   ONLY: auto_ri_type
-   USE basis_set_types,                 ONLY: gto_basis_set_type
+   USE basis_set_types,                 ONLY: gto_basis_set_p_type,&
+                                              gto_basis_set_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
@@ -27,6 +29,7 @@ MODULE ri_rs_kp_types
    USE kpoint_types,                    ONLY: kpoint_release,&
                                               kpoint_type
    USE local_gemm_api,                  ONLY: local_gemm_pool_type
+   USE message_passing,                 ONLY: mp_para_env_type
    USE ri_rs_types,                     ONLY: ri_rs_env
 #include "../base/base_uses.f90"
 
@@ -37,7 +40,7 @@ MODULE ri_rs_kp_types
 
    PUBLIC :: analytic_pair_type, pair_slot_type, ao_image_type, ao_images_type, &
              X_ll_fft_batch_type, X_ll_fft_type, ll_segment_type, radial_interpolation_type, &
-             ri_matrix_of_q_type, &
+             ri_matrix_of_q_type, one_centre_expansion_type, steep_exchange_type, &
              ri_rs_kp_type, space_group_type, d_lP_quadrature_grid_type, d_lP_fft_type, &
              ri_rs_kp_release, ri_rs_translation_map_type, X_ll_fft_release
 
@@ -300,6 +303,61 @@ MODULE ri_rs_kp_types
       TYPE(ao_images_type), ALLOCATABLE :: images_of_block(:)
       COMPLEX(KIND=dp), ALLOCATABLE   :: X(:, :, :)
    END TYPE d_lP_fft_type
+
+   ! Expansion of the AO functions in local functions u_lp(r) Y_lm around one atom
+   ! (one_centre_expansion_of_ao_functions)
+   TYPE one_centre_expansion_type
+      ! radial grid r_i, K_L(r_i, r_j), ∫ Y_a Y_b Y_LM dΩ, and the radial basis u_lp(r_i) with the
+      ! number of its functions of every l
+      REAL(KIND=dp), ALLOCATABLE                :: radius(:), coulomb_kernel(:, :, :), &
+                                                   gaunt(:, :, :), radial_basis(:, :, :)
+      INTEGER, ALLOCATABLE                      :: n_rad(:)
+      ! coefficients (local function, function) of the steep functions of the atom and, with the
+      ! cells R of this rank as last index, of the diffuse functions
+      INTEGER, ALLOCATABLE                      :: used_cells(:)
+      REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
+      ! points r_i r̂_a + R_A of the atom grid, index (i-1) n_angular + a, 4π w_a Y_lm(r̂_a), and
+      ! the first radial shell needed per cell of ao_image_cells, zero for unused cells
+      REAL(KIND=dp), ALLOCATABLE                :: grid_points(:, :), y_lm_weighted(:, :)
+      INTEGER, ALLOCATABLE                      :: first_shell(:)
+   END TYPE one_centre_expansion_type
+
+   ! All-electron exchange with k-points (ri_rs_kp_steep_exchange.F): every AO function is split
+   ! exactly, ϕ_μ = v_μ + h_μ, into a diffuse part v_μ (basis_set_AO of ri_rs, on the RI-RS grid)
+   ! and a steep part h_μ (basis_set_AO_steep). References to data of the caller, never released
+   ! here.
+   TYPE steep_exchange_type
+      ! Fit coefficients Z_lP(q), q mesh, AO images, and the RI-RS grid, atoms and cell
+      TYPE(ri_rs_kp_type), POINTER              :: ri_rs_kp => NULL()
+      TYPE(ri_rs_env), POINTER                  :: ri_rs => NULL()
+      TYPE(mp_para_env_type), POINTER           :: para_env => NULL()
+      TYPE(gto_basis_set_p_type), POINTER       :: basis_set_AO_steep(:) => NULL()
+      ! AO functions μ of the i-th diffuse and of the i-th steep part; first and last AO function μ
+      ! of each atom
+      INTEGER, POINTER                          :: valence_aos(:) => NULL(), steep_aos(:) => NULL(), &
+                                                   i_ao_start_from_atom(:) => NULL(), &
+                                                   i_ao_end_from_atom(:) => NULL()
+      ! Orbital coefficients C_μn(k), indexed (k, spin), and number of occupied bands of each spin
+      TYPE(cp_cfm_type), POINTER                :: cfm_mo_coeff_kp(:, :) => NULL()
+      INTEGER, POINTER                          :: n_occ(:) => NULL()
+      ! k in units of the reciprocal lattice vectors: the k mesh N₁ x N₂ x N₃ of the density matrix
+      ! first, then the k points of a band structure
+      REAL(KIND=dp), POINTER                    :: xkp(:, :) => NULL()
+      INTEGER                                   :: mesh(3) = 0, nkp = 0
+      INTEGER                                   :: n_ao = 0, n_ao_images = 0, n_spin = 0, &
+                                                   unit_nr = -1
+      ! s of the energy E = s/2 Σ_kn Σˣ_nn(k)/N_k: the spin degeneracy; for Hartree-Fock forces also
+      ! the fraction of exact exchange, the ADMM scaling and the weight (2 or -1) of the part of a
+      ! density matrix with negative eigenvalues
+      REAL(KIND=dp)                             :: exchange_prefactor = 0.0_dp, temperature = 0.0_dp
+      ! interaction a/r + b erf(ω r)/r: a, b and ω
+      REAL(KIND=dp)                             :: scale_coulomb = 1.0_dp, &
+                                                   scale_long_range = 0.0_dp, &
+                                                   omega_long_range = 0.0_dp
+      ! Expansion around every atom, computed in the first step and kept for the next SCF steps of
+      ! the geometry; not associated: computed in every call
+      TYPE(one_centre_expansion_type), POINTER  :: one_centre_expansions(:) => NULL()
+   END TYPE steep_exchange_type
 
 CONTAINS
 

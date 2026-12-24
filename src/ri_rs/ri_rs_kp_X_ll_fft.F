@@ -63,8 +63,8 @@ MODULE ri_rs_kp_X_ll_fft
              X_ll_k_to_cells, columns_per_mpi_batch, X_ll_fft_create, project_ri_matrix_to_X_ll, &
              project_X_ll_to_ri_basis, unpack_ll_columns, ri_columns_per_batch, &
              X_ll_fft_batch_bytes, ll_indices, image_weights_of_ll, ll_images_at_k_points, &
-             X_ll_at_q_from_shortest_images, X_ll_at_shortest_images_only, find_shortest_images, &
-             supercell_lattice_vectors, fill_conjugate_ll, mpi_batches_of_ll, pack_ll_columns, &
+             X_ll_at_q_from_shortest_images, X_ll_at_shortest_images_only, &
+             supercell_images_of_cell, fill_conjugate_ll, mpi_batches_of_ll, pack_ll_columns, &
              send_receive_ll_batch
 
    ! RI columns per column_batch of the projection of (r_l, r_l') onto the RI basis
@@ -2238,6 +2238,47 @@ CONTAINS
       inscribed_radius = 0.5_dp*MINVAL(image_lengths, MASK=image_lengths > 0.0_dp)
 
    END SUBROUTINE supercell_lattice_vectors
+
+! **************************************************************************************************
+!> \brief Cartesian lattice vectors at which the zone integral of the Γ correction is taken for a
+!> cell R of the Born-von Karman supercell of the k mesh. The mesh sum and G(R) are periodic in the
+!> supercell, the zone integral is not. The cell is represented by its shortest images
+!> R + N L, which lie in the Wigner-Seitz supercell; cells on its boundary (always on even meshes)
+!> share their weight equally among all shortest images, so the correction keeps the point
+!> symmetry of the crystal and does not depend on the choice of the cell vectors.
+!> \param hmat lattice vectors a₁, a₂, a₃ as columns
+!> \param periodic 1 in the periodic directions, 0 else
+!> \param nkp_grid size of the k mesh
+!> \param cell integer lattice vector R of the cell
+!> \param cell_images Cartesian R + N L of the images
+!> \param cell_image_weight share of each image in the cell
+! **************************************************************************************************
+   SUBROUTINE supercell_images_of_cell(hmat, periodic, nkp_grid, cell, cell_images, &
+                                       cell_image_weight)
+      REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
+      INTEGER, INTENT(IN)                                :: periodic(3), nkp_grid(3), cell(3)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_images(:, :)
+      REAL(KIND=dp), INTENT(OUT)                         :: cell_image_weight
+
+      INTEGER                                            :: i_dim
+      INTEGER, ALLOCATABLE                               :: image_cells(:, :)
+      LOGICAL, ALLOCATABLE                               :: is_shortest(:)
+      REAL(KIND=dp)                                      :: inscribed_radius, r(3)
+      REAL(KIND=dp), ALLOCATABLE                         :: image_vectors(:, :)
+
+      r(:) = MATMUL(hmat, REAL(cell, dp))
+      CALL supercell_lattice_vectors(nkp_grid, hmat, periodic, NORM2(r), &
+                                     image_cells, &
+                                     image_vectors, inscribed_radius)
+      ALLOCATE (is_shortest(SIZE(image_vectors, 2)))
+      CALL find_shortest_images(-r, image_vectors, is_shortest)
+      ALLOCATE (cell_images(3, COUNT(is_shortest)))
+      DO i_dim = 1, 3
+         cell_images(i_dim, :) = r(i_dim) + PACK(image_vectors(i_dim, :), is_shortest)
+      END DO
+      cell_image_weight = 1.0_dp/REAL(COUNT(is_shortest), dp)
+      DEALLOCATE (image_cells, image_vectors, is_shortest)
+   END SUBROUTINE supercell_images_of_cell
 
 ! **************************************************************************************************
 !> \brief Order of the k or q points in the exchange of add_ll_matrices_times_vectors:

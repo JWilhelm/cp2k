@@ -99,10 +99,10 @@ MODULE gw_ri_rs_kp_q0_corr
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE ri_rs_api,                       ONLY: &
         X_ll_fft_type, budget_after_reserve, cells_of_k_mesh, charges_of_ri_functions, &
-        complex_bytes, eps_equal_image_length, find_shortest_images, index_of_cell_of_k_mesh, &
+        complex_bytes, eps_equal_image_length, index_of_cell_of_k_mesh, &
         ll_indices, local_complex_power, mo_coefficients_of_rank, real_bytes, &
         regularized_inverse_eigenvalues, regularized_metric_inverse, ri_2c_integrals_cells_to_q, &
-        ri_2c_integrals_of_all_cells, rows_of_rank, supercell_lattice_vectors
+        ri_2c_integrals_of_all_cells, rows_of_rank, supercell_images_of_cell
    USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 
@@ -113,7 +113,7 @@ MODULE gw_ri_rs_kp_q0_corr
 
    PUBLIC :: add_gamma_corr_ll, gamma_point_correction, prepare_ri_rs_gamma_correction, &
              gamma_value_from_shell_average, q_mesh_and_gamma_shell_weights, &
-             singular_head_cell_coefficients, ri_metric_head_zero, supercell_images_of_cell
+             singular_head_cell_coefficients, ri_metric_head_zero
 
    INTEGER, PARAMETER :: gamma_reduce_elements = INT(32.0_dp*1024.0_dp**2/complex_bytes)
    ! smallest and largest number of sub-cubes along an edge of a cube of the adaptive k mesh of the
@@ -1205,7 +1205,7 @@ CONTAINS
       q_max = SQRT(gaussian_cutoff/alpha)
       ALLOCATE (coefficients(SIZE(cells, 2)), SOURCE=z_zero)
       DO icell = bs_env%para_env%mepos + 1, SIZE(cells, 2), bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env, mesh%nkp_grid, cells(:, icell), cell_images, &
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, mesh%nkp_grid, cells(:, icell), cell_images, &
                                        cell_image_weight)
          distance = NORM2(cell_images(:, 1))
          IF (is_slab) THEN
@@ -1463,7 +1463,7 @@ CONTAINS
          ALLOCATE (zone_integral%wing_cartesian, SOURCE=model%wing_cartesian)
       ELSE
          DO i_cell = bs_env%para_env%mepos + 1, n_cells, bs_env%para_env%num_pe
-            CALL supercell_images_of_cell(bs_env, bs_env%nkp_grid_chi_eps_W_orig, &
+            CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%nkp_grid_chi_eps_W_orig, &
                                           cells(:, i_cell), &
                                           cell_images, cell_image_weight)
             DO i_cell_image = 1, SIZE(cell_images, 2)
@@ -1712,7 +1712,7 @@ CONTAINS
          !$OMP DO
          DO i_local = 1, n_local
             i_cell = bs_env%para_env%mepos + 1 + (i_local - 1)*bs_env%para_env%num_pe
-            CALL supercell_images_of_cell(bs_env, bs_env%kpoints_sigma_mesh%nkp_grid, &
+            CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%kpoints_sigma_mesh%nkp_grid, &
                                           cells(:, i_cell), &
                                           cell_images, cell_image_weight)
             phase_of_cell(:, i_local) = z_zero
@@ -1750,45 +1750,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE slab_zone_integral_of_model
-
-! **************************************************************************************************
-!> \brief Cartesian lattice vectors at which the zone integral of the Γ correction is taken for a
-!> cell R of the Born-von Karman supercell of the k mesh. The mesh sum and G(R) are periodic in the
-!> supercell, the zone integral is not. The cell is represented by its shortest images
-!> R + N L, which lie in the Wigner-Seitz supercell; cells on its boundary (always on even meshes)
-!> share their weight equally among all shortest images, so the correction keeps the point
-!> symmetry of the crystal and does not depend on the choice of the cell vectors.
-!> \param bs_env ...
-!> \param nkp_grid size of the k mesh
-!> \param cell integer lattice vector R of the cell
-!> \param cell_images Cartesian R + N L of the images
-!> \param cell_image_weight share of each image in the cell
-! **************************************************************************************************
-   SUBROUTINE supercell_images_of_cell(bs_env, nkp_grid, cell, cell_images, cell_image_weight)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      INTEGER, INTENT(IN)                                :: nkp_grid(3), cell(3)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_images(:, :)
-      REAL(KIND=dp), INTENT(OUT)                         :: cell_image_weight
-
-      INTEGER                                            :: i_dim
-      INTEGER, ALLOCATABLE                               :: image_cells(:, :)
-      LOGICAL, ALLOCATABLE                               :: is_shortest(:)
-      REAL(KIND=dp)                                      :: inscribed_radius, r(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: image_vectors(:, :)
-
-      r(:) = MATMUL(bs_env%hmat, REAL(cell, dp))
-      CALL supercell_lattice_vectors(nkp_grid, bs_env%hmat, bs_env%periodic, NORM2(r), &
-                                     image_cells, &
-                                     image_vectors, inscribed_radius)
-      ALLOCATE (is_shortest(SIZE(image_vectors, 2)))
-      CALL find_shortest_images(-r, image_vectors, is_shortest)
-      ALLOCATE (cell_images(3, COUNT(is_shortest)))
-      DO i_dim = 1, 3
-         cell_images(i_dim, :) = r(i_dim) + PACK(image_vectors(i_dim, :), is_shortest)
-      END DO
-      cell_image_weight = 1.0_dp/REAL(COUNT(is_shortest), dp)
-      DEALLOCATE (image_cells, image_vectors, is_shortest)
-   END SUBROUTINE supercell_images_of_cell
 
 ! **************************************************************************************************
 !> \brief Transform cached response and solve (I+F^H Z^H B Z F) X = F^H Z^H E.

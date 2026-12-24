@@ -35,11 +35,6 @@ MODULE gw_ri_rs_kp_utils
                                               q_mesh_and_gamma_shell_weights,&
                                               ri_metric_head_zero,&
                                               singular_head_cell_coefficients
-   USE gw_ri_rs_kp_sigma_x_steep_terms, ONLY: add_sigma_x_of_steep_functions,&
-                                              compensation_potential_adjoint,&
-                                              coulomb_of_ri_functions_and_compensation_gaussians,&
-                                              coulomb_potential_at_grid_points,&
-                                              exchange_grid_blocks_and_columns
    USE gw_ri_rs_kp_types,               ONLY: gwkp_type,&
                                               sigma_projection_type
    USE input_constants,                 ONLY: G0W0,&
@@ -75,10 +70,13 @@ MODULE gw_ri_rs_kp_utils
         G_ll_minus_k_from_conjugate_G_ll_k, X_ll_at_q_from_shortest_images, &
         X_ll_at_shortest_images_only, X_ll_fft_batch_bytes, X_ll_fft_create, X_ll_fft_execute, &
         X_ll_fft_release, X_ll_fft_type, X_ll_k_to_cells, add_hermitian_columns_to_real, &
-        ao_image_values_on_grid, bloch_orbitals_on_grid, budget_after_reserve, bytes_per_GB, &
-        cells_of_k_mesh, columns_per_mpi_batch, complex_bytes, compute_G_ll_k_from_MOs, &
+        add_sigma_x_of_steep_functions, ao_image_values_on_grid, bloch_orbitals_on_grid, budget_after_reserve, bytes_per_GB, &
+        cells_of_k_mesh, columns_per_mpi_batch, compensation_potential_adjoint, &
+        complex_bytes, compute_G_ll_k_from_MOs, &
         compute_K_q_from_metric_and_coulomb, compute_metric_inverse_at_q_zero, &
-        coulomb_matrix_from_K_q, hermitian_columns_from_real, image_weights_of_ll, &
+        coulomb_matrix_from_K_q, coulomb_of_ri_functions_and_compensation_gaussians, &
+        coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
+        hermitian_columns_from_real, image_weights_of_ll, &
         index_of_cell_of_k_mesh, library_bytes, ll_batch_cols, ll_images_at_k_points, &
         ll_images_batch, mesh_points_in_exchange_order, mo_coefficients_of_rank, &
         neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, &
@@ -174,17 +172,30 @@ CONTAINS
                            q_near_gamma=gwkp_env%q_near_gamma, &
                            q_only_coulomb=bs_env%kpoints_G%xkp(:, bs_env%nkp_scf_desymm + 1:))
       IF (ALLOCATED(bs_env%valence_aos)) THEN
+         bs_env%steep_exchange%ri_rs_kp => bs_env%ri_rs_kp
+         bs_env%steep_exchange%ri_rs => bs_env%ri_rs_kp%ri_rs
+         bs_env%steep_exchange%para_env => bs_env%para_env
+         bs_env%steep_exchange%basis_set_AO_steep => bs_env%basis_set_AO_steep
+         bs_env%steep_exchange%valence_aos => bs_env%valence_aos
+         bs_env%steep_exchange%steep_aos => bs_env%steep_aos
+         bs_env%steep_exchange%i_ao_start_from_atom => bs_env%i_ao_start_from_atom
+         bs_env%steep_exchange%i_ao_end_from_atom => bs_env%i_ao_end_from_atom
+         bs_env%steep_exchange%cfm_mo_coeff_kp => bs_env%cfm_mo_coeff_kp
+         bs_env%steep_exchange%n_occ => bs_env%n_occ
+         bs_env%steep_exchange%xkp => bs_env%kpoints_DOS%xkp
+         bs_env%steep_exchange%mesh(:) = bs_env%kpoints_scf_desymm%nkp_grid
+         bs_env%steep_exchange%nkp = bs_env%kpoints_DOS%nkp
+         bs_env%steep_exchange%n_ao = bs_env%n_ao
+         bs_env%steep_exchange%n_ao_images = bs_env%nimages_3c
+         bs_env%steep_exchange%n_spin = bs_env%n_spin
+         bs_env%steep_exchange%unit_nr = bs_env%unit_nr
+         bs_env%steep_exchange%exchange_prefactor = bs_env%spin_degeneracy
+         bs_env%steep_exchange%temperature = bs_env%temperature
          ! all-electron GW: χ, W and Σᶜ from the orbitals projected onto the valence basis
          CALL bloch_orbitals_on_grid(bs_env%ri_rs_kp, &
                                      bs_env%cfm_mo_coeff_kp_valence(1:bs_env%nkp_scf_desymm, :), &
                                      gwkp_env%psi_lm_k, bs_env%valence_aos)
          IF (gwkp_env%rpa_derivative) THEN
-            ! the functions of a set with steep and diffuse exponents are in both index lists
-            IF (SIZE(bs_env%valence_aos) + SIZE(bs_env%steep_aos) > bs_env%n_ao) THEN
-               CALL cp_abort(__LOCATION__, &
-                             "RI_RS_RPA forces and stress are not implemented for basis sets "// &
-                             "with steep and diffuse exponents in the same set")
-            END IF
             CALL bloch_orbitals_on_grid(bs_env%ri_rs_kp, &
                                         bs_env%cfm_mo_coeff_kp(1:bs_env%nkp_scf_desymm, :), &
                                         gwkp_env%psi_valence_rows_lm_k, bs_env%valence_aos)
@@ -1158,7 +1169,7 @@ CONTAINS
       DEALLOCATE (M_zero_inv)
       ! frozen core: (φ_P|v|g_c)(q) of the compensation Gaussians, turned into fit coefficients
       IF (ALLOCATED(bs_env%valence_aos)) THEN
-         CALL coulomb_of_ri_functions_and_compensation_gaussians(bs_env, qs_env, &
+         CALL coulomb_of_ri_functions_and_compensation_gaussians(bs_env%steep_exchange, qs_env, &
                                                                  gwkp_env%compensation_potential_fit)
       END IF
       gwkp_env%full_slab_coulomb_at_q_zero = bs_env%do_gw .AND. slab_without_frozen_core
@@ -1604,15 +1615,16 @@ CONTAINS
       ! all-electron GW: the terms with a steep function in a pair density; their compensation
       ! Gaussians ĝ interact with the valence pair densities through the RI-RS Coulomb potential
       IF (with_core_functions) THEN
-         CALL coulomb_potential_at_grid_points(bs_env, gwkp_env%compensation_potential_fit, &
+         CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, &
+                                               gwkp_env%compensation_potential_fit, &
                                                first_own_point, potential_of_compensation)
          DEALLOCATE (gwkp_env%compensation_potential_fit)
       END IF
       DEALLOCATE (coulomb_q, cell_active, head_cell_coefficient)
       CALL bs_env%para_env%sum(gwkp_env%sigma_x_bands)
       IF (with_core_functions) THEN
-         CALL add_sigma_x_of_steep_functions(bs_env, potential_of_compensation, first_own_point, &
-                                             gwkp_env%sigma_x_bands)
+         CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, &
+                                             first_own_point, gwkp_env%sigma_x_bands)
       END IF
 
       CALL timestop(handle)
@@ -1658,7 +1670,8 @@ CONTAINS
 
       env => bs_env%para_env
       nkp = bs_env%nkp_scf_desymm
-      CALL coulomb_potential_at_grid_points(bs_env, gwkp_env%compensation_potential_fit, &
+      CALL coulomb_potential_at_grid_points(bs_env%steep_exchange, &
+                                            gwkp_env%compensation_potential_fit, &
                                             first_own_point, potential_of_compensation)
       ALLOCATE (sigma_x_bands(bs_env%n_ao, bs_env%nkp_bs_and_DOS, bs_env%n_spin), SOURCE=0.0_dp)
       ALLOCATE (xi_own(SIZE(potential_of_compensation, 1), SIZE(bs_env%valence_aos), nkp, bs_env%n_spin), &
@@ -1667,9 +1680,9 @@ CONTAINS
       potential_adjoint(:, :, :) = z_zero
       dE_dR(:, :) = 0.0_dp
       virial(:, :) = 0.0_dp
-      CALL add_sigma_x_of_steep_functions(bs_env, potential_of_compensation, first_own_point, &
-                                          sigma_x_bands, one_body_mo, virial, dE_dR, &
-                                          xi_own, potential_adjoint)
+      CALL add_sigma_x_of_steep_functions(bs_env%steep_exchange, potential_of_compensation, &
+                                          first_own_point, sigma_x_bands, one_body_mo, virial, &
+                                          dE_dR, xi_own, potential_adjoint)
       e_exx_steep = 0.0_dp
       DO ispin = 1, bs_env%n_spin
          e_exx_steep = e_exx_steep + SUM(sigma_x_bands(1:bs_env%n_occ(ispin), 1:nkp, ispin))
@@ -1688,7 +1701,8 @@ CONTAINS
       DEALLOCATE (xi_own)
       ALLOCATE (chi_z_adjoint(bs_env%ri_rs%n_grid_points, bs_env%n_RI, SIZE(bs_env%ri_rs_kp%Z_lP_q, 3)), &
                 SOURCE=z_zero)
-      CALL compensation_potential_adjoint(bs_env, qs_env, gwkp_env%compensation_potential_fit, &
+      CALL compensation_potential_adjoint(bs_env%steep_exchange, qs_env, &
+                                          gwkp_env%compensation_potential_fit, &
                                           potential_adjoint, chi_z_adjoint, gwkp_env%gamma_metric, &
                                           dE_dR, virial)
       DEALLOCATE (gwkp_env%compensation_potential_fit)

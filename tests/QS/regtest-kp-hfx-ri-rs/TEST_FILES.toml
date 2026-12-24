@@ -10,7 +10,8 @@
 # exchange-correlation functional); 10 HF energy with AUTO_RI%REBUILD_INTERVAL 3 and
 # REBUILD_EPS_SCF_FACTOR (one rebuild of the AUTO_RI basis on the grid of the start)
 # and OCC_EMPTY_FRONTIER_ORBITAL_WINDOW; 15 HF H chain with a 2x2x14 k mesh, default CUTOFF_RADIUS
-# in a long supercell. ADMM: QS/regtest-kp-hfx-ri-rs-admm
+# in a long supercell. 16 MIX_CL energy, forces and stress of an
+# all-electron basis set with a contraction of steep and diffuse Gaussians (SEPARATE_CORE_VALENCE_BASIS). ADMM: QS/regtest-kp-hfx-ri-rs-admm
 "01_RIRS_HF_Si_energy.inp"                    = [{matcher = "M011", tol = 1e-8, ref = -7.614712251}]
 "02_RIRS_PBE0_Si_UKS_GAPW_forces_stress.inp"  = [
   {matcher = "M011", tol = 1e-8, ref = -7.827075498},
@@ -62,3 +63,8 @@
 # Nearly linearly dependent AOs, negative eigenvalue of the overlap matrix from the screening
 "11_RIRS_HF_He_overlap_eigenvalue.inp"        = [{matcher = "M011", tol = 1e-8, ref = -2.805528405}]
 "15_RIRS_HF_H_chain_long_supercell.inp"       = [{matcher = "M011", tol = 1e-8, ref = -1.091765055}]
+"16_RIRS_MIX_CL_He2_all_electron_forces.inp"  = [
+  {matcher = "M011", tol = 1e-8, ref = -2.923240879},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 1.03355900E-03},
+  {matcher = "M031", tol = 1e-4, ref = -5977.657207}
+]
