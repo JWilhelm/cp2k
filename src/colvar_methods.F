@@ -112,6 +112,7 @@ MODULE colvar_methods
    REAL(KIND=dp), PRIVATE, PARAMETER    :: strain_step = 1.0E-4_dp
 
    PUBLIC :: colvar_read, &
+             get_coordinates, &
              colvar_eval_glob_f, &
              colvar_eval_mol_f, &
              get_colvar_image_positions, &
@@ -2253,8 +2254,10 @@ CONTAINS
          i = colvar%xyz_outerdiag_param%i_atoms(k)
          ! Atom coordinates
          CALL get_coordinates(colvar, i, xpi, my_particles)
+         IF (ALL(colvar%xyz_outerdiag_param%r0(:, k) == HUGE(0.0_dp))) THEN
+            colvar%xyz_outerdiag_param%r0(:, k) = xpi
+         END IF
          r0 = colvar%xyz_outerdiag_param%r0(:, k)
-         IF (ALL(colvar%xyz_outerdiag_param%r0(:, k) == HUGE(0.0_dp))) r0 = xpi
 
          IF (colvar%xyz_outerdiag_param%use_pbc) THEN
             ss = MATMUL(cell%h_inv, xpi - r0)
