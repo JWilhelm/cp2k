@@ -12,12 +12,12 @@
 ! **************************************************************************************************
 MODULE constraint_util
    USE cell_types,                      ONLY: cell_type
-   USE colvar_methods,                  ONLY: colvar_eval_mol_f
+   USE colvar_methods,                  ONLY: colvar_eval_mol_f,&
+                                              get_colvar_image_positions
    USE distribution_1d_types,           ONLY: distribution_1d_type
    USE kinds,                           ONLY: dp
    USE message_passing,                 ONLY: mp_comm_type
    USE molecule_kind_types,             ONLY: colvar_constraint_type,&
-                                              fixd_constraint_type,&
                                               g3x3_constraint_type,&
                                               g4x6_constraint_type,&
                                               get_molecule_kind,&
@@ -38,6 +38,7 @@ MODULE constraint_util
    PRIVATE
    PUBLIC :: getold, &
              pv_constraint, &
+             check_distance, &
              check_tol, &
              get_roll_matrix, &
              restore_temporary_set, &
@@ -71,7 +72,6 @@ CONTAINS
       INTEGER                                            :: first_atom, i, ikind, imol, n3x3con, &
                                                             n4x6con, nkind, nmol_per_kind
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(g3x3_constraint_type), POINTER                :: g3x3_list(:)
       TYPE(g4x6_constraint_type), POINTER                :: g4x6_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
@@ -81,7 +81,6 @@ CONTAINS
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
       TYPE(molecule_type), POINTER                       :: molecule
 
-      NULLIFY (fixd_list)
       nkind = SIZE(molecule_kind_set)
       ! Intramolecular constraints
       MOL: DO ikind = 1, nkind
@@ -91,13 +90,12 @@ CONTAINS
             molecule => molecule_set(i)
             molecule_kind => molecule%molecule_kind
             CALL get_molecule_kind(molecule_kind, ng3x3=n3x3con, ng4x6=n4x6con, &
-                                   colv_list=colv_list, g3x3_list=g3x3_list, g4x6_list=g4x6_list, &
-                                   fixd_list=fixd_list)
+                                   colv_list=colv_list, g3x3_list=g3x3_list, g4x6_list=g4x6_list)
             CALL get_molecule(molecule, lci=lci)
             IF (.NOT. ASSOCIATED(lci)) CYCLE
             CALL get_molecule(molecule, first_atom=first_atom, &
                               lcolv=lcolv, lg3x3=lg3x3, lg4x6=lg4x6)
-            CALL getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, fixd_list, &
+            CALL getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, &
                             lcolv, lg3x3, lg4x6, first_atom, particle_set, cell)
          END DO
       END DO MOL
@@ -108,11 +106,10 @@ CONTAINS
          colv_list => gci%colv_list
          g3x3_list => gci%g3x3_list
          g4x6_list => gci%g4x6_list
-         fixd_list => gci%fixd_list
          lcolv => gci%lcolv
          lg3x3 => gci%lg3x3
          lg4x6 => gci%lg4x6
-         CALL getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, fixd_list, &
+         CALL getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, &
                          lcolv, lg3x3, lg4x6, 1, particle_set, cell)
       END IF
    END SUBROUTINE getold
@@ -124,7 +121,6 @@ CONTAINS
 !> \param colv_list ...
 !> \param g3x3_list ...
 !> \param g4x6_list ...
-!> \param fixd_list ...
 !> \param lcolv ...
 !> \param lg3x3 ...
 !> \param lg4x6 ...
@@ -134,14 +130,13 @@ CONTAINS
 !> \par History
 !>      none
 ! **************************************************************************************************
-   SUBROUTINE getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, fixd_list, &
+   SUBROUTINE getold_low(n3x3con, n4x6con, colv_list, g3x3_list, g4x6_list, &
                          lcolv, lg3x3, lg4x6, first_atom, particle_set, cell)
 
       INTEGER, INTENT(IN)                                :: n3x3con, n4x6con
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
       TYPE(g3x3_constraint_type), POINTER                :: g3x3_list(:)
       TYPE(g4x6_constraint_type), POINTER                :: g4x6_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(local_g3x3_constraint_type), POINTER          :: lg3x3(:)
       TYPE(local_g4x6_constraint_type), POINTER          :: lg4x6(:)
@@ -155,7 +150,7 @@ CONTAINS
          ! Collective constraints
          DO iconst = 1, SIZE(colv_list)
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar_old, cell, &
-                                   particles=particle_set, fixd_list=fixd_list)
+                                   particles=particle_set)
          END DO
       END IF
       ! 3x3 constraints
@@ -188,19 +183,21 @@ CONTAINS
 !> \param molecule_set ...
 !> \param molecule_kind_set ...
 !> \param particle_set ...
+!> \param cell ...
 !> \param virial ...
 !> \param group ...
 !> \par History
 !>      none
 ! **************************************************************************************************
    SUBROUTINE pv_constraint(gci, local_molecules, molecule_set, molecule_kind_set, &
-                            particle_set, virial, group)
+                            particle_set, cell, virial, group)
 
       TYPE(global_constraint_type), POINTER              :: gci
       TYPE(distribution_1d_type), POINTER                :: local_molecules
       TYPE(molecule_type), POINTER                       :: molecule_set(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind_set(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
+      TYPE(cell_type), POINTER                           :: cell
       TYPE(virial_type), INTENT(INOUT)                   :: virial
       CLASS(mp_comm_type), INTENT(IN)                    :: group
 
@@ -234,10 +231,11 @@ CONTAINS
             CALL get_molecule(molecule, first_atom=first_atom, lg3x3=lg3x3, &
                               lg4x6=lg4x6, lcolv=lcolv)
             CALL pv_constraint_low(ng3x3, ng4x6, g3x3_list, g4x6_list, colv_list, &
-                                   first_atom, lg3x3, lg4x6, lcolv, particle_set, pv)
+                                   first_atom, lg3x3, lg4x6, lcolv, particle_set, cell, pv)
          END DO
       END DO MOL
-      ! Intermolecular constraints
+      CALL group%sum(pv)
+      ! Intermolecular constraints, their multipliers are known on every MPI rank
       IF (gci%ntot > 0) THEN
          ng3x3 = gci%ng3x3
          ng4x6 = gci%ng4x6
@@ -248,9 +246,8 @@ CONTAINS
          lg3x3 => gci%lg3x3
          lg4x6 => gci%lg4x6
          CALL pv_constraint_low(ng3x3, ng4x6, g3x3_list, g4x6_list, colv_list, &
-                                1, lg3x3, lg4x6, lcolv, particle_set, pv)
+                                1, lg3x3, lg4x6, lcolv, particle_set, cell, pv)
       END IF
-      CALL group%sum(pv)
       ! Symmetrize PV
       pv(1, 2) = 0.5_dp*(pv(1, 2) + pv(2, 1))
       pv(2, 1) = pv(1, 2)
@@ -275,12 +272,13 @@ CONTAINS
 !> \param lg4x6 ...
 !> \param lcolv ...
 !> \param particle_set ...
+!> \param cell ...
 !> \param pv ...
 !> \par History
 !>      none
 ! **************************************************************************************************
    SUBROUTINE pv_constraint_low(ng3x3, ng4x6, g3x3_list, g4x6_list, colv_list, &
-                                first_atom, lg3x3, lg4x6, lcolv, particle_set, pv)
+                                first_atom, lg3x3, lg4x6, lcolv, particle_set, cell, pv)
 
       INTEGER, INTENT(IN)                                :: ng3x3, ng4x6
       TYPE(g3x3_constraint_type), POINTER                :: g3x3_list(:)
@@ -291,6 +289,7 @@ CONTAINS
       TYPE(local_g4x6_constraint_type), POINTER          :: lg4x6(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
+      TYPE(cell_type), POINTER                           :: cell
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(INOUT)      :: pv
 
       INTEGER                                            :: iconst, index_a, index_b, index_c, &
@@ -301,7 +300,7 @@ CONTAINS
       IF (ASSOCIATED(colv_list)) THEN
          ! Colvar Constraints
          DO iconst = 1, SIZE(colv_list)
-            CALL pv_colv_eval(pv, lcolv(iconst), particle_set)
+            CALL pv_colv_eval(pv, lcolv(iconst), particle_set, cell)
          END DO
       END IF
       ! 3x3
@@ -433,25 +432,29 @@ CONTAINS
 !> \param pv ...
 !> \param lcolv ...
 !> \param particle_set ...
+!> \param cell ...
 !> \par History
 !>      none
 ! **************************************************************************************************
-   SUBROUTINE pv_colv_eval(pv, lcolv, particle_set)
+   SUBROUTINE pv_colv_eval(pv, lcolv, particle_set, cell)
       REAL(KIND=dp), DIMENSION(3, 3), INTENT(INOUT)      :: pv
       TYPE(local_colvar_constraint_type), INTENT(IN)     :: lcolv
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
+      TYPE(cell_type), POINTER                           :: cell
 
-      INTEGER                                            :: i, iatm, ind, j
+      INTEGER                                            :: i, iatm, j
       REAL(KIND=dp)                                      :: lambda, tmp
       REAL(KIND=dp), DIMENSION(3)                        :: f
+      REAL(KIND=dp), &
+         DIMENSION(3, SIZE(lcolv%colvar_old%i_atom))     :: pos
 
+      CALL get_colvar_image_positions(lcolv%colvar_old, cell, particle_set, pos)
       DO iatm = 1, SIZE(lcolv%colvar_old%i_atom)
-         ind = lcolv%colvar_old%i_atom(iatm)
          f = -lcolv%colvar_old%dsdr(:, iatm)
          !  pv gets updated with FULL multiplier
          lambda = lcolv%lambda
          DO i = 1, 3
-            tmp = lambda*particle_set(ind)%r(i)
+            tmp = lambda*pos(i, iatm)
             DO j = 1, 3
                pv(j, i) = pv(j, i) + f(j)*tmp
             END DO
@@ -459,6 +462,46 @@ CONTAINS
       END DO
 
    END SUBROUTINE pv_colv_eval
+
+! **************************************************************************************************
+!> \brief Evaluate the residual of a constrained distance between two atoms: of the squared distance if the positions
+!>        are given, of the velocity along the bond if the velocities are given
+!> \param index_a ...
+!> \param index_b ...
+!> \param distance ...
+!> \param particle_set ...
+!> \param imass inverse masses, zero for fixed components
+!> \param max_sigma ...
+!> \param pos ...
+!> \param vel ...
+!> \param veps velocity of the cell
+! **************************************************************************************************
+   PURE SUBROUTINE check_distance(index_a, index_b, distance, particle_set, imass, max_sigma, pos, vel, veps)
+      INTEGER, INTENT(IN)                                :: index_a, index_b
+      REAL(KIND=dp), INTENT(IN)                          :: distance
+      TYPE(particle_type), DIMENSION(:), INTENT(IN)      :: particle_set
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
+      REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN), &
+         OPTIONAL                                        :: pos, vel, veps
+
+      REAL(KIND=dp), DIMENSION(3)                        :: r12, v12
+
+      IF (PRESENT(pos)) THEN
+         ! The distance between two fixed atoms cannot be changed
+         IF (ALL(imass(:, index_a) + imass(:, index_b) == 0.0_dp)) RETURN
+         r12 = pos(:, index_a) - pos(:, index_b)
+         max_sigma = MAX(max_sigma, ABS(DOT_PRODUCT(r12, r12) - distance*distance))
+      ELSE
+         r12 = particle_set(index_a)%r - particle_set(index_b)%r
+         ! Nor its velocity if the bond points along fixed components
+         IF (ALL((imass(:, index_a) + imass(:, index_b))*r12 == 0.0_dp)) RETURN
+         v12 = vel(:, index_a) - vel(:, index_b)
+         IF (PRESENT(veps)) v12 = v12 + MATMUL(veps, r12)
+         max_sigma = MAX(max_sigma, ABS(DOT_PRODUCT(r12, v12))/NORM2(r12))
+      END IF
+
+   END SUBROUTINE check_distance
 
 ! **************************************************************************************************
 !> \brief ...

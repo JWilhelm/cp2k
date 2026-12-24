@@ -13,7 +13,8 @@
 ! **************************************************************************************************
 MODULE constraint_clv
    USE cell_types,                      ONLY: cell_type
-   USE colvar_methods,                  ONLY: colvar_eval_mol_f
+   USE colvar_methods,                  ONLY: colvar_eval_mol_f,&
+                                              get_colvar_image_positions
    USE colvar_types,                    ONLY: colvar_type,&
                                               diff_colvar
    USE input_section_types,             ONLY: section_vals_get,&
@@ -23,7 +24,6 @@ MODULE constraint_clv
                                               section_vals_val_set
    USE kinds,                           ONLY: dp
    USE molecule_kind_types,             ONLY: colvar_constraint_type,&
-                                              fixd_constraint_type,&
                                               get_molecule_kind,&
                                               molecule_kind_type
    USE molecule_types,                  ONLY: get_molecule,&
@@ -56,29 +56,28 @@ CONTAINS
 !> \param molecule ...
 !> \param particle_set ...
 !> \param cell ...
+!> \param imass ...
 !> \param max_sigma ...
 !> \param pos ...
 !> \param vel ...
-!> \param rmat ...
 !> \param veps ...
 ! **************************************************************************************************
-   SUBROUTINE check_colv_int(molecule, particle_set, cell, max_sigma, pos, vel, rmat, veps)
+   SUBROUTINE check_colv_int(molecule, particle_set, cell, imass, max_sigma, pos, vel, veps)
       TYPE(molecule_type), POINTER                       :: molecule
       TYPE(particle_type), POINTER                       :: particle_set(:)
       TYPE(cell_type), POINTER                           :: cell
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
-      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: pos(:, :), vel(:, :), rmat(:, :), &
-                                                            veps(:, :)
+      REAL(KIND=dp), INTENT(IN), OPTIONAL                :: pos(:, :), vel(:, :), veps(:, :)
 
       INTEGER                                            :: iconst
       REAL(KIND=dp)                                      :: sigma
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), POINTER                :: fixd_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
 
       molecule_kind => molecule%molecule_kind
-      CALL get_molecule_kind(molecule_kind, colv_list=colv_list, fixd_list=fixd_list)
+      CALL get_molecule_kind(molecule_kind, colv_list=colv_list)
       CALL get_molecule(molecule, lcolv=lcolv)
       IF (.NOT. ASSOCIATED(colv_list)) RETURN
       CPASSERT(PRESENT(pos) .NEQV. PRESENT(vel))
@@ -86,12 +85,14 @@ CONTAINS
          IF (colv_list(iconst)%restraint%active) CYCLE
          IF (PRESENT(pos)) THEN
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar, cell, particles=particle_set, &
-                                   pos=pos, fixd_list=fixd_list)
+                                   pos=pos)
+            IF (colvar_is_fixed(lcolv(iconst)%colvar, imass)) CYCLE
             sigma = diff_colvar(lcolv(iconst)%colvar, colv_list(iconst)%expected_value)
             max_sigma = MAX(max_sigma, ABS(sigma))
          ELSE
-            sigma = rattle_con_eval(lcolv(iconst)%colvar_old, vel, roll=PRESENT(rmat), &
-                                    rmat=rmat, veps=veps, particles=particle_set) - &
+            IF (velocity_is_fixed(lcolv(iconst)%colvar_old, imass)) CYCLE
+            sigma = rattle_con_eval(lcolv(iconst)%colvar_old, vel, veps=veps, &
+                                    particles=particle_set, cell=cell) - &
                     colv_list(iconst)%target_velocity
             max_sigma = MAX(max_sigma, rattle_colv_residual(sigma, colv_list(iconst)))
          END IF
@@ -124,20 +125,18 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
 
-      NULLIFY (fixd_list)
       molecule_kind => molecule%molecule_kind
-      CALL get_molecule_kind(molecule_kind, colv_list=colv_list, fixd_list=fixd_list)
+      CALL get_molecule_kind(molecule_kind, colv_list=colv_list)
       CALL get_molecule(molecule, lcolv=lcolv)
       ! Real Shake
-      CALL shake_colv_low(fixd_list, colv_list, lcolv, &
+      CALL shake_colv_low(colv_list, lcolv, &
                           particle_set, pos, vel, dt, ishake, cell, imass, max_sigma)
 
    END SUBROUTINE shake_colv_int
@@ -191,20 +190,18 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: irattle
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
 
-      NULLIFY (fixd_list)
       molecule_kind => molecule%molecule_kind
-      CALL get_molecule_kind(molecule_kind, colv_list=colv_list, fixd_list=fixd_list)
+      CALL get_molecule_kind(molecule_kind, colv_list=colv_list)
       CALL get_molecule(molecule, lcolv=lcolv)
       ! Real Rattle
-      CALL rattle_colv_low(fixd_list, colv_list, lcolv, &
+      CALL rattle_colv_low(colv_list, lcolv, &
                            particle_set, vel, dt, irattle, cell, imass, max_sigma)
 
    END SUBROUTINE rattle_colv_int
@@ -238,20 +235,18 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
 
-      NULLIFY (fixd_list)
       molecule_kind => molecule%molecule_kind
-      CALL get_molecule_kind(molecule_kind, colv_list=colv_list, fixd_list=fixd_list)
+      CALL get_molecule_kind(molecule_kind, colv_list=colv_list)
       CALL get_molecule(molecule, lcolv=lcolv)
       ! Real Shake
-      CALL shake_roll_colv_low(fixd_list, colv_list, lcolv, &
+      CALL shake_roll_colv_low(colv_list, lcolv, &
                                particle_set, pos, vel, r_shake, v_shake, dt, ishake, cell, &
                                imass, max_sigma)
 
@@ -285,20 +280,18 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: irattle
       REAL(KIND=dp), INTENT(IN)                          :: veps(:, :)
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(molecule_kind_type), POINTER                  :: molecule_kind
 
-      NULLIFY (fixd_list)
       molecule_kind => molecule%molecule_kind
-      CALL get_molecule_kind(molecule_kind, colv_list=colv_list, fixd_list=fixd_list)
+      CALL get_molecule_kind(molecule_kind, colv_list=colv_list)
       CALL get_molecule(molecule, lcolv=lcolv)
       ! Real Rattle
-      CALL rattle_roll_colv_low(fixd_list, colv_list, lcolv, &
+      CALL rattle_roll_colv_low(colv_list, lcolv, &
                                 particle_set, vel, r_rattle, dt, irattle, veps, cell, &
                                 imass, max_sigma)
 
@@ -330,18 +323,16 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
 
       colv_list => gci%colv_list
-      fixd_list => gci%fixd_list
       lcolv => gci%lcolv
       ! Real Shake
-      CALL shake_colv_low(fixd_list, colv_list, lcolv, &
+      CALL shake_colv_low(colv_list, lcolv, &
                           particle_set, pos, vel, dt, ishake, cell, imass, max_sigma)
 
    END SUBROUTINE shake_colv_ext
@@ -393,18 +384,16 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: irattle
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
 
       colv_list => gci%colv_list
-      fixd_list => gci%fixd_list
       lcolv => gci%lcolv
       ! Real Rattle
-      CALL rattle_colv_low(fixd_list, colv_list, lcolv, &
+      CALL rattle_colv_low(colv_list, lcolv, &
                            particle_set, vel, dt, irattle, cell, imass, max_sigma)
 
    END SUBROUTINE rattle_colv_ext
@@ -438,18 +427,16 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
 
       colv_list => gci%colv_list
-      fixd_list => gci%fixd_list
       lcolv => gci%lcolv
       ! Real Shake
-      CALL shake_roll_colv_low(fixd_list, colv_list, lcolv, &
+      CALL shake_roll_colv_low(colv_list, lcolv, &
                                particle_set, pos, vel, r_shake, v_shake, dt, ishake, cell, &
                                imass, max_sigma)
 
@@ -483,18 +470,16 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: irattle
       REAL(KIND=dp), INTENT(IN)                          :: veps(:, :)
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
 
       colv_list => gci%colv_list
-      fixd_list => gci%fixd_list
       lcolv => gci%lcolv
       ! Real Rattle
-      CALL rattle_roll_colv_low(fixd_list, colv_list, lcolv, &
+      CALL rattle_roll_colv_low(colv_list, lcolv, &
                                 particle_set, vel, r_rattle, dt, irattle, veps, cell, &
                                 imass, max_sigma)
 
@@ -504,7 +489,6 @@ CONTAINS
 !> \brief Real Shake subroutine - Low Level
 !>      shake_colv algorithm for collective variables constraints
 !>      updates the multiplier one molecule type at a time
-!> \param fixd_list ...
 !> \param colv_list ...
 !> \param lcolv ...
 !> \param particle_set ...
@@ -519,9 +503,8 @@ CONTAINS
 !>      none
 !> \author Teodoro Laino [tlaino]
 ! **************************************************************************************************
-   SUBROUTINE shake_colv_low(fixd_list, colv_list, lcolv, &
+   SUBROUTINE shake_colv_low(colv_list, lcolv, &
                              particle_set, pos, vel, dt, ishake, cell, imass, max_sigma)
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
@@ -529,7 +512,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       INTEGER                                            :: iconst
@@ -554,11 +537,12 @@ CONTAINS
             IF (colv_list(iconst)%restraint%active) CYCLE
             ! Update colvar
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar, cell, particles=particle_set, &
-                                   pos=pos, fixd_list=fixd_list)
+                                   pos=pos)
             lcolv(iconst)%sigma = diff_colvar(lcolv(iconst)%colvar, &
                                               colv_list(iconst)%expected_value)
             fdotf_sum = eval_Jac_colvar(lcolv(iconst)%colvar, &
                                         lcolv(iconst)%colvar_old, imass=imass)
+            IF (fdotf_sum == 0.0_dp) CYCLE
             del_lam = 2.0_dp*lcolv(iconst)%sigma/(dt*dt*fdotf_sum)
             lcolv(iconst)%lambda = lcolv(iconst)%lambda + del_lam
 
@@ -576,7 +560,8 @@ CONTAINS
       DO iconst = 1, SIZE(colv_list)
          IF (colv_list(iconst)%restraint%active) CYCLE
          CALL colvar_eval_mol_f(lcolv(iconst)%colvar, cell, particles=particle_set, &
-                                pos=pos, fixd_list=fixd_list)
+                                pos=pos)
+         IF (colvar_is_fixed(lcolv(iconst)%colvar, imass)) CYCLE
          lcolv(iconst)%sigma = diff_colvar(lcolv(iconst)%colvar, &
                                            colv_list(iconst)%expected_value)
          max_sigma = MAX(ABS(lcolv(iconst)%sigma), max_sigma)
@@ -693,7 +678,6 @@ CONTAINS
 !> \brief Real Rattle - Low Level
 !>      rattle algorithm for collective variables constraints
 !>      updates the multiplier one molecule type at a time
-!> \param fixd_list ...
 !> \param colv_list ...
 !> \param lcolv ...
 !> \param particle_set ...
@@ -707,10 +691,9 @@ CONTAINS
 !>      none
 !> \author Teodoro Laino [tlaino]
 ! **************************************************************************************************
-   SUBROUTINE rattle_colv_low(fixd_list, colv_list, lcolv, &
+   SUBROUTINE rattle_colv_low(colv_list, lcolv, &
                               particle_set, vel, dt, irattle, cell, imass, max_sigma)
 
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
@@ -718,7 +701,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: irattle
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       INTEGER                                            :: iconst
@@ -730,7 +713,7 @@ CONTAINS
             IF (colv_list(iconst)%restraint%active) CYCLE
             ! Update colvar_old
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar_old, cell, &
-                                   particles=particle_set, fixd_list=fixd_list)
+                                   particles=particle_set)
             ! Update velocities
             CALL update_con_colv(vel, dtby2, lcolv(iconst), &
                                  lambda=lcolv(iconst)%lambda, &
@@ -743,6 +726,7 @@ CONTAINS
                                   colv_list(iconst)%target_velocity
             fdotf_sum = eval_Jac_colvar(lcolv(iconst)%colvar_old, &
                                         lcolv(iconst)%colvar_old, imass=imass)
+            IF (fdotf_sum == 0.0_dp) CYCLE
             del_lam = 2.0_dp*lcolv(iconst)%sigma/(dt*fdotf_sum)
             lcolv(iconst)%lambda = lcolv(iconst)%lambda + del_lam
 
@@ -755,6 +739,7 @@ CONTAINS
 
       DO iconst = 1, SIZE(colv_list)
          IF (colv_list(iconst)%restraint%active) CYCLE
+         IF (velocity_is_fixed(lcolv(iconst)%colvar_old, imass)) CYCLE
          lcolv(iconst)%sigma = rattle_con_eval(lcolv(iconst)%colvar_old, vel) - &
                                colv_list(iconst)%target_velocity
          max_sigma = MAX(rattle_colv_residual(lcolv(iconst)%sigma, colv_list(iconst)), max_sigma)
@@ -766,7 +751,6 @@ CONTAINS
 !> \brief Real shake_roll - Low Level
 !>      shake algorithm (box allowed to change) for collective variables constraints
 !>      updates the multiplier one molecule type at a time
-!> \param fixd_list ...
 !> \param colv_list ...
 !> \param lcolv ...
 !> \param particle_set ...
@@ -783,11 +767,10 @@ CONTAINS
 !>      none
 !> \author Teodoro Laino [tlaino]
 ! **************************************************************************************************
-   SUBROUTINE shake_roll_colv_low(fixd_list, colv_list, lcolv, &
+   SUBROUTINE shake_roll_colv_low(colv_list, lcolv, &
                                   particle_set, pos, vel, r_shake, v_shake, dt, ishake, cell, &
                                   imass, max_sigma)
 
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
@@ -796,7 +779,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: dt
       INTEGER, INTENT(IN)                                :: ishake
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       INTEGER                                            :: iconst
@@ -821,12 +804,13 @@ CONTAINS
             IF (colv_list(iconst)%restraint%active) CYCLE
             ! Update colvar
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar, cell, particles=particle_set, &
-                                   pos=pos, fixd_list=fixd_list)
+                                   pos=pos)
             lcolv(iconst)%sigma = diff_colvar(lcolv(iconst)%colvar, &
                                               colv_list(iconst)%expected_value)
             fdotf_sum = eval_Jac_colvar(lcolv(iconst)%colvar, &
                                         lcolv(iconst)%colvar_old, roll=.TRUE., rmat=r_shake, &
                                         imass=imass)
+            IF (fdotf_sum == 0.0_dp) CYCLE
             del_lam = 2.0_dp*lcolv(iconst)%sigma/(dt*dt*fdotf_sum)
             lcolv(iconst)%lambda = lcolv(iconst)%lambda + del_lam
 
@@ -844,7 +828,8 @@ CONTAINS
       DO iconst = 1, SIZE(colv_list)
          IF (colv_list(iconst)%restraint%active) CYCLE
          CALL colvar_eval_mol_f(lcolv(iconst)%colvar, cell, particles=particle_set, &
-                                pos=pos, fixd_list=fixd_list)
+                                pos=pos)
+         IF (colvar_is_fixed(lcolv(iconst)%colvar, imass)) CYCLE
          lcolv(iconst)%sigma = diff_colvar(lcolv(iconst)%colvar, &
                                            colv_list(iconst)%expected_value)
          max_sigma = MAX(ABS(lcolv(iconst)%sigma), max_sigma)
@@ -856,7 +841,6 @@ CONTAINS
 !> \brief Real Rattle_roll - Low Level
 !>      rattle algorithm (box allowed to change) for collective variables constraints
 !>      updates the multiplier one molecule type at a time
-!> \param fixd_list ...
 !> \param colv_list ...
 !> \param lcolv ...
 !> \param particle_set ...
@@ -872,11 +856,10 @@ CONTAINS
 !>      none
 !> \author Teodoro Laino [tlaino]
 ! **************************************************************************************************
-   SUBROUTINE rattle_roll_colv_low(fixd_list, colv_list, lcolv, &
+   SUBROUTINE rattle_roll_colv_low(colv_list, lcolv, &
                                    particle_set, vel, r_rattle, dt, irattle, veps, cell, &
                                    imass, max_sigma)
 
-      TYPE(fixd_constraint_type), DIMENSION(:), POINTER  :: fixd_list
       TYPE(colvar_constraint_type), POINTER              :: colv_list(:)
       TYPE(local_colvar_constraint_type), POINTER        :: lcolv(:)
       TYPE(particle_type), POINTER                       :: particle_set(:)
@@ -885,7 +868,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: irattle
       REAL(KIND=dp), INTENT(IN)                          :: veps(:, :)
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp), INTENT(INOUT)                       :: max_sigma
 
       INTEGER                                            :: iconst
@@ -897,21 +880,22 @@ CONTAINS
             IF (colv_list(iconst)%restraint%active) CYCLE
             ! Update colvar_old
             CALL colvar_eval_mol_f(lcolv(iconst)%colvar_old, cell, &
-                                   particles=particle_set, fixd_list=fixd_list)
+                                   particles=particle_set)
             ! Update velocities
             CALL update_con_colv(vel, dtby2, lcolv(iconst), &
                                  lambda=lcolv(iconst)%lambda, &
-                                 imass=imass)
+                                 roll=.TRUE., rmat=r_rattle, imass=imass)
          END DO
       ELSE
          DO iconst = 1, SIZE(colv_list)
             IF (colv_list(iconst)%restraint%active) CYCLE
             lcolv(iconst)%sigma = rattle_con_eval(lcolv(iconst)%colvar_old, vel, &
-                                                  roll=.TRUE., veps=veps, rmat=r_rattle, particles=particle_set) - &
+                                                  veps=veps, particles=particle_set, cell=cell) - &
                                   colv_list(iconst)%target_velocity
             fdotf_sum = eval_Jac_colvar(lcolv(iconst)%colvar_old, &
                                         lcolv(iconst)%colvar_old, roll=.TRUE., &
                                         rmat=r_rattle, imass=imass)
+            IF (fdotf_sum == 0.0_dp) CYCLE
             del_lam = 2.0_dp*lcolv(iconst)%sigma/(dt*fdotf_sum)
             lcolv(iconst)%lambda = lcolv(iconst)%lambda + del_lam
             ! Update velocities
@@ -923,13 +907,43 @@ CONTAINS
       ! computing the constraint and value of the tolerance
       DO iconst = 1, SIZE(colv_list)
          IF (colv_list(iconst)%restraint%active) CYCLE
+         IF (velocity_is_fixed(lcolv(iconst)%colvar_old, imass)) CYCLE
          lcolv(iconst)%sigma = rattle_con_eval(lcolv(iconst)%colvar_old, vel, &
-                                               roll=.TRUE., veps=veps, rmat=r_rattle, particles=particle_set) - &
+                                               veps=veps, particles=particle_set, cell=cell) - &
                                colv_list(iconst)%target_velocity
          max_sigma = MAX(rattle_colv_residual(lcolv(iconst)%sigma, colv_list(iconst)), max_sigma)
       END DO
 
    END SUBROUTINE rattle_roll_colv_low
+
+! **************************************************************************************************
+!> \brief Whether all atoms of a collective variable are completely fixed: SHAKE ignores its constraint
+!> \param colvar ...
+!> \param imass inverse masses, zero for fixed components
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION colvar_is_fixed(colvar, imass) RESULT(is_fixed)
+      TYPE(colvar_type), INTENT(IN)                      :: colvar
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
+      LOGICAL                                            :: is_fixed
+
+      is_fixed = ALL(imass(:, colvar%i_atom) == 0.0_dp)
+   END FUNCTION colvar_is_fixed
+
+! **************************************************************************************************
+!> \brief Whether no constraint force can change the velocity of a collective variable, since its gradient points
+!>        along fixed components only: RATTLE ignores its constraint
+!> \param colvar ...
+!> \param imass inverse masses, zero for fixed components
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION velocity_is_fixed(colvar, imass) RESULT(is_fixed)
+      TYPE(colvar_type), INTENT(IN)                      :: colvar
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
+      LOGICAL                                            :: is_fixed
+
+      is_fixed = ALL(imass(:, colvar%i_atom)*colvar%dsdr == 0.0_dp)
+   END FUNCTION velocity_is_fixed
 
 ! **************************************************************************************************
 !> \brief Require absolute and relative rate convergence for moving targets.
@@ -971,7 +985,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: roll
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN), &
          OPTIONAL                                        :: rmat
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
 
       INTEGER                                            :: iatm, ind
       LOGICAL                                            :: my_roll
@@ -993,7 +1007,7 @@ CONTAINS
          ELSE
             f_roll = lcolv%colvar_old%dsdr(:, iatm)
          END IF
-         wrk(:, ind) = wrk(:, ind) - imass(ind)*fac*lambda*f_roll
+         wrk(:, ind) = wrk(:, ind) - imass(:, ind)*fac*lambda*f_roll
       END DO
    END SUBROUTINE update_con_colv
 
@@ -1014,7 +1028,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: roll
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN), &
          OPTIONAL                                        :: rmat
-      REAL(KIND=dp), DIMENSION(:)                        :: imass
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: imass
       REAL(KIND=dp)                                      :: res
 
       INTEGER                                            :: i, iatom
@@ -1036,67 +1050,55 @@ CONTAINS
             tmp1 = colvar%dsdr(1:3, i)
             tmp3 = colvar_old%dsdr(1:3, i)
             tmp2 = MATMUL(rmat, tmp3)
-            res = res + DOT_PRODUCT(tmp1, tmp2)*imass(iatom)
+            res = res + DOT_PRODUCT(tmp1, imass(:, iatom)*tmp2)
          END DO
       ELSE
          DO i = 1, SIZE(colvar%i_atom)
             iatom = colvar%i_atom(i)
             tmp1 = colvar%dsdr(1:3, i)
             tmp2 = colvar_old%dsdr(1:3, i)
-            res = res + DOT_PRODUCT(tmp1, tmp2)*imass(iatom)
+            res = res + DOT_PRODUCT(tmp1, imass(:, iatom)*tmp2)
          END DO
       END IF
 
    END FUNCTION eval_Jac_colvar
 
 ! **************************************************************************************************
-!> \brief Evaluates the constraint for the rattle scheme
+!> \brief Evaluates the constraint for the rattle scheme: the velocity of the collective variable
 !> \param colvar ...
 !> \param vel ...
-!> \param roll ...
-!> \param veps ...
-!> \param rmat ...
+!> \param veps velocity of the cell
 !> \param particles ...
+!> \param cell ...
 !> \return ...
 !> \par History
 !>      Teodoro Laino [teo] created 04.2006
 !> \author Teodoro Laino [tlaino]
 ! **************************************************************************************************
-   FUNCTION rattle_con_eval(colvar, vel, roll, veps, rmat, particles) RESULT(res)
+   FUNCTION rattle_con_eval(colvar, vel, veps, particles, cell) RESULT(res)
       TYPE(colvar_type), POINTER                         :: colvar
       REAL(KIND=dp), INTENT(IN)                          :: vel(:, :)
-      LOGICAL, INTENT(IN), OPTIONAL                      :: roll
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN), &
-         OPTIONAL                                        :: veps, rmat
+         OPTIONAL                                        :: veps
       TYPE(particle_type), DIMENSION(:), OPTIONAL, &
          POINTER                                         :: particles
+      TYPE(cell_type), OPTIONAL, POINTER                 :: cell
       REAL(KIND=dp)                                      :: res
 
-      INTEGER                                            :: iatm, ind
-      LOGICAL                                            :: my_roll
-      REAL(KIND=dp), DIMENSION(3)                        :: f_roll, pos, v_roll
+      INTEGER                                            :: iatm
+      REAL(KIND=dp), DIMENSION(3)                        :: v
+      REAL(KIND=dp), DIMENSION(3, SIZE(colvar%i_atom))   :: pos
 
-      my_roll = .FALSE.
-      IF (PRESENT(roll)) THEN
-         my_roll = roll
-         IF (my_roll) THEN
-            CPASSERT(PRESENT(rmat))
-            CPASSERT(PRESENT(veps))
-            CPASSERT(PRESENT(particles))
-         END IF
+      IF (PRESENT(veps)) THEN
+         CPASSERT(PRESENT(particles))
+         CPASSERT(PRESENT(cell))
+         CALL get_colvar_image_positions(colvar, cell, particles, pos)
       END IF
       res = 0.0_dp
       DO iatm = 1, SIZE(colvar%i_atom)
-         ind = colvar%i_atom(iatm)
-         IF (my_roll) THEN
-            pos = particles(ind)%r
-            f_roll = MATMUL(rmat, colvar%dsdr(:, iatm))
-            v_roll = vel(:, ind) + MATMUL(veps, pos)
-         ELSE
-            f_roll = colvar%dsdr(:, iatm)
-            v_roll = vel(:, ind)
-         END IF
-         res = res + DOT_PRODUCT(f_roll, v_roll)
+         v = vel(:, colvar%i_atom(iatm))
+         IF (PRESENT(veps)) v = v + MATMUL(veps, pos(:, iatm))
+         res = res + DOT_PRODUCT(colvar%dsdr(:, iatm), v)
       END DO
 
    END FUNCTION rattle_con_eval
