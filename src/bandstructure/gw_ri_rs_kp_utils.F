@@ -80,7 +80,7 @@ MODULE gw_ri_rs_kp_utils
         mo_coefficients_of_rank, neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, &
         project_ri_matrix_to_X_ll, real_bytes, regularized_inverse_eigenvalues, &
         ri_columns_per_batch, ri_matrix_of_q_type, ri_rs_kp_create, ri_rs_kp_release, &
-        unpack_ll_columns, write_ri_rs_progress
+        similarity_transform, unpack_ll_columns, write_ri_rs_progress
 
 !$ USE omp_lib, ONLY: omp_get_max_threads, omp_get_thread_num
 #include "../base/base_uses.f90"
@@ -193,7 +193,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_W0'
 
-      COMPLEX(KIND=dp), ALLOCATABLE                      :: chi_k_w(:, :), MWM_k_w(:, :)
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: chi_k_w(:, :), coulomb_interaction(:, :), &
+                                                            MWM_k_w(:, :)
       INTEGER :: handle, i_batch, i_group_size, ikp, ikp_local, j_w, my_qgroup, n_qgroups, n_RI, &
          next_progress, nkp, nkp_local, q_group, q_owner, q_root
       INTEGER, ALLOCATABLE                               :: group_load(:), q_batch(:, :), q_roots(:)
@@ -270,6 +271,7 @@ CONTAINS
          ALLOCATE (gwkp_env%gamma_K(n_RI, n_RI, nkp_local), &
                    gwkp_env%gamma_metric(n_RI, n_RI, nkp_local), &
                    SOURCE=z_zero)
+         ALLOCATE (coulomb_interaction(n_RI, n_RI))
       END IF
       IF (nkp_local > 0 .OR. bs_env%para_env%mepos == q_roots(my_qgroup + 1)) THEN
          ALLOCATE (chi_k_w(n_RI, n_RI), MWM_k_w(n_RI, n_RI))
@@ -349,7 +351,8 @@ CONTAINS
                      IF (gwkp_env%rpa_derivative) THEN
                         chi_k_w(:, :) = chi_k_w*bs_env%time_frequency_grid%frequency_weights(j_w)/ &
                                         (8.0_dp*pi)
-                        CALL accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, chi_k_w)
+                        CALL accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, chi_k_w, &
+                                                               coulomb_interaction)
                      END IF
                      CALL add_hermitian_columns_to_real(chi_k_w, 1, n_RI, gwkp_env%W_PQ_tau(ikp_local)%values(:, :, j_w))
                   END IF
@@ -380,6 +383,7 @@ CONTAINS
       ! Release the matrices that carried K(q), χ(q,iω) and W(q,iω) of one q between its owner and
       ! its q group.
       DEALLOCATE (chi_k_w, MWM_k_w)
+      IF (gwkp_env%rpa_derivative) DEALLOCATE (coulomb_interaction)
 
       CPASSERT(gwkp_env%ngroups == 1 .AND. gwkp_env%my_group == 0)
       CPASSERT(gwkp_env%group_env%num_pe == bs_env%para_env%num_pe)
@@ -2875,25 +2879,30 @@ CONTAINS
 !>        with dD_PP = i q.dτ_A(P) D_PP,
 !>        Tr[A dχ'] = Σ_P q.dτ_A(P) 2 Im[(Dc)_P* (M u)_P - (Da)_P* (M A e)_P],
 !>        accumulated for both q and -q in leak_bloch_phase_gradient as the derivative with respect
-!>        to the fractional atom coordinates. dE_c/dK is accumulated in the eigenbasis of
-!>        M(q) = U λ Uᴴ, where K = f(λ) Uᴴ V U f(λ) with the regularized inverse eigenvalues f(λ).
+!>        to the fractional atom coordinates. K(q) = U f(λ) Uᴴ V U f(λ) Uᴴ with M(q) = U λ Uᴴ and
+!>        the regularized inverse eigenvalues f(λ) is formed at the first frequency. dE_c/dK is
+!>        accumulated in the eigenbasis of M(q): M^+ multiplies the rounding errors of a rotation
+!>        after the sum with 1/λ.
 !> \param bs_env q mesh, frequency weights w_j (c_j = w_j/(8π)), regularization of M
 !> \param gwkp_env chi_q_frequency of the owned q; gamma_K, gamma_metric updated
 !> \param ikp q index, owned by this rank
 !> \param j_w frequency index
 !> \param A_j A_PQ(q,iω_j) of compute_W0, including c_j, without 1/N_k
+!> \param coulomb_interaction K_PQ(q), kept from the first to the last frequency of this q
 ! **************************************************************************************************
-   SUBROUTINE accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, A_j)
+   SUBROUTINE accumulate_metric_coulomb_adjoint(bs_env, gwkp_env, ikp, j_w, A_j, &
+                                                coulomb_interaction)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(INOUT)                     :: gwkp_env
       INTEGER, INTENT(IN)                                :: ikp, j_w
       COMPLEX(KIND=dp), INTENT(IN)                       :: A_j(:, :)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: coulomb_interaction(:, :)
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: A_e(:), a_q(:), c_q(:), chi(:, :), &
-                                                            M_A_e(:), M_u(:), &
+                                                            chi_U(:, :), M_A_e(:), M_u(:), &
                                                             partial_product(:, :), &
                                                             screened_coulomb(:, :), u_vector(:)
-      INTEGER                                            :: i, i_RI, ikp_local, j, n_RI
+      INTEGER                                            :: i_RI, ikp_local, j, n_RI
       LOGICAL                                            :: neutralised
       REAL(KIND=dp)                                      :: q_multiplicity, weight
       REAL(KIND=dp), ALLOCATABLE                         :: f_lambda(:)
@@ -2905,7 +2914,7 @@ CONTAINS
       q_multiplicity = MERGE(1.0_dp, 2.0_dp, bs_env%ri_rs_kp%index_of_minus_q(ikp) == ikp)
       weight = bs_env%time_frequency_grid%frequency_weights(j_w)/(8.0_dp*pi)
       ALLOCATE (chi(n_RI, n_RI), screened_coulomb(n_RI, n_RI), partial_product(n_RI, n_RI), &
-                u_vector(n_RI), A_e(n_RI), &
+                chi_U(n_RI, n_RI), u_vector(n_RI), A_e(n_RI), &
                 f_lambda(n_RI), a_q(n_RI), c_q(n_RI), M_u(n_RI), M_A_e(n_RI))
       CALL hermitian_columns_from_real(gwkp_env%chi_q_frequency(ikp_local)%values(:, :, j_w), 1, &
                                        n_RI, chi)
@@ -2921,26 +2930,21 @@ CONTAINS
          chi(:, :) = 0.5_dp*(chi + CONJG(TRANSPOSE(chi)))
          ASSOCIATE (U => bs_env%ri_rs_kp%metric_vectors(:, :, ikp_local), &
                     V => bs_env%ri_rs_kp%coulomb_in_metric_eigenbasis_q(:, :, ikp_local))
-            f_lambda(:) = regularized_inverse_eigenvalues( &
-                          bs_env%ri_rs_kp%metric_eigenvalues(:, ikp_local), bs_env%regularization_RI)
-            ! χ' and A + c_j K in the eigenbasis of M, then dE_c/dK -= χ' (A + c_j K) χ'
-            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, z_one, chi, n_RI, U, n_RI, z_zero, &
-                       partial_product, n_RI)
-            CALL zgemm('C', 'N', n_RI, n_RI, n_RI, z_one, U, n_RI, partial_product, n_RI, z_zero, &
-                       chi, n_RI)
-            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, z_one, A_j, n_RI, U, n_RI, z_zero, &
-                       partial_product, n_RI)
-            CALL zgemm('C', 'N', n_RI, n_RI, n_RI, z_one, U, n_RI, partial_product, n_RI, z_zero, &
-                       screened_coulomb, n_RI)
-            DO j = 1, n_RI
-               DO i = 1, n_RI
-                  screened_coulomb(i, j) = screened_coulomb(i, j) + &
-                                           weight*f_lambda(i)*V(i, j)*f_lambda(j)
+            ! K = U f(λ) Uᴴ V U f(λ) Uᴴ
+            IF (j_w == 1) THEN
+               f_lambda(:) = regularized_inverse_eigenvalues( &
+                             bs_env%ri_rs_kp%metric_eigenvalues(:, ikp_local), bs_env%regularization_RI)
+               DO j = 1, n_RI
+                  screened_coulomb(:, j) = f_lambda*V(:, j)*f_lambda(j)
                END DO
-            END DO
-            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, z_one, screened_coulomb, n_RI, chi, n_RI, &
+               CALL similarity_transform(U, .FALSE., screened_coulomb, coulomb_interaction)
+            END IF
+            ! Uᴴ dE_c/dK U -= (χ' U)ᴴ (A + c_j K) (χ' U)
+            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, z_one, chi, n_RI, U, n_RI, z_zero, chi_U, n_RI)
+            screened_coulomb(:, :) = A_j + weight*coulomb_interaction
+            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, z_one, screened_coulomb, n_RI, chi_U, n_RI, &
                        z_zero, partial_product, n_RI)
-            CALL zgemm('N', 'N', n_RI, n_RI, n_RI, -z_one, chi, n_RI, partial_product, n_RI, &
+            CALL zgemm('C', 'N', n_RI, n_RI, n_RI, -z_one, chi_U, n_RI, partial_product, n_RI, &
                        z_one, &
                        gwkp_env%gamma_K(:, :, ikp_local), n_RI)
          END ASSOCIATE
@@ -2974,8 +2978,8 @@ CONTAINS
             END DO
          END IF
       END ASSOCIATE
-      DEALLOCATE (chi, screened_coulomb, partial_product, u_vector, A_e, f_lambda, a_q, c_q, M_u, &
-                  M_A_e)
+      DEALLOCATE (chi, chi_U, screened_coulomb, partial_product, u_vector, A_e, f_lambda, a_q, c_q, &
+                  M_u, M_A_e)
 
    END SUBROUTINE accumulate_metric_coulomb_adjoint
 
