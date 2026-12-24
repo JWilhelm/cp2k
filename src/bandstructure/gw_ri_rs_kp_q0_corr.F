@@ -90,9 +90,10 @@ MODULE gw_ri_rs_kp_q0_corr
    USE qs_moments,                      ONLY: build_local_moment_matrix_rs_img
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE ri_rs_api,                       ONLY: &
-        X_ll_fft_type, charges_of_ri_functions, complex_bytes, ll_indices, local_complex_power, &
-        mo_coefficients_of_rank, regularized_inverse_eigenvalues, regularized_metric_inverse, &
-        ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells, rows_of_rank
+        X_ll_fft_type, charges_of_ri_functions, complex_bytes, eps_equal_image_length, ll_indices, &
+        local_complex_power, mo_coefficients_of_rank, regularized_inverse_eigenvalues, &
+        regularized_metric_inverse, ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells, &
+        rows_of_rank, supercell_images_of_cell
    USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 
@@ -102,14 +103,9 @@ MODULE gw_ri_rs_kp_q0_corr
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'gw_ri_rs_kp_q0_corr'
 
    PUBLIC :: add_gamma_corr_ll, gamma_point_correction, prepare_ri_rs_gamma_correction, &
-             q_mesh_and_gamma_shell_average, singular_head_cell_coefficients, ri_metric_head_zero, &
-             supercell_images_of_cell
+             q_mesh_and_gamma_shell_average, singular_head_cell_coefficients, ri_metric_head_zero
 
    INTEGER, PARAMETER :: gamma_reduce_elements = INT(32.0_dp*1024.0_dp**2/complex_bytes)
-   ! Images q + G of a mesh point (or R + N·L of a cell) are equally short when their lengths
-   ! differ by less than eps_equal_image_length times the shortest length (at least 1 bohr⁻¹ or
-   ! 1 bohr), which also finds equal images in cells given with six or seven digits (0.866025).
-   REAL(KIND=dp), PARAMETER :: eps_equal_image_length = 1.0E-6_dp
    ! The Gaussian factors exp(-x) of the Γ-point model are left out where x > gaussian_cutoff,
    ! exp(-36) = 2E-16.
    REAL(KIND=dp), PARAMETER :: gaussian_cutoff = 36.0_dp
@@ -955,7 +951,9 @@ CONTAINS
       IF (is_slab) CALL slab_plane_quadrature(bs_env, cells, alpha, nodes, weights)
       ALLOCATE (coefficients(SIZE(cells, 2)), SOURCE=z_zero)
       DO icell = bs_env%para_env%mepos + 1, SIZE(cells, 2), bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env, cells(:, icell), cell_images, cell_image_weights)
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, &
+                                       bs_env%nkp_grid_chi_eps_W_orig, cells(:, icell), &
+                                       cell_images, cell_image_weights)
          DO i_cell_image = 1, SIZE(cell_image_weights)
             bloch_phase = cell_image_weights(i_cell_image)* &
                           EXP(gaussi*DOT_PRODUCT(q_mesh(:, 1), cell_images(:, i_cell_image) - &
@@ -1175,7 +1173,9 @@ CONTAINS
       ALLOCATE (head_frequency(n_cells, n_frequency), SOURCE=z_zero)
       ALLOCATE (model%wing_cell_frequency(3, n_frequency, n_cells), SOURCE=z_zero)
       DO i_cell = bs_env%para_env%mepos + 1, n_cells, bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env, cells(:, i_cell), cell_images, cell_image_weights)
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, &
+                                       bs_env%nkp_grid_chi_eps_W_orig, cells(:, i_cell), &
+                                       cell_images, cell_image_weights)
          DO i_cell_image = 1, SIZE(cell_image_weights)
             r(:) = cell_images(:, i_cell_image)
             bloch_phase = cell_image_weights(i_cell_image)* &
@@ -1265,61 +1265,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE gamma_corr_cell_integrals
-
-! **************************************************************************************************
-!> \brief Cartesian lattice vectors at which the zone integral of the Γ correction is taken for a
-!> cell R of the Born-von Karman supercell of the k mesh. The mesh sum and G(R) are periodic in the
-!> supercell, the zone integral is not. In 3D the cell is represented by its shortest images
-!> R + N L, which lie in the Wigner-Seitz supercell; cells on its boundary (always on even meshes)
-!> share their weight equally among all shortest images, so the correction keeps the point
-!> symmetry of the crystal. A 2D slab takes the cell R as it is.
-!> \param bs_env ...
-!> \param cell integer lattice vector R of the cell
-!> \param cell_images Cartesian R + N L of the images
-!> \param cell_image_weights share of each image in the cell
-! **************************************************************************************************
-   SUBROUTINE supercell_images_of_cell(bs_env, cell, cell_images, cell_image_weights)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      INTEGER, INTENT(IN)                                :: cell(3)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_images(:, :), cell_image_weights(:)
-
-      INTEGER                                            :: i_candidate, image(3), l1, l2, l3, &
-                                                            l_max(3)
-      LOGICAL, ALLOCATABLE                               :: shortest(:)
-      REAL(KIND=dp)                                      :: supercell(3, 3)
-      REAL(KIND=dp), ALLOCATABLE                         :: candidates(:, :), lengths(:)
-
-      IF (ALL(bs_env%periodic == [1, 1, 0])) THEN
-         ALLOCATE (cell_images(3, 1), cell_image_weights(1))
-         cell_images(:, 1) = MATMUL(bs_env%hmat, REAL(cell, dp))
-         cell_image_weights(1) = 1.0_dp
-         RETURN
-      END IF
-      ! the shortest R + N L has |N L| <= |R| + |N₁a₁|+|N₂a₂|+|N₃a₃|, also in a skewed cell
-      supercell(:, :) = bs_env%hmat*SPREAD(REAL(bs_env%nkp_grid_chi_eps_W_orig, dp), 1, 3)
-      l_max(:) = CEILING((NORM2(MATMUL(bs_env%hmat, REAL(cell, dp))) + &
-                          SUM(NORM2(supercell, DIM=1)))*NORM2(inv_3x3(supercell), DIM=2))
-      ALLOCATE (candidates(3, PRODUCT(2*l_max + 1)), lengths(PRODUCT(2*l_max + 1)), &
-                shortest(PRODUCT(2*l_max + 1)))
-      i_candidate = 0
-      DO l1 = -l_max(1), l_max(1)
-         DO l2 = -l_max(2), l_max(2)
-            DO l3 = -l_max(3), l_max(3)
-               i_candidate = i_candidate + 1
-               image(:) = cell + bs_env%nkp_grid_chi_eps_W_orig*[l1, l2, l3]
-               candidates(:, i_candidate) = MATMUL(bs_env%hmat, REAL(image, dp))
-               lengths(i_candidate) = NORM2(candidates(:, i_candidate))
-            END DO
-         END DO
-      END DO
-      shortest(:) = lengths <= MINVAL(lengths) + eps_equal_image_length*MAX(1.0_dp, MINVAL(lengths))
-      ALLOCATE (cell_images(3, COUNT(shortest)), cell_image_weights(COUNT(shortest)))
-      cell_images(1, :) = PACK(candidates(1, :), shortest)
-      cell_images(2, :) = PACK(candidates(2, :), shortest)
-      cell_images(3, :) = PACK(candidates(3, :), shortest)
-      cell_image_weights(:) = 1.0_dp/REAL(COUNT(shortest), dp)
-      DEALLOCATE (candidates, lengths, shortest)
-   END SUBROUTINE supercell_images_of_cell
 
 ! **************************************************************************************************
 !> \brief Transform cached response and solve (I+F^H Z^H B Z F) X = F^H Z^H E.

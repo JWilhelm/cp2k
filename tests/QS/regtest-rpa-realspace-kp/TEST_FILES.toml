@@ -60,7 +60,13 @@
 ]
 # all-electron LiH with Li 1s frozen: E^EXX with the core functions off the RI-RS grid
 "11_RIRS_RPA_PBE_LiH_frozen_core.inp"                 = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3713048692},
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3712808249},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0556768071}
+]
+# RPA energy with the orbitals of a Hartree-Fock SCF with HF%RI_RS. CHOLESKY OFF and EPS_EIGVAL remove two
+# combinations of AO functions; keeping them in RPA changes E^EXX by 0.097 Ha.
+"12_RIRS_RPA_HF_periodic_H2_odd_k.inp"                = [
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.9393999399},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0404206963}
 ]
 #EOF

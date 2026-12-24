@@ -237,6 +237,12 @@ For PBE0, use `POTENTIAL_TYPE COULOMB` and the PBE functional with `SCALE_X 0.75
   [SCALE_COULOMB](#CP2K_INPUT.FORCE_EVAL.DFT.XC.HF.INTERACTION_POTENTIAL.SCALE_COULOMB) and
   [SCALE_LONGRANGE](#CP2K_INPUT.FORCE_EVAL.DFT.XC.HF.INTERACTION_POTENTIAL.SCALE_LONGRANGE)) are
   implemented. Other interactions stop with an error message.
+- **All-electron basis sets**: with GAPW and k-points in a cell that is periodic in x, y and z,
+  [SEPARATE_CORE_VALENCE_BASIS](#CP2K_INPUT.FORCE_EVAL.DFT.XC.HF.RI_RS.SEPARATE_CORE_VALENCE_BASIS)
+  splits every basis function into a diffuse part on the RI-RS grid and a steep part, whose exchange
+  is computed on grids around the atoms. The default of 10 bohr⁻² is used as soon as one element has
+  no pseudopotential. Check the result with a second value, and use a larger `RI_AO_RATIO` for small
+  basis sets.
 - **Spin-orbit coupling**: hybrid functionals work with [DFT%SOC](#CP2K_INPUT.FORCE_EVAL.DFT.SOC)
   `METHOD PERTURBATIVE`. `METHOD SELF_CONSISTENT` would need the exchange of all four spin blocks of
   the spinor density matrix and is not implemented.
