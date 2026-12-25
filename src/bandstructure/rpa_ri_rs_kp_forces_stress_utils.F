@@ -54,7 +54,8 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'rpa_ri_rs_kp_forces_stress_utils'
 
-   PUBLIC :: chi_adjoint_to_time, &
+   PUBLIC :: add_minus_xc_operator_at_scf_occupations, &
+             chi_adjoint_to_time, &
              compute_chi_z_adjoint, &
              compute_rpa_theta, &
              exchange_singular_weight_and_charge_derivative, &
@@ -163,12 +164,13 @@ CONTAINS
 !>
 !>        with G^emp for occupied n and G^occ for empty n.
 !>        Θ, Θ̃ and Ξ include E^EXX and Θ, Θ̃ the energy Σ_k Σ_i ⟨ψ_ik|O|ψ_ik⟩ s/N_k of a one-body
-!>        operator O (-v_xc for -E_xc[n]), i.e. they belong to E_c + E^EXX + that energy.
+!>        operator O (Σˣ of the core functions), i.e. they belong to E_c + E^EXX + that energy.
 !>
 !> \param bs_env SCF mesh, imaginary-time grid, RI-RS grid, spin degeneracy s and para_env that
 !>        owns the k points
 !> \param gwkp_env W_PQ_tau = dE_c/dχ_PQ(q,iτ) of the solved q, ψ_nk(r_l) of the SCF mesh
-!> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin) as theta
+!> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin) as theta, allocated only with
+!>        core functions
 !> \param theta Θ_pq(k), indexed (p, q, local k, spin), for the k points owned in bs_env%para_env,
 !>        MOD(k-1,P)
 !> \param theta_energy Θ̃_pq(k), same layout
@@ -405,11 +407,66 @@ CONTAINS
       DEALLOCATE (band_weights, band_weight_derivatives)
       DEALLOCATE (all_k, k_order, k_counts, coulomb_q, J_psi, mo_coeff, greens_function_norms, &
                   cell_active)
-      DEALLOCATE (one_body_mo)
+      IF (ALLOCATED(one_body_mo)) DEALLOCATE (one_body_mo)
 
       CALL timestop(handle)
 
    END SUBROUTINE compute_rpa_theta
+
+! **************************************************************************************************
+!> \brief Adds the derivative of -E^xc[n] to Θ and Θ̃ of compute_rpa_theta. n is the density of the
+!>        SCF with the occupations f_nk of the SCF, also when RPA is calculated at zero temperature
+!>        (zero_temperature_for_large_scf_gap):
+!>
+!>          Θ_pq(k) += -(s/N_k) (f_p - f_q)/(ε_p - ε_q) ⟨ψ_pk|v^xc|ψ_qk⟩, Θ̃ with ε f instead of f.
+!>
+!> \param bs_env SCF mesh, eigenvalues, spin degeneracy s and para_env that owns the k points
+!> \param kT k_B T of the SCF, 0 without smearing
+!> \param mu chemical potential of the SCF, not used for kT = 0
+!> \param minus_xc_mo -⟨ψ_pk|v^xc|ψ_qk⟩, indexed (p, q, local k, spin)
+!> \param theta Θ_pq(k), same layout
+!> \param theta_energy Θ̃_pq(k), same layout
+! **************************************************************************************************
+   SUBROUTINE add_minus_xc_operator_at_scf_occupations(bs_env, kT, mu, minus_xc_mo, theta, theta_energy)
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      REAL(KIND=dp), INTENT(IN)                          :: kT, mu
+      COMPLEX(KIND=dp), INTENT(IN)                       :: minus_xc_mo(:, :, :, :)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: theta(:, :, :, :), &
+                                                            theta_energy(:, :, :, :)
+
+      INTEGER                                            :: ikp, ikp_local, ispin, n_ao
+      REAL(KIND=dp)                                      :: weight
+      REAL(KIND=dp), ALLOCATABLE                         :: divided(:, :), divided_energy(:, :), &
+                                                            occupation_derivatives(:), &
+                                                            occupations(:)
+
+      n_ao = bs_env%n_ao
+      weight = bs_env%spin_degeneracy/REAL(bs_env%nkp_scf_desymm, dp)
+      ALLOCATE (divided(n_ao, n_ao), divided_energy(n_ao, n_ao), occupations(n_ao))
+      ALLOCATE (occupation_derivatives(n_ao), SOURCE=0.0_dp)
+      DO ispin = 1, bs_env%n_spin
+         DO ikp = bs_env%para_env%mepos + 1, bs_env%nkp_scf_desymm, bs_env%para_env%num_pe
+            ikp_local = (ikp - 1)/bs_env%para_env%num_pe + 1
+            ASSOCIATE (energies => bs_env%eigenval_scf(:, ikp, ispin))
+               IF (kT > 0.0_dp) THEN
+                  occupations(:) = orbital_occupation(energies - mu, kT)
+                  occupation_derivatives(:) = -occupations*orbital_occupation(mu - energies, kT)/kT
+               ELSE
+                  occupations(:) = 0.0_dp
+                  occupations(1:bs_env%n_occ(ispin)) = 1.0_dp
+               END IF
+               CALL divided_differences(energies, occupations, occupation_derivatives, divided, &
+                                        divided_energy)
+            END ASSOCIATE
+            theta(:, :, ikp_local, ispin) = theta(:, :, ikp_local, ispin) + &
+                                            weight*divided*minus_xc_mo(:, :, ikp_local, ispin)
+            theta_energy(:, :, ikp_local, ispin) = theta_energy(:, :, ikp_local, ispin) + &
+                                                   weight*divided_energy*minus_xc_mo(:, :, ikp_local, ispin)
+         END DO
+      END DO
+      DEALLOCATE (divided, divided_energy, occupations, occupation_derivatives)
+
+   END SUBROUTINE add_minus_xc_operator_at_scf_occupations
 
 ! **************************************************************************************************
 !> \brief Adds the terms of one time point, spin and Green's function to Θ, Θ̃ and Ξ of

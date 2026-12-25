@@ -142,6 +142,10 @@ MODULE post_scf_bandstructure_utils
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'post_scf_bandstructure_utils'
 
+   ! Band gap in units of k_B T above which the smearing does not matter: occupation numbers within
+   ! exp(-10) = 5E-5 of 0 and 1 for the chemical potential in the middle of the gap
+   REAL(KIND=dp), PARAMETER, PUBLIC :: gap_smear_ratio = 20.0_dp
+
 CONTAINS
 
 ! **************************************************************************************************
@@ -3588,8 +3592,6 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       REAL(KIND=dp), DIMENSION(:, :, :)                  :: eigenval
       REAL(KIND=dp)                                      :: n_el, maxocc, VBM, CBM, e_fermi
-
-      REAL(KIND=dp), PARAMETER                           :: gap_smear_ratio = 20.0_dp
 
       REAL(KIND=dp)                                      :: kTS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: f_occ

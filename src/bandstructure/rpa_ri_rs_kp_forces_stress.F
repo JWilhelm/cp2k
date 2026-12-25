@@ -81,7 +81,8 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               forces_stress_from_metric_and_coulomb,&
                                               mo_coefficients_of_rank,&
                                               similarity_transform
-   USE rpa_ri_rs_kp_forces_stress_utils,ONLY: chi_adjoint_to_time,&
+   USE rpa_ri_rs_kp_forces_stress_utils,ONLY: add_minus_xc_operator_at_scf_occupations,&
+                                              chi_adjoint_to_time,&
                                               compute_chi_z_adjoint,&
                                               compute_rpa_theta,&
                                               exchange_singular_weight_and_charge_derivative,&
@@ -115,6 +116,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'add_rpa_ri_rs_forces_and_stress'
 
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: minus_xc_mo(:, :, :, :)
       INTEGER                                            :: handle
       LOGICAL                                            :: z_vector_converged
       REAL(KIND=dp)                                      :: e_exx_steep, singular_weight, &
@@ -150,7 +152,7 @@ CONTAINS
       ! 2. Forces and stress of -E^xc[n] at the fixed SCF density matrix; -E^xc[n] enters the
       !    unrelaxed density matrix as the one-body operator -⟨ψ^σ_pk|v^xc_σ|ψ^σ_qk⟩
       !
-      CALL forces_stress_and_operator_of_minus_xc_energy(qs_env, bs_env, fs%one_body_mo)
+      CALL forces_stress_and_operator_of_minus_xc_energy(qs_env, bs_env, minus_xc_mo)
 
       ! 2b. Core functions: E^EXX of the pair densities with a steep function (atom-centred grids
       !     and compensation Gaussians) enters the unrelaxed density matrix as the operator
@@ -160,6 +162,8 @@ CONTAINS
       virial_steep(:, :) = 0.0_dp
       ALLOCATE (dE_dR_steep(3, bs_env%n_atom), SOURCE=0.0_dp)
       IF (ALLOCATED(bs_env%valence_aos)) THEN
+         ALLOCATE (fs%one_body_mo, MOLD=minus_xc_mo)
+         fs%one_body_mo(:, :, :, :) = z_zero
          CALL exchange_of_steep_functions_for_forces(bs_env, qs_env, gwkp_env, fs%one_body_mo, fs%xi, &
                                                      fs%chi_z_adjoint, dE_dR_steep, virial_steep, &
                                                      e_exx_steep)
@@ -170,6 +174,11 @@ CONTAINS
       !
       CALL compute_rpa_theta(bs_env, gwkp_env, fs%one_body_mo, fs%theta, fs%theta_energy, fs%xi, &
                              fs%projection_overlap)
+      CALL get_qs_env(qs_env, kpoints=kpoints)
+      CALL add_minus_xc_operator_at_scf_occupations(bs_env, scf_electronic_temperature(qs_env), &
+                                                    kpoints%kp_env(1)%mos(1)%mu, minus_xc_mo, &
+                                                    fs%theta, fs%theta_energy)
+      DEALLOCATE (minus_xc_mo)
 
       ! 4. Forces and stress of E_c^RPA + E^EXX at fixed orbitals (Eq. 56) from the AO
       !    values ϕ_μ(r_l) on the grid; the strain derivative moves the grid points with their atoms
@@ -208,7 +217,6 @@ CONTAINS
       !
       !    and W⁰_pq(k) the same with Θ̃(k); C(k): orbitals of bs_env, s: spin degeneracy
       !
-      CALL get_qs_env(qs_env, kpoints=kpoints)
       CALL mo_coefficients_of_rank(bs_env%para_env, bs_env%cfm_mo_coeff_kp(1:bs_env%nkp_scf_desymm, :), &
                                    fs%mo_coeff)
       CALL unrelaxed_density_matrices_in_scf_orbitals(qs_env, bs_env, kpoints, fs%mo_coeff, &

@@ -136,6 +136,7 @@ MODULE gw_utils
                                               post_scf_bandstructure_type
    USE post_scf_bandstructure_utils,    ONLY: G_occ_vir_column_factors,&
                                               compute_xkp,&
+                                              gap_smear_ratio,&
                                               gw_flavour_label,&
                                               prepare_bandstructure_transform,&
                                               states_below_chemical_potential
@@ -3919,8 +3920,10 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief RPA and GW at zero electronic temperature when the indirect band gap of the SCF on the
-!>        k mesh is larger than 0.5 eV: the smearing of the SCF then only helps the SCF to converge,
-!>        and the algorithms at T = 0 are more robust than those at the electronic temperature.
+!>        k mesh is larger than 0.5 eV and 20 k_B T: the smearing of the SCF then only helps the SCF
+!>        to converge, and the algorithms at T = 0 are more robust than those at the electronic
+!>        temperature. With a smaller gap, the SCF has partly filled bands: at T = 0, E^EXX + E_c
+!>        would belong to other occupation numbers than the density of the SCF.
 !>        With N = number of electrons / maximum occupation of a state and ε_1(k) <= ε_2(k) <= ...
 !>        the energies of all spin channels at k,
 !>
@@ -3962,7 +3965,8 @@ CONTAINS
          DEALLOCATE (energies, order)
       END IF
 
-      IF (gap*evolt > max_gap_finite_temperature) bs_env%temperature = 0.0_dp
+      IF (gap*evolt > max_gap_finite_temperature .AND. &
+          gap > gap_smear_ratio*bs_env%temperature) bs_env%temperature = 0.0_dp
 
       u = bs_env%unit_nr
       IF (u > 0) THEN
@@ -3975,12 +3979,13 @@ CONTAINS
             WRITE (u, '(T2,A,T61,F20.3)') 'Indirect band gap of the SCF on the k mesh (eV):', &
                gap*evolt
             IF (bs_env%temperature == 0.0_dp) THEN
-               WRITE (u, '(T2,A)') 'Band gap of the SCF above 0.5 eV: RPA and GW at zero '// &
-                  'electronic temperature,'
-               WRITE (u, '(T2,A)') 'not at the temperature of the Fermi-Dirac smearing of the SCF.'
+               WRITE (u, '(T2,A)') 'Band gap of the SCF above 0.5 eV and 20 k_B T: '// &
+                  'RPA and GW at zero'
+               WRITE (u, '(T2,A)') 'electronic temperature, not at that of the Fermi-Dirac '// &
+                  'smearing of the SCF.'
             ELSE
-               WRITE (u, '(T2,A)') 'Band gap of the SCF below 0.5 eV: RPA and GW at the '// &
-                  'electronic temperature'
+               WRITE (u, '(T2,A)') 'Band gap of the SCF below 0.5 eV or 20 k_B T: '// &
+                  'RPA and GW at the electronic temperature'
                WRITE (u, '(T2,A)') 'of the Fermi-Dirac smearing of the SCF.'
             END IF
          END IF
@@ -3990,7 +3995,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief RPA and GW (grand potential, self-energy) at the electronic temperature k_B T of the
-!>        Fermi-Dirac smearing of the SCF for a metal or a band gap of the SCF below 0.5 eV (T = 0
+!>        Fermi-Dirac smearing of the SCF for a metal or a band gap of the SCF below 0.5 eV or
+!>        20 k_B T (T = 0
 !>        otherwise, and for an SCF without Fermi-Dirac smearing), and the chemical potential μ
 !>        from the electron count with the occupations f_nk = 1/(e^{(ε_nk-μ)/k_BT} + 1) of all
 !>        bands of the k mesh.
