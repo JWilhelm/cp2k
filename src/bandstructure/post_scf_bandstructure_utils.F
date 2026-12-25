@@ -66,9 +66,9 @@ MODULE post_scf_bandstructure_utils
    USE dft_plus_u,                      ONLY: plus_u_kp_apply,&
                                               plus_u_kp_prepare
    USE input_constants,                 ONLY: &
-        G0W0, bse_fulldiag, cholesky_off, cohsex_off, evGW0, int_ldos_z, ri_rs_Gamma, &
-        ri_rs_Gamma_static_cohsex, ri_rs_kp, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex, &
-        smear_fermi_dirac, tensor_Gamma, tensor_Gamma_static_cohsex, tensor_kp
+        G0W0, bse_fulldiag, cohsex_off, evGW0, int_ldos_z, ri_rs_Gamma, ri_rs_Gamma_static_cohsex, &
+        ri_rs_kp, ri_rs_non_periodic, ri_rs_non_periodic_static_cohsex, smear_fermi_dirac, &
+        tensor_Gamma, tensor_Gamma_static_cohsex, tensor_kp
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
