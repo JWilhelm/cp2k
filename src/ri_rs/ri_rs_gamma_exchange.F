@@ -79,7 +79,8 @@ MODULE ri_rs_gamma_exchange
 
    ! Images with erfc(ω r)/r below this value are left out of the lattice sums
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_erfc_range = 1.0E-12_dp
-   ! Ewald splitting η = ewald_eta_factor √π/Ω^(1/3) of the 3D Coulomb interaction
+   ! Ewald splitting η = ewald_eta_factor √π/Ω^(1/3) of the 3D Coulomb interaction; a large
+   ! factor keeps the lattice sum of erfc(η r)/r short, the more expensive part of the Ewald sum
    REAL(KIND=dp), PARAMETER, PRIVATE :: ewald_eta_factor = 3.0_dp
 
 CONTAINS
@@ -113,9 +114,9 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'exchange_interaction_in_ri_basis'
 
       INTEGER                                            :: handle, n_periodic
-      LOGICAL                                            :: contract, use_V_pq
+      LOGICAL                                            :: contract, direct_erfc_sum, use_V_pq
       REAL(KIND=dp)                                      :: eta, kappa, scale_coulomb, &
-                                                            scale_long_range, volume, xi
+                                                            scale_long_range, xi
       TYPE(cell_type), POINTER                           :: cell
       TYPE(coulomb_operator_type)                        :: coulomb
       TYPE(cp_fm_struct_type), POINTER                   :: struct_V
@@ -127,27 +128,8 @@ CONTAINS
       CALL get_qs_env(qs_env, cell=cell)
       n_periodic = COUNT(cell%perd /= 0)
       madelung_scale = 0.0_dp
-      ! Ω; κ c_P c_Q the finite G = 0 term of V (2D: its constant part), taken out below
-      volume = cell%deth
-      ! Ewald splitting of a 3D cell; erfc(ω r)/r with ω < η is computed as 1/r - erf(ω r)/r because
-      ! its lattice sum has more terms than the one of erfc(η r)/r
-      eta = ewald_eta_factor*SQRT(pi)/volume**(1.0_dp/3.0_dp)
-      kappa = 0.0_dp
-
-      ! v(r) = a/r + b erf(ω r)/r
-      scale_coulomb = 1.0_dp
-      scale_long_range = 0.0_dp
-      SELECT CASE (potential%potential_type)
-      CASE (do_potential_coulomb, do_potential_truncated)
-      CASE (do_potential_short)
-         scale_long_range = -1.0_dp
-      CASE (do_potential_mix_cl)
-         scale_coulomb = potential%scale_coulomb
-         scale_long_range = potential%scale_longrange
-      CASE DEFAULT
-         CALL cp_abort(__LOCATION__, "RI-RS exchange without k-points: POTENTIAL_TYPE must be "// &
-                       "COULOMB, TRUNCATED, SHORTRANGE or MIX_CL")
-      END SELECT
+      CALL terms_of_exchange_interaction(potential, cell, scale_coulomb, scale_long_range, eta, &
+                                         direct_erfc_sum, kappa)
 
       ! V of the RI_AUX functions (AUTO_RI: reference functions, contracted below); AUTO_RI of a
       ! molecule with the Coulomb interaction: V_pq = (p|1/r|q) of the AUTO_RI basis
@@ -174,9 +156,6 @@ CONTAINS
          CALL add_two_centre_matrix(qs_env, struct_V, potential, 1.0_dp, fm_V)
          IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T72,F10.3)') &
             'RI-RS exchange: truncated Coulomb operator, R_c (Å)', potential%cutoff_radius*angstrom
-         ! κ = (1/Ω) ∫ θ(R_c − r)/r d³r = 2π R_c²/Ω; 2D: (1/A) ∫ θ(R_c − ρ)/ρ d²ρ = 2π R_c/A
-         IF (n_periodic == 3) kappa = twopi*potential%cutoff_radius**2/volume
-         IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
       ELSE IF (n_periodic == 0) THEN
          ! V_PQ = (a + b) (P|1/r|Q) − b (P|erfc(ω r)/r|Q)
          IF (ABS(scale_coulomb + scale_long_range) > eps_long_range_weight) THEN
@@ -188,16 +167,10 @@ CONTAINS
             CALL add_two_centre_matrix(qs_env, struct_V, erfc_operator(potential%omega), &
                                        -scale_long_range, fm_V)
          END IF
-      ELSE IF (ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight .AND. &
-               .NOT. (n_periodic == 3 .AND. potential%omega < eta)) THEN
+      ELSE IF (direct_erfc_sum) THEN
          ! V_PQ = a Σ_T (P|erfc(ω r)/r|Q T)
          CALL add_two_centre_matrix(qs_env, struct_V, erfc_operator(potential%omega), &
                                     scale_coulomb, fm_V)
-         ! κ = (a/Ω) ∫ erfc(ω r)/r d³r = a π/(Ω ω²); 2D: (a/A) ∫ erfc(ω ρ)/ρ d²ρ = 2√π a/(A ω)
-         IF (n_periodic == 3) kappa = scale_coulomb*pi/(volume*potential%omega**2)
-         IF (n_periodic == 2) THEN
-            kappa = scale_coulomb*2.0_dp*SQRT(pi)/(periodic_area_2d(cell)*potential%omega)
-         END IF
       ELSE IF (n_periodic == 3) THEN
          ! V = a V^C + b V^erf(ω): V^C as Ewald sum with η, both without the G = 0 term
          IF (scale_coulomb /= 0.0_dp) THEN
@@ -210,8 +183,6 @@ CONTAINS
          IF (scale_long_range /= 0.0_dp) THEN
             CALL add_reciprocal_ewald_term(qs_env, struct_V, potential%omega, &
                                            scale_long_range, fm_V)
-            ! b V^erf(ω) holds κ c_P c_Q with κ = −b π/(Ω ω²)
-            kappa = -scale_long_range*pi/(volume*potential%omega**2)
          END IF
          ! Madelung potential ξ < 0 of a unit point charge in its images and the background
          xi = -madelung_constant_3d(cell%hmat)
@@ -283,6 +254,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'exchange_interaction_forces_stress'
 
       INTEGER                                            :: handle, n_periodic
+      LOGICAL                                            :: direct_erfc_sum
       REAL(KIND=dp)                                      :: d_minus_xi(3, 3), eta, kappa, minus_xi, &
                                                             scale_coulomb, scale_long_range, &
                                                             strain_projector(3, 3)
@@ -293,24 +265,13 @@ CONTAINS
 
       CALL get_qs_env(qs_env, cell=cell)
       n_periodic = COUNT(cell%perd /= 0)
-      kappa = 0.0_dp
-
-      ! v(r) = a/r + b erf(ω r)/r and the terms of V_PQ as in exchange_interaction_in_ri_basis;
       ! V does not depend on η, which is kept fixed
-      eta = ewald_eta_factor*SQRT(pi)/cell%deth**(1.0_dp/3.0_dp)
-      scale_coulomb = 1.0_dp
-      scale_long_range = 0.0_dp
-      IF (potential%potential_type == do_potential_short) scale_long_range = -1.0_dp
-      IF (potential%potential_type == do_potential_mix_cl) THEN
-         scale_coulomb = potential%scale_coulomb
-         scale_long_range = potential%scale_longrange
-      END IF
+      CALL terms_of_exchange_interaction(potential, cell, scale_coulomb, scale_long_range, eta, &
+                                         direct_erfc_sum, kappa)
 
       IF (potential%potential_type == do_potential_truncated) THEN
          CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, potential, 1.0_dp, gamma_V, &
                                                       dE_dR, virial)
-         IF (n_periodic == 3) kappa = twopi*potential%cutoff_radius**2/cell%deth
-         IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
       ELSE IF (n_periodic == 0) THEN
          IF (ABS(scale_coulomb + scale_long_range) > eps_long_range_weight) THEN
             coulomb%potential_type = do_potential_coulomb
@@ -323,15 +284,10 @@ CONTAINS
                                                          erfc_operator(potential%omega), &
                                                          -scale_long_range, gamma_V, dE_dR, virial)
          END IF
-      ELSE IF (ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight .AND. &
-               .NOT. (n_periodic == 3 .AND. potential%omega < eta)) THEN
+      ELSE IF (direct_erfc_sum) THEN
          CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, &
                                                       erfc_operator(potential%omega), &
                                                       scale_coulomb, gamma_V, dE_dR, virial)
-         IF (n_periodic == 3) kappa = scale_coulomb*pi/(cell%deth*potential%omega**2)
-         IF (n_periodic == 2) THEN
-            kappa = scale_coulomb*2.0_dp*SQRT(pi)/(periodic_area_2d(cell)*potential%omega)
-         END IF
       ELSE IF (n_periodic == 3) THEN
          IF (scale_coulomb /= 0.0_dp) THEN
             CALL forces_stress_from_two_centre_integrals(ri_rs, auto_ri, erfc_operator(eta), &
@@ -342,7 +298,6 @@ CONTAINS
          IF (scale_long_range /= 0.0_dp) THEN
             CALL reciprocal_ewald_forces_stress(qs_env, ri_rs, auto_ri, potential%omega, &
                                                 scale_long_range, gamma_V, dE_dR, virial)
-            kappa = -scale_long_range*pi/(cell%deth*potential%omega**2)
          END IF
          ! (a + b) ξ of m
          IF (ri_rs%para_env%is_source()) THEN
@@ -363,6 +318,64 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE exchange_interaction_forces_stress
+
+! **************************************************************************************************
+!> \brief Terms of the interaction v(r) = a/r + b erf(ω r)/r or θ(R_c − r)/r for its energy and its
+!>        derivatives
+!> \param potential interaction v
+!> \param cell the cell
+!> \param scale_coulomb a
+!> \param scale_long_range b
+!> \param eta Ewald splitting η of a 3D cell
+!> \param direct_erfc_sum a = -b: V_PQ = a Σ_T (P|erfc(ω r)/r|Q T) is summed over the lattice
+!> \param kappa κ: V_PQ holds κ c_P c_Q, the finite G = 0 term (2D: its constant part)
+! **************************************************************************************************
+   SUBROUTINE terms_of_exchange_interaction(potential, cell, scale_coulomb, scale_long_range, eta, &
+                                            direct_erfc_sum, kappa)
+      TYPE(coulomb_operator_type), INTENT(IN)            :: potential
+      TYPE(cell_type), POINTER                           :: cell
+      REAL(KIND=dp), INTENT(OUT)                         :: scale_coulomb, scale_long_range, eta
+      LOGICAL, INTENT(OUT)                               :: direct_erfc_sum
+      REAL(KIND=dp), INTENT(OUT)                         :: kappa
+
+      INTEGER                                            :: n_periodic
+
+      n_periodic = COUNT(cell%perd /= 0)
+      scale_coulomb = 1.0_dp
+      scale_long_range = 0.0_dp
+      SELECT CASE (potential%potential_type)
+      CASE (do_potential_coulomb, do_potential_truncated)
+      CASE (do_potential_short)
+         scale_long_range = -1.0_dp
+      CASE (do_potential_mix_cl)
+         scale_coulomb = potential%scale_coulomb
+         scale_long_range = potential%scale_longrange
+      CASE DEFAULT
+         CALL cp_abort(__LOCATION__, "RI-RS exchange without k-points: POTENTIAL_TYPE must be "// &
+                       "COULOMB, TRUNCATED, SHORTRANGE or MIX_CL")
+      END SELECT
+
+      ! erfc(ω r)/r with ω < η in a 3D cell is computed as 1/r - erf(ω r)/r because its lattice sum
+      ! has more terms than the one of erfc(η r)/r
+      eta = ewald_eta_factor*SQRT(pi)/cell%deth**(1.0_dp/3.0_dp)
+      direct_erfc_sum = n_periodic > 0 .AND. potential%potential_type /= do_potential_truncated &
+                        .AND. ABS(scale_coulomb + scale_long_range) <= eps_long_range_weight &
+                        .AND. .NOT. (n_periodic == 3 .AND. potential%omega < eta)
+
+      kappa = 0.0_dp
+      IF (potential%potential_type == do_potential_truncated) THEN
+         ! (1/Ω) ∫ θ(R_c − r)/r d³r = 2π R_c²/Ω; 2D: (1/A) ∫ θ(R_c − ρ)/ρ d²ρ = 2π R_c/A
+         IF (n_periodic == 3) kappa = twopi*potential%cutoff_radius**2/cell%deth
+         IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
+      ELSE IF (scale_long_range /= 0.0_dp) THEN
+         ! −(b/Ω) ∫ erfc(ω r)/r d³r = −b π/(Ω ω²); 2D: −(b/A) ∫ erfc(ω ρ)/ρ d²ρ = −2√π b/(A ω)
+         IF (n_periodic == 3) kappa = -scale_long_range*pi/(cell%deth*potential%omega**2)
+         IF (n_periodic == 2) THEN
+            kappa = -scale_long_range*2.0_dp*SQRT(pi)/(periodic_area_2d(cell)*potential%omega)
+         END IF
+      END IF
+
+   END SUBROUTINE terms_of_exchange_interaction
 
 ! **************************************************************************************************
 !> \brief Forces and stress from the reciprocal-space part of the Ewald sum of V_PQ at the Γ-point;

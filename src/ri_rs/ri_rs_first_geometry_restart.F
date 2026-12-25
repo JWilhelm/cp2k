@@ -293,7 +293,8 @@ CONTAINS
          first_geometry%fit_domain_available = .NOT. IS_IOSTAT_END(io_status)
          first_geometry%fit_on_all_grid_points = .FALSE.
          IF (first_geometry%fit_domain_available) THEN
-            READ (record, *, IOSTAT=io_status) label, first_geometry%fit_on_all_grid_points
+            IF (io_status == 0) READ (record, *, IOSTAT=io_status) label, &
+               first_geometry%fit_on_all_grid_points
             IF (io_status /= 0 .OR. label /= "FIT_ON_ALL_GRID_POINTS") THEN
                CALL cp_abort(__LOCATION__, "RI-RS restart file "//file_name// &
                              ": FIT_ON_ALL_GRID_POINTS cannot be read")
