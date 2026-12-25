@@ -13,7 +13,8 @@
 "HBr-x2c-forces.inp"    = [{matcher = "DEBUG_force_sum", tol = 1e-5, ref = 0.0}]
 "HBr-x2c-kp-stress.inp" = [
   {matcher = "E_total", tol = 1e-10, ref = -2598.79173255983051},
-  {matcher = "M031", tol = 1e-7, ref = -8621.67044253}
+  {matcher = "M031", tol = 1e-7, ref = -8621.67044253},
+  {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -13264.26671}
 ]
 # DFT%SOC with RELATIVISTIC%METHOD X2C: spin-orbit matrices of the X2C Hamiltonian,
 # HBr molecule and Ar crystal with k points

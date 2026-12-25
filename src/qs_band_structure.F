@@ -344,9 +344,9 @@ CONTAINS
                WRITE (UNIT=bs_data_unit, FMT="(A,I0,T15,A,I0,A,T24,3(1X,F14.8),3X,F14.8)") &
                   "#  Point ", ik_offset + ik, "  Spin ", ispin, ":", xkp(1:3, ik), path_weight
                WRITE (UNIT=bs_data_unit, FMT="(A)") &
-                  "#   Band    Energy [eV]     Occupation"
+                  "#   Band      Energy [eV]     Occupation"
                DO imo = 1, nmo
-                  WRITE (UNIT=bs_data_unit, FMT="(T2,I7,2(1X,F14.8))") &
+                  WRITE (UNIT=bs_data_unit, FMT="(T2,I7,1X,F16.8,1X,F14.8)") &
                      imo, eigval(imo)*evolt, occnum(imo)
                END DO
             END IF

@@ -753,13 +753,13 @@ CONTAINS
                WRITE (UNIT=bs_data_unit, FMT="(A,I0,T15,A,I0,A,T24,3(1X,F14.8),3X,F14.8)") &
                   "#  Point ", ik, "  Spin ", ispin, ":", kpgeneral(1:3, ik), path_weight
                WRITE (UNIT=bs_data_unit, FMT="(A)", ADVANCE="NO") &
-                  "#   Band    Energy [eV]     Occupation   Unfold_Weight"
+                  "#   Band      Energy [eV]     Occupation   Unfold_Weight"
                DO g = 1, ngrp_out
                   WRITE (UNIT=bs_data_unit, FMT="(A,I0)", ADVANCE="NO") "   W_grp", g
                END DO
                WRITE (UNIT=bs_data_unit, FMT="(A)") ""
                DO imo = 1, nmo
-                  WRITE (UNIT=bs_data_unit, FMT="(T2,I7,*(1X,F14.8))") imo, &
+                  WRITE (UNIT=bs_data_unit, FMT="(T2,I7,1X,F16.8,*(1X,F14.8))") imo, &
                      eigval_all(imo, ikmap, ispin)*evolt, occnum_all(imo, ikmap, ispin), &
                      (wall(ik, imo, g, ispin), g=0, ngrp_out)
                END DO
