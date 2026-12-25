@@ -373,7 +373,9 @@ CONTAINS
          ri_rs_hfx%regularization_RI = optimized_M_regularization
       ELSE
          CALL ri_2c_matrix_gamma(qs_env, fm_M, ri_struct, ri_metric, ri_rs_hfx%auto_ri)
-         CALL fm_regularized_metric_inverse(fm_M(1, 1), ri_rs_hfx%regularization_RI)
+         CALL fm_regularized_metric_inverse(fm_M(1, 1), ri_rs_hfx%regularization_RI, &
+                                            eigenvectors=ri_rs_hfx%metric_eigenvectors, &
+                                            eigenvalues=ri_rs_hfx%metric_eigenvalues)
       END IF
       CALL cp_fm_struct_release(ri_struct)
 
@@ -386,7 +388,10 @@ CONTAINS
                                             ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs%mat_Z_lP, &
                                             ri_rs_hfx%matrix_V_aux, ri_rs_hfx%madelung_scale, unit_nr, &
                                             ri_rs_hfx%interaction)
-      IF (.NOT. ri_rs_hfx%ri_rs%forces_in_run) CALL cp_fm_release(ri_rs_hfx%interaction)
+      IF (.NOT. ri_rs_hfx%ri_rs%forces_in_run) THEN
+         CALL cp_fm_release(ri_rs_hfx%interaction)
+         CALL cp_fm_release(ri_rs_hfx%metric_eigenvectors)
+      END IF
       CALL dbcsr_filter(ri_rs_hfx%matrix_V_aux, ri_rs_hfx%ri_rs%eps_filter)
       CALL cp_fm_release(fm_M)
 

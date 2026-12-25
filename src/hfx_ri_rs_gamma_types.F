@@ -52,6 +52,10 @@ MODULE hfx_ri_rs_gamma_types
       ! V_PQ, kept if the run computes forces, and ε of the regularized inverse M⁺
       TYPE(cp_fm_type)                                   :: interaction = cp_fm_type()
       REAL(KIND=dp)                                      :: regularization_RI = 0.0_dp
+      ! eigenvectors X_Pi and eigenvalues λ_i of M_PQ, kept if the run computes forces (not for a
+      ! molecule with AUTO_RI)
+      TYPE(cp_fm_type)                                   :: metric_eigenvectors = cp_fm_type()
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: metric_eigenvalues
       ! number of exchange builds of the geometry
       INTEGER                                            :: n_ks_builds = 0
    END TYPE hfx_ri_rs_gamma_type
@@ -70,6 +74,7 @@ CONTAINS
       CALL auto_ri_release(ri_rs_hfx%auto_ri)
       CALL dbcsr_release(ri_rs_hfx%matrix_V_aux)
       CALL cp_fm_release(ri_rs_hfx%interaction)
+      CALL cp_fm_release(ri_rs_hfx%metric_eigenvectors)
       CALL grid_panel_cache_release(ri_rs_hfx%panel_cache)
       IF (ASSOCIATED(ri_rs_hfx%basis_set_AO)) DEALLOCATE (ri_rs_hfx%basis_set_AO)
       IF (ASSOCIATED(ri_rs_hfx%basis_set_RI)) DEALLOCATE (ri_rs_hfx%basis_set_RI)

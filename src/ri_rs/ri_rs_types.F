@@ -16,6 +16,8 @@ MODULE ri_rs_types
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
                                               dbcsr_release,&
                                               dbcsr_type
+   USE cp_fm_types,                     ONLY: cp_fm_release,&
+                                              cp_fm_type
    USE input_constants,                 ONLY: do_potential_id
    USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: default_path_length,&
@@ -157,6 +159,10 @@ MODULE ri_rs_types
       LOGICAL                                          :: fit_domain_of_first_geometry = .FALSE.
       LOGICAL                                          :: fit_on_all_grid_points = .FALSE.
       REAL(KIND=dp)                                    :: fit_peak_bytes = 0.0_dp
+      ! Fit on all grid points, kept for the forces: Cholesky factor of the fit matrix
+      ! d_l D_ll' d_l' + λ δ_ll' and its scaling d_l
+      TYPE(cp_fm_type)                                 :: fit_matrix_cholesky = cp_fm_type()
+      REAL(KIND=dp), ALLOCATABLE                       :: fit_matrix_scaling(:)
 
       ! Spatial extent of most diffuse Gaussian primitive of AO/RI basis for each atom
       REAL(KIND=dp), ALLOCATABLE                       :: radius_ao_per_atom(:)
@@ -262,6 +268,8 @@ CONTAINS
          CALL dbcsr_release(ri_rs%mat_phi_mu_l)
          CALL dbcsr_release(ri_rs%mat_Z_lP)
       END IF
+      CALL cp_fm_release(ri_rs%fit_matrix_cholesky)
+      IF (ALLOCATED(ri_rs%fit_matrix_scaling)) DEALLOCATE (ri_rs%fit_matrix_scaling)
       IF (ALLOCATED(ri_rs%grid_points)) DEALLOCATE (ri_rs%grid_points)
       IF (ALLOCATED(ri_rs%atomic_grids)) DEALLOCATE (ri_rs%atomic_grids)
       IF (ALLOCATED(ri_rs%grid_opt%grid_rep)) DEALLOCATE (ri_rs%grid_opt%grid_rep)

@@ -228,6 +228,7 @@ CONTAINS
       ELSE
          WRITE (unit_nr, '(A,1X,I0)') "AUTO_RI_CONTRACTION", 0
       END IF
+      WRITE (unit_nr, '(A,1X,L1)') "FIT_ON_ALL_GRID_POINTS", first_geometry%fit_on_all_grid_points
       CALL close_file(unit_number=unit_nr)
 
    END SUBROUTINE write_first_geometry_restart_file
@@ -248,8 +249,9 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
       CHARACTER(LEN=default_string_length)               :: element, label
-      INTEGER                                            :: i_atom, n_atom, n_atom_in_file, &
-                                                            n_contraction, n_grid, unit_nr
+      INTEGER                                            :: i_atom, io_status, n_atom, &
+                                                            n_atom_in_file, n_contraction, n_grid, &
+                                                            unit_nr
       INTEGER, ALLOCATABLE                               :: n_grid_of_atom(:), RI_sizes(:, :)
 
       n_atom = SIZE(particle_set)
@@ -286,11 +288,16 @@ CONTAINS
             READ (unit_nr, *) RI_sizes
             READ (unit_nr, *) first_geometry%U_Pp_atom
          END IF
+         ! not in the restart files of older CP2K versions: chosen again
+         READ (unit_nr, *, IOSTAT=io_status) label, first_geometry%fit_on_all_grid_points
+         first_geometry%fit_domain_available = io_status == 0
          CALL close_file(unit_number=unit_nr)
       END IF
 
       CALL para_env%bcast(first_geometry%d_lP_by_quadrature)
       CALL para_env%bcast(first_geometry%forces_in_run)
+      CALL para_env%bcast(first_geometry%fit_domain_available)
+      CALL para_env%bcast(first_geometry%fit_on_all_grid_points)
       CALL para_env%bcast(n_grid_of_atom)
       CALL para_env%bcast(n_grid)
       CALL para_env%bcast(n_contraction)

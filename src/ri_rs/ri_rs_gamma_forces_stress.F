@@ -32,9 +32,6 @@ MODULE ri_rs_gamma_forces_stress
                                               coulomb_integral_context_type,&
                                               coulomb_integral_init
    USE cp_array_utils,                  ONLY: cp_2d_r_p_type
-   USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
-                                              cp_blacs_env_release,&
-                                              cp_blacs_env_type
    USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_solve
    USE cp_fm_types,                     ONLY: cp_fm_get_submatrix,&
                                               cp_fm_release,&
@@ -56,8 +53,7 @@ MODULE ri_rs_gamma_forces_stress
    USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid,&
                                               lattice_images_in_range
    USE ri_rs_grid_optimization,         ONLY: create_ri_rs_fit_rhs,&
-                                              factorize_ri_rs_fit_matrix,&
-                                              jacobi_scale_of_ri_rs_fit,&
+                                              jacobi_floor,&
                                               scale_rows_by_diag,&
                                               solve_Z_lP_of_cluster
    USE ri_rs_kp_forces_stress,          ONLY: two_centre_derivative_of_atom_pair
@@ -102,7 +98,7 @@ CONTAINS
 !>        instead. With F_ll' = ∂E/∂W_ll',
 !>
 !>          ∂E/∂ϕ_μ(r_l) = -2 α s Σ_σ Σ_l'ν W_ll' {[D^σ_ll' + D'^σ_ll'] P^σ_μν + D^σ_ll' P'^σ_μν} ϕ_ν(r_l')
-!>          ∂E/∂Z_lP = 2 Σ_l' F_ll' Σ_Q Z_l'Q Ṽ_QP
+!>          ∂E/∂Z_lP = 2 Σ_Q [Σ_l' F_ll' Z_l'Q] Ṽ_QP
 !> \param para_env ranks that share the grid points
 !> \param phi ϕ_μ(r_l) of the grid points of this rank, as (l, μ)
 !> \param Z_lP Z_lP
@@ -111,12 +107,11 @@ CONTAINS
 !> \param alpha_s α s with the fraction α of the exchange and s = 1/2 (one spin) or 1 (two spins)
 !> \param response_only without the first term of E
 !> \param dE_dphi ∂E/∂ϕ_μ(r_l) is added
-!> \param dE_dZ ∂E/∂Z_lP is added
-!> \param FZ Σ_l' F_ll' Z_l'P for ∂E/∂Ṽ_PQ = Σ_l Z_lP Σ_l' F_ll' Z_l'Q
+!> \param FZ Σ_l' F_ll' Z_l'P for ∂E/∂Z_lP and ∂E/∂Ṽ_PQ = Σ_l Z_lP Σ_l' F_ll' Z_l'Q
 !> \param P_response P'^σ_μν
 ! **************************************************************************************************
    SUBROUTINE exchange_energy_derivatives_on_grid(para_env, phi, Z_lP, ZV, P, alpha_s, &
-                                                  response_only, dE_dphi, dE_dZ, FZ, P_response)
+                                                  response_only, dE_dphi, FZ, P_response)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
          INTENT(IN)                                      :: phi, Z_lP, ZV
@@ -125,7 +120,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: alpha_s
       LOGICAL, INTENT(IN)                                :: response_only
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         INTENT(INOUT)                                   :: dE_dphi, dE_dZ
+         INTENT(INOUT)                                   :: dE_dphi
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
          INTENT(OUT)                                     :: FZ
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :, :), &
@@ -204,7 +199,6 @@ CONTAINS
                              phi_P_response_rank(:, :, ispin), n, 1.0_dp, dE_dphi, n_l)
                END IF
             END DO
-            CALL dgemm("N", "N", n_l, n_RI, n, 2.0_dp, factor, n_l, ZV_rank, n, 1.0_dp, dE_dZ, n_l)
             CALL dgemm("N", "N", n_l, n_RI, n, 1.0_dp, factor, n_l, Z_rank, n, 1.0_dp, FZ, n_l)
             DEALLOCATE (W, D, D_response, factor)
          END IF
@@ -360,14 +354,15 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_fit_coefficients_gamma'
 
-      INTEGER                                            :: atom, handle, i_my, k, mu, n_atom, &
-                                                            n_rows, rank_in_group, ranks_in_group
+      INTEGER                                            :: atom, handle, i_my, n_atom, n_rows, &
+                                                            rank_in_group, ranks_in_group
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: ao_atoms, ao_col_start, first_AO, &
                                                             first_RI, grid_idx, my_atoms, &
                                                             n_points, sizes_RI
       LOGICAL                                            :: all_points, periodic
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, dE_dphi_all, dE_dphi_atom, phi_atom, &
-                                                            U_Pp, Z_atom
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, dE_dphi_all, dE_dphi_atom, &
+                                                            dE_dphi_transposed, phi_atom, U_Pp, &
+                                                            Z_atom
       TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: B_of_atom, Z_of_atom
       TYPE(three_centre_context_type)                    :: context
 
@@ -386,8 +381,13 @@ CONTAINS
 
       ! 1. B_lP on all grid points and the change of D_ll', if the fit used all grid points
       IF (all_points) THEN
-         CALL fit_adjoint_on_all_grid_points(ri_rs, grid_rows, phi, Z_lP, dE_dZ, sizes_RI, &
-                                             first_RI, my_atoms, dE_dphi, B_of_atom)
+         CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, 1, 0.0_dp, grid_idx, &
+                                  n_rows, phi_atom, ao_atoms, ao_col_start, &
+                                  periodic_images=periodic, all_points=.TRUE.)
+         ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)))
+         dE_dphi_atom(:, :) = 0.0_dp
+         CALL fit_adjoint_on_all_grid_points(ri_rs, grid_rows, grid_idx(1:n_rows), phi, Z_lP, &
+                                             dE_dZ, sizes_RI, first_RI, my_atoms, dE_dphi, B_of_atom)
       ELSE
          CALL columns_of_atoms(ri_rs, grid_rows, dE_dZ, sizes_RI, first_RI, my_atoms, B_of_atom)
          CALL columns_of_atoms(ri_rs, grid_rows, Z_lP, sizes_RI, first_RI, my_atoms, Z_of_atom)
@@ -402,15 +402,18 @@ CONTAINS
       DO i_my = 1, SIZE(my_atoms)
          atom = my_atoms(i_my)
          IF (sizes_RI(atom) == 0) CYCLE
-         ! the grid points and the atomic orbitals of the fit of this atom
-         CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, atom, &
-                                  ri_rs%ri_metric%cutoff_radius + ri_rs%radius_ri_per_atom(atom), &
-                                  grid_idx, n_rows, phi_atom, ao_atoms, ao_col_start, &
-                                  periodic_images=periodic, all_points=all_points)
+         IF (.NOT. all_points) THEN
+            ! the grid points and the atomic orbitals of the fit of this atom
+            CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, atom, &
+                                     ri_rs%ri_metric%cutoff_radius + &
+                                     ri_rs%radius_ri_per_atom(atom), &
+                                     grid_idx, n_rows, phi_atom, ao_atoms, ao_col_start, &
+                                     periodic_images=periodic)
+            ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)))
+            dE_dphi_atom(:, :) = 0.0_dp
+         END IF
          B = B_of_atom(i_my)%array(grid_idx(1:n_rows), :)
          DEALLOCATE (B_of_atom(i_my)%array)
-         ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)))
-         dE_dphi_atom(:, :) = 0.0_dp
 
          IF (.NOT. all_points) THEN
             ! 2. B_lP on the sphere of the atom and the change of D_ll'
@@ -418,8 +421,12 @@ CONTAINS
             Z_atom = Z_of_atom(i_my)%array(grid_idx(1:n_rows), :)
             DEALLOCATE (Z_of_atom(i_my)%array)
             IF (rank_in_group == 0) THEN
-               CALL add_change_of_fit_matrix(phi_atom, B, Z_atom, phi_atom, B, Z_atom, &
-                                             ri_rs%tikhonov, .TRUE., dE_dphi_atom)
+               ALLOCATE (dE_dphi_transposed, MOLD=dE_dphi_atom)
+               dE_dphi_transposed(:, :) = 0.0_dp
+               CALL add_change_of_fit_matrix(phi_atom, B, phi_atom, Z_atom, ri_rs%tikhonov, .TRUE., &
+                                             dE_dphi_atom, dE_dphi_transposed)
+               dE_dphi_atom(:, :) = dE_dphi_atom + dE_dphi_transposed
+               DEALLOCATE (dE_dphi_transposed)
             END IF
          END IF
 
@@ -435,15 +442,18 @@ CONTAINS
          CALL forces_stress_from_three_centre_integrals(ri_rs, context, atom, phi_atom, ao_atoms, &
                                                         ao_col_start, B, U_Pp, rank_in_group, &
                                                         ranks_in_group, dE_dphi_atom, dE_dR, virial)
-         DO k = 1, SIZE(ao_atoms)
-            DO mu = 0, ao_col_start(k + 1) - ao_col_start(k) - 1
-               dE_dphi_all(grid_idx(1:n_rows), first_AO(ao_atoms(k)) + mu) = &
-                  dE_dphi_all(grid_idx(1:n_rows), first_AO(ao_atoms(k)) + mu) + &
-                  dE_dphi_atom(:, ao_col_start(k) + mu)
-            END DO
-         END DO
-         DEALLOCATE (dE_dphi_atom, U_Pp)
+         DEALLOCATE (U_Pp)
+         IF (.NOT. all_points) THEN
+            CALL add_ao_columns_of_atoms(dE_dphi_atom, grid_idx, ao_atoms, ao_col_start, first_AO, &
+                                         dE_dphi_all)
+            DEALLOCATE (dE_dphi_atom)
+         END IF
       END DO
+      ! with all grid points, dE_dphi_atom is the sum over the atoms of this rank
+      IF (all_points) THEN
+         CALL add_ao_columns_of_atoms(dE_dphi_atom, grid_idx, ao_atoms, ao_col_start, first_AO, &
+                                      dE_dphi_all)
+      END IF
       CALL three_centre_context_release(context)
 
       CALL ri_rs%para_env%sum(dE_dphi_all)
@@ -489,10 +499,38 @@ CONTAINS
    END SUBROUTINE columns_of_atoms
 
 ! **************************************************************************************************
-!> \brief B_lP of forces_stress_from_fit_coefficients_gamma on all grid points, with one ScaLAPACK
-!>        factorization, and the change of D_ll'
-!> \param ri_rs grid, atoms, λ and ranks
+!> \brief Adds a matrix with some grid points and atoms to the matrix with all of them
+!> \param matrix rows: grid points grid_idx, columns: atomic orbitals of the atoms ao_atoms
+!> \param grid_idx grid point of every row
+!> \param ao_atoms atoms of the columns
+!> \param ao_col_start first column of every atom of ao_atoms
+!> \param first_AO first atomic orbital of every atom of the cell
+!> \param matrix_all rows: all grid points, columns: all atomic orbitals
+! **************************************************************************************************
+   SUBROUTINE add_ao_columns_of_atoms(matrix, grid_idx, ao_atoms, ao_col_start, first_AO, matrix_all)
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: matrix
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: grid_idx, ao_atoms, ao_col_start, first_AO
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: matrix_all
+
+      INTEGER                                            :: k, l, mu, mu_all
+
+      DO k = 1, SIZE(ao_atoms)
+         DO mu = ao_col_start(k), ao_col_start(k + 1) - 1
+            mu_all = first_AO(ao_atoms(k)) + mu - ao_col_start(k)
+            DO l = 1, SIZE(matrix, 1)
+               matrix_all(grid_idx(l), mu_all) = matrix_all(grid_idx(l), mu_all) + matrix(l, mu)
+            END DO
+         END DO
+      END DO
+
+   END SUBROUTINE add_ao_columns_of_atoms
+
+! **************************************************************************************************
+!> \brief B_lP of forces_stress_from_fit_coefficients_gamma on all grid points, with the Cholesky
+!>        factor kept from the fit of Z_lP, and the change of D_ll'
+!> \param ri_rs grid, atoms, λ, ranks and the Cholesky factor
 !> \param grid_rows grid points l of this rank
+!> \param grid_idx grid points of the fit
 !> \param phi ϕ_μ(r_l) of the grid points of this rank
 !> \param Z_lP Z_lP
 !> \param dE_dZ ζ_lP
@@ -502,10 +540,10 @@ CONTAINS
 !> \param dE_dphi Ξ_lμ, the change of D_ll' with ϕ_μ(r_l) is added
 !> \param B_of_atom B_lP of the atoms of this rank on all grid points
 ! **************************************************************************************************
-   SUBROUTINE fit_adjoint_on_all_grid_points(ri_rs, grid_rows, phi, Z_lP, dE_dZ, sizes_RI, &
-                                             first_RI, my_atoms, dE_dphi, B_of_atom)
+   SUBROUTINE fit_adjoint_on_all_grid_points(ri_rs, grid_rows, grid_idx, phi, Z_lP, dE_dZ, &
+                                             sizes_RI, first_RI, my_atoms, dE_dphi, B_of_atom)
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: grid_rows
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: grid_rows, grid_idx
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
          INTENT(IN)                                      :: phi, Z_lP, dE_dZ
       INTEGER, DIMENSION(:), INTENT(IN)                  :: sizes_RI, first_RI, my_atoms
@@ -518,13 +556,10 @@ CONTAINS
 
       INTEGER                                            :: atom, handle, i_my, info, n, n_ao, n_l, &
                                                             n_RI, n_rows, rank
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: ao_atoms, ao_col_start, grid_idx, &
-                                                            n_rows_of_rank
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: scaling
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, B_atom, B_rank, buffer, phi_all, &
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: n_rows_of_rank
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, B_atom, buffer, dE_dphi_rank, &
                                                             phi_rank, Z_rank
-      TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
-      TYPE(cp_fm_type)                                   :: fm_B, fm_D
+      TYPE(cp_fm_type)                                   :: fm_B
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
       CALL timeset(routineN, handle)
@@ -534,45 +569,35 @@ CONTAINS
       n_ao = SIZE(phi, 2)
       n_RI = SIZE(Z_lP, 2)
 
-      ! 1. D'_ll' = d_l D_ll' d_l' + λ δ_ll' as in the fit of Z_lP
-      CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, 1, 0.0_dp, grid_idx, &
-                               n_rows, phi_all, ao_atoms, ao_col_start, &
-                               periodic_images=ANY(ri_rs%cell%perd /= 0), all_points=.TRUE.)
-      ALLOCATE (scaling(n_rows))
-      CALL jacobi_scale_of_ri_rs_fit(phi_all, scaling)
-      NULLIFY (blacs_env)
-      CALL cp_blacs_env_create(blacs_env=blacs_env, para_env=para_env)
-      CALL factorize_ri_rs_fit_matrix(phi_all, scaling, ri_rs%tikhonov, para_env, blacs_env, fm_D)
-      DEALLOCATE (phi_all)
-
-      ! 2. Σ_l' D'_ll' B'_l'P = d_l ζ_lP
-      CALL create_ri_rs_fit_rhs(fm_D, n_RI, fm_B)
+      ! 1. Σ_l' D'_ll' B'_l'P = d_l ζ_lP with D'_ll' = d_l D_ll' d_l' + λ δ_ll' of the fit of Z_lP
+      n_rows = SIZE(grid_idx)
+      CPASSERT(SIZE(ri_rs%fit_matrix_scaling) == n_rows)
+      CALL create_ri_rs_fit_rhs(ri_rs%fit_matrix_cholesky, n_RI, fm_B)
       DO atom = 1, ri_rs%n_atom
          IF (sizes_RI(atom) == 0) CYCLE
          ALLOCATE (buffer(ri_rs%n_grid_points, sizes_RI(atom)))
          buffer(:, :) = 0.0_dp
          buffer(grid_rows, :) = dE_dZ(:, first_RI(atom):first_RI(atom) + sizes_RI(atom) - 1)
          CALL para_env%sum(buffer)
-         B_atom = buffer(grid_idx(1:n_rows), :)
-         CALL scale_rows_by_diag(B_atom, scaling)
+         B_atom = buffer(grid_idx, :)
+         CALL scale_rows_by_diag(B_atom, ri_rs%fit_matrix_scaling)
          CALL cp_fm_set_submatrix(fm_B, B_atom, start_row=1, start_col=first_RI(atom), &
                                   n_rows=n_rows, n_cols=sizes_RI(atom))
          DEALLOCATE (buffer, B_atom)
       END DO
-      CALL cp_fm_cholesky_solve(fm_D, fm_B, n=n_rows, info_out=info)
+      CALL cp_fm_cholesky_solve(ri_rs%fit_matrix_cholesky, fm_B, n=n_rows, info_out=info)
       CPASSERT(info == 0)
-      CALL cp_fm_release(fm_D)
 
-      ! 3. B_lP = d_l B'_lP, all rows for the atoms of this rank and all P for the rows of this rank
+      ! 2. B_lP = d_l B'_lP, all rows for the atoms of this rank and all P for the rows of this rank
       ALLOCATE (B_of_atom(SIZE(my_atoms)), B(n_l, n_RI))
       DO atom = 1, ri_rs%n_atom
          IF (sizes_RI(atom) == 0) CYCLE
          ALLOCATE (buffer(ri_rs%n_grid_points, sizes_RI(atom)), B_atom(n_rows, sizes_RI(atom)))
          CALL cp_fm_get_submatrix(fm_B, B_atom, start_row=1, start_col=first_RI(atom), &
                                   n_rows=n_rows, n_cols=sizes_RI(atom))
-         CALL scale_rows_by_diag(B_atom, scaling)
+         CALL scale_rows_by_diag(B_atom, ri_rs%fit_matrix_scaling)
          buffer(:, :) = 0.0_dp
-         buffer(grid_idx(1:n_rows), :) = B_atom
+         buffer(grid_idx, :) = B_atom
          B(:, first_RI(atom):first_RI(atom) + sizes_RI(atom) - 1) = buffer(grid_rows, :)
          DO i_my = 1, SIZE(my_atoms)
             IF (my_atoms(i_my) == atom) ALLOCATE (B_of_atom(i_my)%array, SOURCE=buffer)
@@ -580,28 +605,28 @@ CONTAINS
          DEALLOCATE (buffer, B_atom)
       END DO
       CALL cp_fm_release(fm_B)
-      CALL cp_blacs_env_release(blacs_env)
 
-      ! 4. Change of D_ll' for the rows l of this rank and the rows l' of every rank
+      ! 3. Change of D_ll' for the rows l of this rank and the rows l' of every rank
       ALLOCATE (n_rows_of_rank(0:para_env%num_pe - 1))
       CALL para_env%allgather(n_l, n_rows_of_rank)
       DO rank = 0, para_env%num_pe - 1
          n = n_rows_of_rank(rank)
          IF (n == 0) CYCLE
-         ALLOCATE (phi_rank(n, n_ao), B_rank(n, n_RI), Z_rank(n, n_RI))
+         ALLOCATE (phi_rank(n, n_ao), Z_rank(n, n_RI), dE_dphi_rank(n, n_ao))
          IF (rank == para_env%mepos) THEN
             phi_rank(:, :) = phi
-            B_rank(:, :) = B
             Z_rank(:, :) = Z_lP
          END IF
          CALL para_env%bcast(phi_rank, rank)
-         CALL para_env%bcast(B_rank, rank)
          CALL para_env%bcast(Z_rank, rank)
+         dE_dphi_rank(:, :) = 0.0_dp
          IF (n_l > 0) THEN
-            CALL add_change_of_fit_matrix(phi, B, Z_lP, phi_rank, B_rank, Z_rank, ri_rs%tikhonov, &
-                                          rank == para_env%mepos, dE_dphi)
+            CALL add_change_of_fit_matrix(phi, B, phi_rank, Z_rank, ri_rs%tikhonov, &
+                                          rank == para_env%mepos, dE_dphi, dE_dphi_rank)
          END IF
-         DEALLOCATE (phi_rank, B_rank, Z_rank)
+         CALL para_env%sum(dE_dphi_rank, rank)
+         IF (rank == para_env%mepos) dE_dphi(:, :) = dE_dphi + dE_dphi_rank
+         DEALLOCATE (phi_rank, Z_rank, dE_dphi_rank)
       END DO
 
       CALL timestop(handle)
@@ -611,25 +636,25 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Change of the fit matrix D_ll' with ϕ_μ(r_l),
 !>
-!>          Ξ_lμ -= 4 Σ_l' Y_ll' (1 + λ δ_ll') [Σ_ν ϕ_ν(r_l) ϕ_ν(r_l')] ϕ_μ(r_l'),
-!>          Y_ll' = Σ_P (B_lP Z_l'P + Z_lP B_l'P)/2
+!>          Ξ_lμ  -= 2 Σ_l' Y_ll' ϕ_μ(r_l'),
+!>          Ξ_l'μ -= 2 Σ_l Y_ll' ϕ_μ(r_l),
+!>          Y_ll' = Σ_P B_lP Z_l'P (1 + λ δ_ll') Σ_ν ϕ_ν(r_l) ϕ_ν(r_l')
 !> \param phi ϕ_μ(r_l)
 !> \param B B_lP
-!> \param Z_lP Z_lP
 !> \param phi_2 ϕ_μ(r_l')
-!> \param B_2 B_l'P
 !> \param Z_2 Z_l'P
 !> \param tikhonov λ
 !> \param diagonal the grid points l and l' are identical
 !> \param dE_dphi Ξ_lμ
+!> \param dE_dphi_2 Ξ_l'μ
 ! **************************************************************************************************
-   SUBROUTINE add_change_of_fit_matrix(phi, B, Z_lP, phi_2, B_2, Z_2, tikhonov, diagonal, dE_dphi)
+   SUBROUTINE add_change_of_fit_matrix(phi, B, phi_2, Z_2, tikhonov, diagonal, dE_dphi, dE_dphi_2)
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         INTENT(IN)                                      :: phi, B, Z_lP, phi_2, B_2, Z_2
+         INTENT(IN)                                      :: phi, B, phi_2, Z_2
       REAL(KIND=dp), INTENT(IN)                          :: tikhonov
       LOGICAL, INTENT(IN)                                :: diagonal
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         INTENT(INOUT)                                   :: dE_dphi
+         INTENT(INOUT)                                   :: dE_dphi, dE_dphi_2
 
       INTEGER                                            :: l, n, n_2, n_ao, n_RI
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: phi_phi, Y
@@ -639,16 +664,17 @@ CONTAINS
       n_ao = SIZE(phi, 2)
       n_RI = SIZE(B, 2)
       ALLOCATE (Y(n, n_2), phi_phi(n, n_2))
-      CALL dgemm("N", "T", n, n_2, n_RI, 0.5_dp, B, n, Z_2, n_2, 0.0_dp, Y, n)
-      CALL dgemm("N", "T", n, n_2, n_RI, 0.5_dp, Z_lP, n, B_2, n_2, 1.0_dp, Y, n)
+      CALL dgemm("N", "T", n, n_2, n_RI, 1.0_dp, B, n, Z_2, n_2, 0.0_dp, Y, n)
+      CALL dgemm("N", "T", n, n_2, n_ao, 1.0_dp, phi, n, phi_2, n_2, 0.0_dp, phi_phi, n)
       IF (diagonal) THEN
          DO l = 1, n
-            Y(l, l) = Y(l, l)*(1.0_dp + tikhonov)
+            ! λ max(D_ll, jacobi_floor) does not change with ϕ_μ(r_l) below the floor
+            IF (phi_phi(l, l) > SQRT(jacobi_floor)) Y(l, l) = Y(l, l)*(1.0_dp + tikhonov)
          END DO
       END IF
-      CALL dgemm("N", "T", n, n_2, n_ao, 1.0_dp, phi, n, phi_2, n_2, 0.0_dp, phi_phi, n)
       Y(:, :) = Y*phi_phi
-      CALL dgemm("N", "N", n, n_ao, n_2, -4.0_dp, Y, n, phi_2, n_2, 1.0_dp, dE_dphi, n)
+      CALL dgemm("N", "N", n, n_ao, n_2, -2.0_dp, Y, n, phi_2, n_2, 1.0_dp, dE_dphi, n)
+      CALL dgemm("T", "N", n_2, n_ao, n, -2.0_dp, Y, n, phi, n, 1.0_dp, dE_dphi_2, n_2)
 
    END SUBROUTINE add_change_of_fit_matrix
 
@@ -782,6 +808,10 @@ CONTAINS
             n_kept = n_kept + 1
             rows(n_kept) = l
          END DO
+         IF (n_kept == 0) THEN
+            DEALLOCATE (integrals, integrals_p)
+            CYCLE
+         END IF
 
          ! N_μνp = Σ_l B_lp ϕ_μ(r_l) ϕ_ν(r_l) and Σ_ν ϕ_ν(r_l) Σ_p (μν|m|p) B_lp
          ALLOCATE (density_p(n_j*n_k, n_p), dE_dphi_j(n_j, n_kept), dE_dphi_k(n_k, n_kept))
@@ -832,15 +862,12 @@ CONTAINS
          CALL omp_unset_lock(lock_of_atom(k))
 
          ! N_μνP = Σ_p N_μνp U_Pp
-         IF (n_kept > 0) THEN
-            ALLOCATE (density(n_j, n_k, n_RI))
-            CALL dgemm("N", "T", n_j*n_k, n_RI, n_p, 1.0_dp, density_p, n_j*n_k, U_Pp, n_RI, &
-                       0.0_dp, density, n_j*n_k)
-            CALL add_three_centre_derivatives_times_density(density, context, derivative_ws, &
-                                                            atom_j, atom_k, atom_P, dE_dR, virial)
-            DEALLOCATE (density)
-         END IF
-         DEALLOCATE (integrals, integrals_p, density_p, dE_dphi_j, dE_dphi_k, phi_j, phi_k, &
+         ALLOCATE (density(n_j, n_k, n_RI))
+         CALL dgemm("N", "T", n_j*n_k, n_RI, n_p, 1.0_dp, density_p, n_j*n_k, U_Pp, n_RI, &
+                    0.0_dp, density, n_j*n_k)
+         CALL add_three_centre_derivatives_times_density(density, context, derivative_ws, atom_j, &
+                                                         atom_k, atom_P, dE_dR, virial)
+         DEALLOCATE (density, integrals, integrals_p, density_p, dE_dphi_j, dE_dphi_k, phi_j, phi_k, &
                      phi_phi, BI)
       END DO
 !$OMP END DO

@@ -274,7 +274,7 @@ CONTAINS
                                                  dE_dR, virial)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
-      TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
+      TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
       REAL(KIND=dp), INTENT(IN)                          :: dE_dm
@@ -380,7 +380,7 @@ CONTAINS
                                              virial)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
-      TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
+      TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       REAL(KIND=dp), INTENT(IN)                          :: eta, factor
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
@@ -441,7 +441,7 @@ CONTAINS
 ! **************************************************************************************************
    FUNCTION sum_over_ri_charges(qs_env, auto_ri, gamma_V) RESULT(charge_sum)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
+      TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
       REAL(KIND=dp)                                      :: charge_sum
 

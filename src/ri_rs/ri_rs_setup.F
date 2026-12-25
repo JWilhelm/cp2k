@@ -912,7 +912,7 @@ CONTAINS
                                           n_rhs_atom, ri_blk_sizes, ref_blk_sizes, my_atoms, &
                                           atom_j_mepos, atom_j_stride, r_blk_sizes, row_offset, &
                                           z_lp_buf, fits, n_fits)
-      TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
+      TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: ri_rs_grid_points
@@ -1037,7 +1037,13 @@ CONTAINS
                        "Z_lP failed. Increase RI_RS%TIKHONOV.")
       END IF
       CALL timestop(handle2)
-      CALL cp_fm_release(fm_D)
+      IF (ri_rs%forces_in_run) THEN
+         CALL cp_fm_release(ri_rs%fit_matrix_cholesky)
+         ri_rs%fit_matrix_cholesky = fm_D
+         ri_rs%fit_matrix_scaling = d_vec
+      ELSE
+         CALL cp_fm_release(fm_D)
+      END IF
 
       ! Z_lP = d_l Z'_lP in batches; the first rank of the group of every atom stores its fit
       DO i_batch = 1, n_batches

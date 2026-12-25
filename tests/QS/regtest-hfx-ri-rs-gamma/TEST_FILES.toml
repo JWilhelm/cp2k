@@ -15,3 +15,8 @@
   {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -1.74988894E-03},
   {matcher = "M031", tol = 1e-4, ref = -2.58611789854E+05}
 ]
+"13_RIRS_HF_He8_3D_SHORTRANGE_forces_stress.inp" = [
+  {matcher = "M011", tol = 1e-8, ref = -20.13989031159082},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 1.77188496E-03},
+  {matcher = "M031", tol = 1e-4, ref = 1.20725502180E+04}
+]
