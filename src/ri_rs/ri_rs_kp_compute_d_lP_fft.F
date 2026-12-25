@@ -20,15 +20,12 @@
 !>
 !>        Both lattice sums are convolutions, i.e. products after a Fourier transform. The sum (1) is
 !>        periodic in the superlattice; of all equivalent S, f_l is non-zero for the one with
-!>        r_g + S nearest to r_l, which gives the phase in (6).
+!>        r_g + S nearest to the atom next to r_l, which gives the phase in (6).
 !>
-!>          f_l(r_g + S) = 1/N Σ_K exp(iK·S) Σ_μ X_lμ(K) Y_μg(K)                                (3)
-!>          X_lμ(K) = Σ_R exp(-iK·R) ϕ_μ(r_l - R),   Y_μg(K) = Σ_S exp(-iK·S) ϕ_μ(r_g + S)      (4)
+!>          f_l(r_g + S) = 1/N Σ_K exp(iK·S) Σ_μ X_lμ(K) X_gμ(K)*                               (3)
+!>          X_lμ(K) = Σ_R exp(-iK·R) ϕ_μ(r_l - R),   X_gμ(K) = Σ_R exp(-iK·R) ϕ_μ(r_g - R)      (4)
 !>          d_lP(q) = Σ_T exp(iq·T) d_lP(T) = w Σ_g ρ_lg(q) V_gP(q)                             (5)
 !>          ρ_lg(q) = Σ_S exp(iq·S) f_l(r_g + S)²,   V_gP(q) = Σ_S exp(iq·S) V_P(r_g - S)       (6)
-!>
-!>        In large cells, few images of the atomic orbitals reach both points of (1), and
-!>        ri_rs_kp_ao_images sums over them directly, without Eqs. (3) and (4).
 !>
 !> \author Jan Wilhelm
 ! **************************************************************************************************
@@ -62,20 +59,21 @@ MODULE ri_rs_kp_compute_d_lP_fft
                                               omp_set_lock,&
                                               omp_unset_lock
    USE particle_types,                  ONLY: particle_type
-   USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid
-   USE ri_rs_kp_ao_images,              ONLY: cells_within_radius,&
-                                              evaluate_ao_images,&
-                                              f_l_from_ao_images,&
-                                              number_of_ao_images
+   USE ri_rs_ao_on_grid,                ONLY: cells_within_radius,&
+                                              evaluate_ao_basis_on_grid
    USE ri_rs_kp_compute_d_lP_numeric,   ONLY: ao_exponent_range,&
                                               basis_exponent_range,&
+                                              cell_of_slot,&
                                               contract_selected_ri_potentials,&
                                               d_lP_integration_accuracy,&
+                                              mesh_slot,&
                                               ri_potential_radii,&
+                                              signed_mesh_slot,&
                                               sum_d_lP_R_over_mpi_ranks,&
                                               tabulate_ri_potentials,&
                                               write_ri_rs_progress
-   USE ri_rs_kp_types,                  ONLY: ao_images_type,&
+   USE ri_rs_kp_orbitals_on_grid,       ONLY: image_position
+   USE ri_rs_kp_types,                  ONLY: d_lP_batch_type,&
                                               d_lP_fft_type,&
                                               radial_interpolation_type,&
                                               ri_rs_kp_type,&
@@ -94,10 +92,10 @@ MODULE ri_rs_kp_compute_d_lP_fft
 
    ! Pairs (l, g) that a thread transforms together, largest number of rows l
    INTEGER, PARAMETER :: lg_pairs_per_block = 1536, max_rows_per_block = 64
-   ! Largest number of points r_g of a batch for the Fourier transform and for the direct sum
-   INTEGER, PARAMETER :: max_points_fourier = 48, max_points_direct_sum = 216
-   ! Largest number of values V_gP(q) of a batch, and of ϕ_μ(r_g + S) of a batch or a block of rows
-   REAL(KIND=dp), PARAMETER :: max_values_of_V = 8.0E6_dp, max_ao_values = 1.0E9_dp
+   ! Largest number of points r_g of a batch
+   INTEGER, PARAMETER :: max_points_per_batch = 48
+   ! Largest number of values V_gP(q) and X_gμ(K) of a batch
+   REAL(KIND=dp), PARAMETER :: max_values_of_V = 8.0E6_dp, max_values_of_X = 5.0E8_dp
    ! Number of batches per thread for an even distribution of the work
    INTEGER, PARAMETER :: batches_per_thread = 4
    ! Threads add their contributions to the q points or reciprocal vectors in different order
@@ -105,29 +103,30 @@ MODULE ri_rs_kp_compute_d_lP_fft
    ! Share of the free memory that X_lμ(K), d_lP(q) and the thread arrays may take
    REAL(KIND=dp), PARAMETER :: memory_share = 0.6_dp
 
-   ! Core time [s] of a complex product l, μ, K or l, P, q of the matrix products, of a value of a
-   ! Fourier transform per factor of 2 of its length and of a product ϕ_μ(r_l - R) ϕ_μ(r_g + S - R).
-   ! The last is short because products of images far from one of the two points are neglected.
-   REAL(KIND=dp), PARAMETER :: time_per_matrix_product = 2.0E-10_dp, &
-                               time_per_fft_value = 5.0E-9_dp, time_per_image_product = 4.5E-11_dp
+   ! Bytes of a default integer
+   REAL(KIND=dp), PARAMETER :: integer_bytes = STORAGE_SIZE(0)/8
+
+   ! Core time [s] of a complex product l, μ, K or l, P, q of the matrix products and of a value of a
+   ! Fourier transform per factor of 2 of its length
+   REAL(KIND=dp), PARAMETER :: time_per_matrix_product = 2.0E-10_dp, time_per_fft_value = 5.0E-9_dp
    ! Time of the derivative relative to d_lP
    REAL(KIND=dp), PARAMETER :: relative_time_of_derivative = 2.0_dp
 
    ! Lattice vectors Σ_i n_i b_i with n_i = -1, 0, 1
    INTEGER, PARAMETER, PRIVATE :: n_neighbours = 27
 
-   PUBLIC :: cells_of_ri_potentials, compute_d_lP_R_fft, estimate_time_and_memory_of_d_lP_fft, &
-             evaluate_ao_at_r_l, f_l_on_translations, lattice_transform_of_ao_at_r_g, mesh_slot, &
-             mesh_slots_of_nearest_translations, phases_of_translations_of_l, points_of_batch, &
-             prepare_d_lP_fft, signed_mesh_slot, signed_mesh_slots, split_ranks_into_groups_of_l, &
-             transform_f_l_squared_to_q, transform_q_to_mesh, transform_ri_potentials_to_q
+   PUBLIC :: allocate_batch, cells_near_points, compute_d_lP_R_fft, deallocate_batch, &
+             estimate_time_and_memory_of_d_lP_fft, evaluate_functions_of_batch, f_l_of_block, &
+             lattice_transform_of_ao_at_r_l, phases_of_translations_of_l, prepare_d_lP_fft, &
+             split_ranks_into_groups_of_l, transform_f_l_squared_to_q, transform_q_to_mesh, &
+             write_progress_of_batches
 
 CONTAINS
 
 ! **************************************************************************************************
 !> \brief d_lP(T) from Eqs. (3)-(6) of the module header and the charges Q_l = w Σ_gS f_l(r_g+S)².
 !>        The ranks form groups of rows l. Every rank of a group integrates over its share of the
-!>        points r_g; the group sums d_lP(q) and splits it into the rows l of its ranks.
+!>        points r_g; the group sums d_lP(T) and splits it into the rows l of its ranks.
 !> \param ri_rs_kp RI-RS k-point data
 !> \param grid_points RI-RS points r_l, indexed (Cartesian direction, l)
 !> \param cells_R_d_lP cells T of d_lP(T), indexed (3, T)
@@ -167,13 +166,14 @@ CONTAINS
                                         group_comm)
       CALL tabulate_ri_potentials(ri_rs_kp, fft%points, ri_potentials)
 
-      CALL evaluate_ao_at_r_l(ri_rs_kp, fft, first_group_l, last_group_l)
+      CALL lattice_transform_of_ao_at_r_l(ri_rs_kp, fft, first_group_l, last_group_l)
 
       ! d_lP(q) = w Σ_g ρ_lg(q) V_gP(q),   Q_l = w Σ_g ρ_lg(0)
       ALLOCATE (charge(ri_rs_kp%ri_rs%n_grid_points), SOURCE=0.0_dp)
       CALL integrate_d_lP_q(ri_rs_kp, fft, ri_potentials, first_group_l, last_group_l, &
                             group_comm, start_time, d_lP_group, charge(first_group_l:last_group_l))
       charge(fft%l_of_row) = charge(first_group_l:last_group_l)
+      DEALLOCATE (fft%X, ri_potentials)
 
       ! d_lP(T) = 1/N_q Σ_q exp(-iq·T) exp(iq·W_l) d_lP(q)
       CALL d_lP_q_to_T(fft, first_group_l, d_lP_group)
@@ -261,11 +261,11 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: separate_gamma
       TYPE(d_lP_fft_type), INTENT(OUT)                   :: fft
 
-      INTEGER                                            :: i_atom, i_dir, i_S, minus_q(3), n_ao, &
-                                                            pass, slot, slot_minus
-      REAL(KIND=dp) :: exponent_max, exponent_min, lower, n_images_g, n_images_l, &
-         products_of_ao_images, reciprocal(3, 3), short_cell(3, 3), short_cell_inverse(3, 3), &
-         time_direct_sum, time_fourier, upper
+      INTEGER                                            :: i_atom, i_dir, minus_q(3), pass, slot, &
+                                                            slot_minus
+      REAL(KIND=dp)                                      :: exponent_max, exponent_min, lower, &
+                                                            reciprocal(3, 3), short_cell(3, 3), &
+                                                            short_cell_inverse(3, 3), upper
       REAL(KIND=dp), ALLOCATABLE                         :: decay_radius(:), distance_to_atom(:), &
                                                             fractional(:, :)
       TYPE(cell_type), POINTER                           :: cell
@@ -279,7 +279,6 @@ CONTAINS
       DO i_atom = 1, ri_rs_kp%ri_rs%n_atom
          fft%ao_radius_at_r_l(i_atom) = ri_rs_ao_radius(ri_rs_kp%ri_rs, i_atom)
       END DO
-      CALL evaluate_ao_norm_of_rows(ri_rs_kp, fft)
       CALL ao_exponent_range(ri_rs_kp, exponent_min, exponent_max)
       fft%points%accuracy = d_lP_integration_accuracy(ri_rs_kp)
       CALL decay_radius_of_f_l(ri_rs_kp, fft, exponent_min, decay_radius)
@@ -318,31 +317,6 @@ CONTAINS
       END DO
       fft%superlattice(:, :) = SPREAD(fft%n_cells, 2, 3)*short_generating_vectors(short_cell, &
                                                                                   cell%perd)
-
-      ! Direct sum over the images of the atomic orbitals or Fourier transform, whichever is faster
-      products_of_ao_images = 0.0_dp
-      DO i_atom = 1, ri_rs_kp%ri_rs%n_atom
-         n_ao = ri_rs_kp%i_ao_end_from_atom(i_atom) - ri_rs_kp%i_ao_start_from_atom(i_atom) + 1
-         n_images_l = number_of_ao_images(ri_rs_kp, i_atom, fft%ao_radius_at_r_l(i_atom))
-         n_images_g = number_of_ao_images(ri_rs_kp, i_atom, ri_rs_kp%ri_rs%radius_ao_per_atom(i_atom))
-         fft%ao_images_per_point = fft%ao_images_per_point + n_ao*MAX(n_images_l, n_images_g)
-         products_of_ao_images = products_of_ao_images + n_ao*n_images_l*n_images_g
-         fft%images_per_atom = MAX(fft%images_per_atom, n_images_l, n_images_g)
-      END DO
-      time_direct_sum = time_per_image_product*products_of_ao_images
-      time_fourier = time_per_matrix_product*ri_rs_kp%n_ao*REAL(fft%n_frequencies, dp) + &
-                     time_per_fft_value*fft%n_translations* &
-                     LOG(REAL(fft%n_translations, dp))/LOG(2.0_dp)
-      fft%sum_over_ao_images = time_direct_sum < time_fourier
-      fft%time_of_f_l = MIN(time_direct_sum, time_fourier)
-      IF (fft%sum_over_ao_images) THEN
-         fft%n_translations = 0
-         fft%n_frequencies = 0
-      END IF
-      ALLOCATE (fft%translations(3, fft%n_translations))
-      DO i_S = 1, fft%n_translations
-         fft%translations(:, i_S) = cell_of_slot(i_S, fft%n_cells)
-      END DO
 
       ! One of each pair q, -q, q_i = (m_i + s_i/2)/N_i, s_i = 1 for a mesh shifted by half a step
       fft%mesh(:) = mesh
@@ -415,33 +389,6 @@ CONTAINS
    END SUBROUTINE translate_points_to_nearest_atoms
 
 ! **************************************************************************************************
-!> \brief Norm (Σ_μ Σ_R ϕ_μ(r_l - R)²)^1/2 of the atomic orbitals at the points r_l. Norms of points that
-!>        the fit leaves out are replaced by the smallest norm of the others.
-!> \param ri_rs_kp RI-RS k-point data
-!> \param fft ao_norm_of_row is set, in the order of points_l
-! **************************************************************************************************
-   SUBROUTINE evaluate_ao_norm_of_rows(ri_rs_kp, fft)
-      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
-      TYPE(d_lP_fft_type), INTENT(INOUT)                 :: fft
-
-      INTEGER                                            :: l
-      TYPE(ao_images_type)                               :: images
-
-      ALLOCATE (fft%ao_norm_of_row(ri_rs_kp%ri_rs%n_grid_points))
-      !$OMP PARALLEL DO DEFAULT(NONE) SHARED(ri_rs_kp, fft) PRIVATE(images, l) SCHEDULE(DYNAMIC)
-      DO l = 1, ri_rs_kp%ri_rs%n_grid_points
-         CALL evaluate_ao_images(ri_rs_kp, fft%points_l(:, l:l), images, fft%ao_radius_at_r_l)
-         fft%ao_norm_of_row(l) = NORM2(images%values)
-      END DO
-      !$OMP END PARALLEL DO
-      ! The fit leaves out points whose norm of d_lP(q), which is proportional to the square of
-      ! ao_norm_of_row, is below SQRT(EPSILON) times the largest norm
-      fft%ao_norm_of_row(:) = MAX(fft%ao_norm_of_row, SQRT(SQRT(EPSILON(1.0_dp)))* &
-                                  MAXVAL(fft%ao_norm_of_row))
-
-   END SUBROUTINE evaluate_ao_norm_of_rows
-
-! **************************************************************************************************
 !> \brief Distance from r_l beyond which f_l(r) is negligible. The norm of the orbitals of atom a at the
 !>        distance u, A_a(u) = (Σ_μ∈a ϕ_μ(u)²)^1/2, gives a conservative estimate of f_l,
 !>
@@ -459,10 +406,11 @@ CONTAINS
 !>
 !>            12 (π/α)^3/2 B(a_l)² ≤ EPS_FILTER min(1, n_l²),   n_l: norm of the orbitals at r_l.
 !>
-!>        The same estimate is used for the integral of f_l² at distances larger than a_l.
+!>        The same estimate is used for the integral of f_l² at distances larger than a_l. The fit leaves
+!>        out points l with n_l² below SQRT(EPSILON) MAX_l' n_l'², which gives the lower limit of n_l².
 !>
 !> \param ri_rs_kp RI-RS k-point data
-!> \param fft ao_norm_of_row, ao_radius_at_r_l and the accuracy are used
+!> \param fft ao_radius_at_r_l and the accuracy are used
 !> \param exponent_min smallest exponent of the atomic orbitals
 !> \param decay_radius indexed (l), in the order of points_l
 ! **************************************************************************************************
@@ -472,15 +420,15 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: exponent_min
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: decay_radius(:)
 
+      ! Largest number of shortest vectors of a lattice; step of the distances u and d [bohr]
       INTEGER, PARAMETER                                 :: n_shortest_vectors = 12
       REAL(KIND=dp), PARAMETER                           :: spacing = 0.1_dp
 
       INTEGER                                            :: i_atom, i_d, l, n_ao, n_d
+      REAL(KIND=dp)                                      :: smallest_norm_squared
       REAL(KIND=dp), ALLOCATABLE                         :: ao_norm(:), ao_values(:, :), &
                                                             integral_beyond(:), points(:, :)
       TYPE(gto_basis_set_type), POINTER                  :: basis
-
-! Largest number of shortest vectors of a lattice
 
       ! Distances u and d in steps of spacing [bohr]; f_l(r) is zero beyond the sum of the cutoff radii
       n_d = CEILING(MAXVAL(fft%ao_radius_at_r_l + ri_rs_kp%ri_rs%radius_ao_per_atom)/spacing)
@@ -504,10 +452,12 @@ CONTAINS
       DO i_d = n_d - 1, 0, -1
          integral_beyond(i_d) = MAX(integral_beyond(i_d), integral_beyond(i_d + 1))
       END DO
+      smallest_norm_squared = SQRT(EPSILON(1.0_dp))*MAXVAL(ri_rs_kp%ao_norm_squared)
       ALLOCATE (decay_radius(ri_rs_kp%ri_rs%n_grid_points))
       DO l = 1, ri_rs_kp%ri_rs%n_grid_points
-         decay_radius(l) = spacing*COUNT(integral_beyond > &
-                                         fft%points%accuracy*MIN(1.0_dp, fft%ao_norm_of_row(l)**2))
+         decay_radius(l) = spacing*COUNT(integral_beyond > fft%points%accuracy* &
+                                         MIN(1.0_dp, MAX(smallest_norm_squared, &
+                                                         ri_rs_kp%ao_norm_squared(l))))
       END DO
 
    END SUBROUTINE decay_radius_of_f_l
@@ -790,43 +740,11 @@ CONTAINS
    END FUNCTION short_generating_vectors
 
 ! **************************************************************************************************
-!> \brief Position 1, ..., N1 N2 N3 of a cell on a periodic mesh, the first direction runs fastest.
-!> \param cell_index integer cell vector
-!> \param mesh N1, N2, N3
-!> \return ...
-! **************************************************************************************************
-   PURE FUNCTION mesh_slot(cell_index, mesh) RESULT(slot)
-      INTEGER, INTENT(IN)                                :: cell_index(3), mesh(3)
-      INTEGER                                            :: slot
-
-      INTEGER                                            :: residue(3)
-
-      residue(:) = MODULO(cell_index, mesh)
-      slot = 1 + residue(1) + mesh(1)*(residue(2) + mesh(2)*residue(3))
-
-   END FUNCTION mesh_slot
-
-! **************************************************************************************************
-!> \brief Cell 0 <= T_i < N_i at a position of the mesh, the inverse of mesh_slot.
-!> \param slot position
-!> \param mesh N1, N2, N3
-!> \return ...
-! **************************************************************************************************
-   PURE FUNCTION cell_of_slot(slot, mesh) RESULT(cell_index)
-      INTEGER, INTENT(IN)                                :: slot, mesh(3)
-      INTEGER                                            :: cell_index(3)
-
-      cell_index(:) = [MOD(slot - 1, mesh(1)), MOD((slot - 1)/mesh(1), mesh(2)), &
-                       (slot - 1)/(mesh(1)*mesh(2))]
-
-   END FUNCTION cell_of_slot
-
-! **************************************************************************************************
 !> \brief Splits the ranks into the smallest number of groups of consecutive ranks for which
 !>        X_lμ(K), d_lP(q) of the rows l of a group and the thread arrays fit into the memory of a
 !>        rank, and splits the points r_g into batches and the rows l into blocks.
 !> \param ri_rs_kp RI-RS k-point data
-!> \param derivatives memory for the derivatives with respect to X_lμ(K), Y_μg(K) and V_gP(q)
+!> \param derivatives memory for the derivatives with respect to X_lμ(K), X_gμ(K) and V_gP(q)
 !> \param budget_GB free memory per rank, negative if unknown
 !> \param fft integration points, translations and q points; batches and blocks are added
 !> \param first_group_l first row l of the group of this rank
@@ -875,7 +793,6 @@ CONTAINS
       fft%translation_of_row(:, first_group_l:last_group_l) = fft%translation_of_row(:, &
                                                                                      fft%l_of_row)
       fft%nearest_atom(first_group_l:last_group_l) = fft%nearest_atom(fft%l_of_row)
-      fft%ao_norm_of_row(first_group_l:last_group_l) = fft%ao_norm_of_row(fft%l_of_row)
 
       ! Blocks of consecutive rows with the same nearest atom
       ALLOCATE (fft%first_l_of_block(last_group_l - first_group_l + 2))
@@ -895,13 +812,8 @@ CONTAINS
             'd_lP uniform grid, points in the unit cell:', fft%points%counts
          WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T71,F10.1)') &
             'd_lP uniform grid, plane-wave cutoff [Ry]:', fft%grid_cutoff
-         IF (fft%sum_over_ao_images) THEN
-            WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A)') &
-               'd_lP direct sum over the lattice images of the atomic orbitals'
-         ELSE
-            WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T66,3I5)') &
-               'd_lP lattice translations of the Fourier transform:', fft%n_cells
-         END IF
+         WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T66,3I5)') &
+            'd_lP lattice translations of the Fourier transform:', fft%n_cells
          WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T71,I10)') 'd_lP groups of rows l:', n_groups
          WRITE (ri_rs_kp%ri_rs%unit_nr, &
                 '(T2,A,T71,F10.2)') 'd_lP estimated memory per rank [GB]:', required_GB
@@ -926,19 +838,17 @@ CONTAINS
       TYPE(d_lP_fft_type), INTENT(INOUT)                 :: fft
       REAL(KIND=dp)                                      :: memory_GB
 
-      INTEGER                                            :: counts(3), i_dir, max_points, n_rows
+      INTEGER                                            :: counts(3), i_dir, max_points, &
+                                                            n_ao_of_atom, n_rows
       REAL(KIND=dp)                                      :: min_batches, n_batches, n_copies, &
                                                             n_points
 
       n_copies = MERGE(2.0_dp, 1.0_dp, derivatives)
       n_rows = (ri_rs_kp%ri_rs%n_grid_points + n_groups - 1)/n_groups
       ! Compact batches of points r_g: the longest edge is divided first
-      max_points = MERGE(max_points_direct_sum, max_points_fourier, fft%sum_over_ao_images)
-      max_points = MIN(max_points, INT(max_values_of_V/(REAL(ri_rs_kp%n_RI, dp)*fft%n_stored)))
-      IF (.NOT. fft%sum_over_ao_images) THEN
-         max_points = MIN(max_points, INT(max_ao_values/(REAL(ri_rs_kp%n_ao, dp)*fft%n_translations)))
-      END IF
-      max_points = MAX(1, max_points)
+      max_points = MAX(1, MIN(max_points_per_batch, &
+                              INT(max_values_of_V/(REAL(ri_rs_kp%n_RI, dp)*fft%n_stored)), &
+                              INT(max_values_of_X/(REAL(ri_rs_kp%n_ao, dp)*fft%n_frequencies))))
       min_batches = MIN(REAL(batches_per_thread*fft%n_threads, dp)* &
                         (ri_rs_kp%ri_rs%para_env%num_pe/n_groups), &
                         PRODUCT(REAL(fft%points%counts, dp)))
@@ -956,148 +866,118 @@ CONTAINS
       fft%points_per_batch = PRODUCT(counts)
       fft%rows_per_block = MIN(n_rows, max_rows_per_block, &
                                MAX(1, lg_pairs_per_block/fft%points_per_batch))
-      IF (fft%sum_over_ao_images) THEN
-         fft%rows_per_block = MIN(n_rows, max_rows_per_block)
-      ELSE
-         fft%rows_per_block = MAX(1, MIN(fft%rows_per_block, INT(max_ao_values/ &
-                                                                 (REAL(ri_rs_kp%n_ao, dp)*fft%n_translations))))
-      END IF
-      ! ϕ_μ(r_l - R), and ϕ_μ(r_g - R), f of the threads, or X(K), and Y(K), ϕ, F(K), f of the threads;
-      ! d_lP(q) and its copy in the sum over the ranks, or dE/dd_lP(q) and its real part, V(q), ρ(q) of
-      ! the threads
-      IF (fft%sum_over_ao_images) THEN
-         memory_GB = n_copies*real_bytes*n_rows*fft%ao_images_per_point + &
-                     fft%n_threads*real_bytes*REAL(fft%points_per_batch, dp)* &
-                     (n_copies*fft%ao_images_per_point + fft%rows_per_block*fft%images_per_atom)
-      ELSE
-         memory_GB = n_copies*complex_bytes*n_rows*REAL(ri_rs_kp%n_ao, dp)*fft%n_frequencies + &
-                     fft%n_threads*REAL(fft%points_per_batch, dp)*complex_bytes* &
-                     (2.0_dp*fft%rows_per_block + (n_copies + 1.0_dp)* &
-                      ri_rs_kp%n_ao)*fft%n_frequencies
-      END IF
-      memory_GB = (memory_GB + &
-                   (1.0_dp + n_copies)*real_bytes*n_rows*REAL(ri_rs_kp%n_RI, dp)*fft%n_stored + &
-                   fft%n_threads*REAL(fft%points_per_batch, dp)*complex_bytes* &
-                   n_copies*(fft%rows_per_block + 1.5_dp*ri_rs_kp%n_RI)*fft%n_stored)/bytes_per_GB
+      ! X_lμ(K) and d_lP(q) with its copy in the sum over the ranks, or B_lP(q) with its real part
+      memory_GB = n_rows*(n_copies*complex_bytes*ri_rs_kp%n_ao*fft%n_frequencies + &
+                          (1.0_dp + n_copies)*real_bytes*ri_rs_kp%n_RI*fft%n_stored)
+      ! Every thread: X_gμ(K); V_gP(q) and its copy for the transform; positions of the translations;
+      ! F_lg(K), f_l(r_g + S) and ρ_lg(q) of a block; d_lP(q) of a block for one q point; the atomic
+      ! orbitals of one atom. fft_allocate takes the memory of complex numbers also for real arrays.
+      n_ao_of_atom = MAXVAL(ri_rs_kp%i_ao_end_from_atom - ri_rs_kp%i_ao_start_from_atom) + 1
+      memory_GB = memory_GB + fft%n_threads* &
+                  (fft%points_per_batch* &
+                   (complex_bytes*(n_copies*(ri_rs_kp%n_ao*REAL(fft%n_frequencies, dp) + &
+                                             1.5_dp*ri_rs_kp%n_RI*fft%n_stored) + &
+                                   REAL(fft%rows_per_block, dp)* &
+                                   (fft%n_frequencies + fft%n_translations + fft%n_stored)) + &
+                    integer_bytes*fft%n_translations*ri_rs_kp%ri_rs%n_atom) + &
+                   (complex_bytes + real_bytes)*fft%rows_per_block*ri_rs_kp%n_RI + &
+                   complex_bytes*MAX(fft%points_per_batch, fft%rows_per_block)*REAL(n_ao_of_atom, dp)* &
+                   (fft%n_frequencies + fft%n_translations))
+      memory_GB = memory_GB/bytes_per_GB
 
    END FUNCTION memory_of_groups_of_l_GB
 
 ! **************************************************************************************************
-!> \brief Atomic orbitals at the points r_l of the group: X_lμ(K) = Σ_R exp(-iK·R) ϕ_μ(r_l - R), or
-!>        ϕ_μ(r_l - R) if f_l is a direct sum over the images R.
+!> \brief X_lμ(K) = Σ_R exp(-iK·R) ϕ_μ(r_l - R) of the rows l of a group of ranks.
 !> \param ri_rs_kp RI-RS k-point data
-!> \param fft X or images_of_block is set
+!> \param fft X is set
 !> \param first_group_l first row l of the group
 !> \param last_group_l last row l of the group
 ! **************************************************************************************************
-   SUBROUTINE evaluate_ao_at_r_l(ri_rs_kp, fft, first_group_l, last_group_l)
+   SUBROUTINE lattice_transform_of_ao_at_r_l(ri_rs_kp, fft, first_group_l, last_group_l)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(d_lP_fft_type), INTENT(INOUT)                 :: fft
       INTEGER, INTENT(IN)                                :: first_group_l, last_group_l
 
-      CHARACTER(LEN=*), PARAMETER :: routineN = 'evaluate_ao_at_r_l'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'lattice_transform_of_ao_at_r_l'
 
-      COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         POINTER                                         :: X_atom
-      INTEGER                                            :: block, first_ao, first_l, handle, i, &
-                                                            i_atom, i_image, i_mu, last_l, n_ao, &
-                                                            n_rows, slot
-      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
-         POINTER                                         :: values_atom
-      TYPE(ao_images_type)                               :: images
+      INTEGER                                            :: block, first_l, handle, last_l
 
       CALL timeset(routineN, handle)
 
-      IF (fft%sum_over_ao_images) THEN
-         ALLOCATE (fft%images_of_block(fft%n_blocks))
-      ELSE
-         ALLOCATE (fft%X(first_group_l:last_group_l, ri_rs_kp%n_ao, fft%n_frequencies))
-      END IF
-      !$OMP PARALLEL DO DEFAULT(NONE) SHARED(ri_rs_kp, fft) SCHEDULE(DYNAMIC) &
-      !$OMP PRIVATE(block, first_ao, first_l, i, i_atom, i_image, i_mu, images, last_l, n_ao, &
-      !$OMP         n_rows, slot, values_atom, X_atom)
+      ALLOCATE (fft%X(first_group_l:last_group_l, ri_rs_kp%n_ao, fft%n_frequencies))
+      !$OMP PARALLEL DO DEFAULT(NONE) SHARED(ri_rs_kp, fft) PRIVATE(block, first_l, last_l) &
+      !$OMP SCHEDULE(DYNAMIC)
       DO block = 1, fft%n_blocks
          first_l = fft%first_l_of_block(block)
          last_l = fft%first_l_of_block(block + 1) - 1
-         IF (fft%sum_over_ao_images) THEN
-            CALL evaluate_ao_images(ri_rs_kp, fft%points_l(:, first_l:last_l), &
-                                    fft%images_of_block(block), fft%ao_radius_at_r_l, &
-                                    fft%ao_norm_of_row(first_l:last_l))
-            CYCLE
-         END IF
-         CALL evaluate_ao_images(ri_rs_kp, fft%points_l(:, first_l:last_l), images, &
-                                 fft%ao_radius_at_r_l)
-         n_rows = last_l - first_l + 1
-         DO i_atom = 1, ri_rs_kp%ri_rs%n_atom
-            first_ao = ri_rs_kp%i_ao_start_from_atom(i_atom)
-            n_ao = ri_rs_kp%i_ao_end_from_atom(i_atom) - first_ao + 1
-            NULLIFY (values_atom, X_atom)
-            CALL fft_allocate(values_atom, [n_rows*n_ao, fft%n_translations])
-            CALL fft_allocate(X_atom, [n_rows*n_ao, fft%n_frequencies])
-            values_atom(:, :) = 0.0_dp
-            DO i_image = images%first_image(i_atom), images%first_image(i_atom + 1) - 1
-               slot = mesh_slot(images%cell(:, i_image), fft%n_cells)
-               DO i_mu = 1, n_ao
-                  i = (i_mu - 1)*n_rows
-                  values_atom(i + 1:i + n_rows, slot) = &
-                     values_atom(i + 1:i + n_rows, slot) + &
-                     images%values(:, images%first_ao(i_image) + i_mu - 1)
-               END DO
-            END DO
-            CALL fft_3d_r2c_local(fft%n_cells, n_rows*n_ao, .TRUE., .TRUE., values_atom, X_atom)
-            DO i_mu = 1, n_ao
-               i = (i_mu - 1)*n_rows
-               fft%X(first_l:last_l, first_ao + i_mu - 1, :) = X_atom(i + 1:i + n_rows, :)
-            END DO
-            CALL fft_deallocate(values_atom)
-            CALL fft_deallocate(X_atom)
-         END DO
+         CALL lattice_transform_of_ao(ri_rs_kp, fft%n_cells, fft%points_l(:, first_l:last_l), &
+                                      fft%ao_radius_at_r_l, fft%X(first_l:last_l, :, :))
       END DO
       !$OMP END PARALLEL DO
 
       CALL timestop(handle)
 
-   END SUBROUTINE evaluate_ao_at_r_l
+   END SUBROUTINE lattice_transform_of_ao_at_r_l
 
 ! **************************************************************************************************
-!> \brief Y_μg(K) = Σ_S exp(-iK·S) ϕ_μ(r_g + S).
+!> \brief X_μ(r, K) = Σ_R exp(-iK·R) ϕ_μ(r - R) at neighbouring points r.
 !> \param ri_rs_kp RI-RS k-point data
-!> \param fft integration points, translations and q points
-!> \param images ϕ_μ(r_g - R) of the images R = -S
-!> \param n_points number of the points r_g
-!> \param values_on_translations workspace, indexed (μ, g, S)
-!> \param Y Y_μg(K), indexed (μ, g, K)
+!> \param superlattice_cells number of translations of the superlattice in every direction
+!> \param points r, indexed (Cartesian direction, point)
+!> \param radius distance from every atom beyond which its atomic orbitals are zero
+!> \param X X_μ(r, K), indexed (point, μ, K)
 ! **************************************************************************************************
-   SUBROUTINE lattice_transform_of_ao_at_r_g(ri_rs_kp, fft, images, n_points, &
-                                             values_on_translations, Y)
+   SUBROUTINE lattice_transform_of_ao(ri_rs_kp, superlattice_cells, points, radius, X)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
-      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
-      TYPE(ao_images_type), INTENT(IN)                   :: images
-      INTEGER, INTENT(IN)                                :: n_points
-      REAL(KIND=dp), INTENT(OUT) :: &
-         values_on_translations(ri_rs_kp%n_ao, n_points, fft%n_translations)
-      COMPLEX(KIND=dp), INTENT(OUT) :: Y(ri_rs_kp%n_ao, n_points, fft%n_frequencies)
+      INTEGER, INTENT(IN)                                :: superlattice_cells(3)
+      REAL(KIND=dp), INTENT(IN)                          :: points(:, :), radius(:)
+      COMPLEX(KIND=dp), INTENT(OUT)                      :: X(:, :, :)
 
-      INTEGER                                            :: first, first_ao, i_image, i_point, last, &
-                                                            last_ao, slot
+      COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
+         POINTER                                         :: X_atom
+      INTEGER                                            :: first_ao, i, i_atom, i_cell, i_mu, n_ao, &
+                                                            n_cells, n_points
+      INTEGER, ALLOCATABLE                               :: cells(:, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: ao_values(:, :)
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
+         POINTER                                         :: values_on_cells
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(gto_basis_set_type), POINTER                  :: basis
 
-      values_on_translations(:, :, :) = 0.0_dp
-      DO i_image = 1, images%n_images
-         first_ao = ri_rs_kp%i_ao_start_from_atom(images%atom(i_image))
-         last_ao = ri_rs_kp%i_ao_end_from_atom(images%atom(i_image))
-         first = images%first_ao(i_image)
-         last = images%first_ao(i_image + 1) - 1
-         slot = mesh_slot(-images%cell(:, i_image), fft%n_cells)
-         DO i_point = 1, n_points
-            values_on_translations(first_ao:last_ao, i_point, slot) = &
-               values_on_translations(first_ao:last_ao, i_point, slot) + &
-               images%values(i_point, first:last)
+      cell => ri_rs_kp%ri_rs%cell
+      n_points = SIZE(points, 2)
+      DO i_atom = 1, ri_rs_kp%ri_rs%n_atom
+         first_ao = ri_rs_kp%i_ao_start_from_atom(i_atom)
+         n_ao = ri_rs_kp%i_ao_end_from_atom(i_atom) - first_ao + 1
+         basis => ri_rs_kp%ri_rs%basis_set_AO(ri_rs_kp%ri_rs%particle_set(i_atom)% &
+                                              atomic_kind%kind_number)%gto_basis_set
+         NULLIFY (values_on_cells, X_atom)
+         CALL fft_allocate(values_on_cells, [n_points*n_ao, PRODUCT(superlattice_cells)])
+         CALL fft_allocate(X_atom, [n_points*n_ao, SIZE(X, 3)])
+         ALLOCATE (ao_values(n_points, n_ao))
+         values_on_cells(:, :) = 0.0_dp
+         CALL cells_near_points(cell, image_position(ri_rs_kp, i_atom, [0, 0, 0]), radius(i_atom), &
+                                points, cells, n_cells)
+         DO i_cell = 1, n_cells
+            ao_values(:, :) = 0.0_dp
+            CALL evaluate_ao_basis_on_grid(ao_values, points, basis, &
+                                           image_position(ri_rs_kp, i_atom, cells(:, i_cell)), cell, &
+                                           cutoff_squared=radius(i_atom)**2, minimum_image=.FALSE.)
+            CALL daxpy(n_points*n_ao, 1.0_dp, ao_values, 1, &
+                       values_on_cells(1, mesh_slot(cells(:, i_cell), superlattice_cells)), 1)
          END DO
+         CALL fft_3d_r2c_local(superlattice_cells, n_points*n_ao, .TRUE., .TRUE., values_on_cells, X_atom)
+         DO i_mu = 1, n_ao
+            i = (i_mu - 1)*n_points
+            X(:, first_ao + i_mu - 1, :) = X_atom(i + 1:i + n_points, :)
+         END DO
+         CALL fft_deallocate(values_on_cells)
+         CALL fft_deallocate(X_atom)
+         DEALLOCATE (ao_values)
       END DO
-      CALL fft_3d_r2c_local(fft%n_cells, ri_rs_kp%n_ao*n_points, .TRUE., .TRUE., &
-                            values_on_translations, Y)
 
-   END SUBROUTINE lattice_transform_of_ao_at_r_g
+   END SUBROUTINE lattice_transform_of_ao
 
 ! **************************************************************************************************
 !> \brief d_lP(q) = w Σ_g ρ_lg(q) V_gP(q) and Q_l = w Σ_g ρ_lg(0) of the points r_g of this rank.
@@ -1124,17 +1004,11 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'integrate_d_lP_q'
 
-      COMPLEX(KIND=dp), CONTIGUOUS, DIMENSION(:), &
-         POINTER                                         :: F_K, rho_q, V_q, Y
-      INTEGER                                            :: block, handle, i_P, i_q, n_points, &
-                                                            next_progress
-      INTEGER(KIND=int_8)                                :: batch, i_done, n_done
+      INTEGER                                            :: block, handle, i_P, i_q, next_progress
+      INTEGER(KIND=int_8)                                :: i_batch, n_done
       INTEGER(KIND=omp_lock_kind), ALLOCATABLE           :: locks(:, :)
-      INTEGER, ALLOCATABLE                               :: signed_slots(:, :, :)
-      REAL(KIND=dp), ALLOCATABLE                         :: points(:, :), potential_radii(:), &
-                                                            V_real_q(:, :, :)
-      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:), POINTER   :: ao_values, f
-      TYPE(ao_images_type)                               :: images
+      REAL(KIND=dp), ALLOCATABLE                         :: potential_radii(:)
+      TYPE(d_lP_batch_type)                              :: batch
 
       CALL timeset(routineN, handle)
 
@@ -1151,61 +1025,25 @@ CONTAINS
 
       !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, fft, ri_potentials, first_group_l, &
       !$OMP        group_comm, potential_radii, d_lP, locks, n_done, next_progress, start_time) &
-      !$OMP PRIVATE(ao_values, batch, block, f, F_K, i_done, i_P, images, n_points, points, rho_q, &
-      !$OMP         signed_slots, V_q, V_real_q, Y) &
-      !$OMP REDUCTION(+:charge)
+      !$OMP PRIVATE(batch, block, i_batch, i_P) REDUCTION(+:charge)
       !$OMP DO SCHEDULE(STATIC)
       DO i_P = 1, ri_rs_kp%n_RI
          d_lP(:, i_P, :) = 0.0_dp
       END DO
       !$OMP END DO
-      NULLIFY (ao_values, f, F_K, rho_q, V_q, Y)
-      CALL fft_allocate(ao_values, [MAX(1, ri_rs_kp%n_ao*fft%points_per_batch*fft%n_translations)])
-      CALL fft_allocate(Y, [MAX(1, ri_rs_kp%n_ao*fft%points_per_batch*fft%n_frequencies)])
-      CALL fft_allocate(F_K, [MAX(1, fft%rows_per_block*fft%points_per_batch*fft%n_frequencies)])
-      CALL fft_allocate(f, [MAX(1, fft%rows_per_block*fft%points_per_batch*fft%n_translations)])
-      CALL fft_allocate(rho_q, [fft%rows_per_block*fft%points_per_batch*fft%n_stored])
-      CALL fft_allocate(V_q, [fft%points_per_batch*ri_rs_kp%n_RI*fft%n_stored])
+      CALL allocate_batch(ri_rs_kp, fft, batch)
       !$OMP DO SCHEDULE(DYNAMIC)
-      DO batch = group_comm%mepos + 1, fft%n_batches, group_comm%num_pe
-         CALL points_of_batch(fft, batch, points)
-         n_points = SIZE(points, 2)
-         CALL evaluate_ao_images(ri_rs_kp, points, images, ri_rs_kp%ri_rs%radius_ao_per_atom)
-         IF (.NOT. fft%sum_over_ao_images) THEN
-            CALL mesh_slots_of_nearest_translations(ri_rs_kp, fft, points, signed_slots)
-            ! Y_μg(K) = Σ_S exp(-iK·S) ϕ_μ(r_g + S)
-            CALL lattice_transform_of_ao_at_r_g(ri_rs_kp, fft, images, n_points, ao_values, Y)
-         END IF
-         ! V_gP(q) = Σ_S exp(iq·S) V_P(r_g - S)
-         CALL transform_ri_potentials_to_q(ri_rs_kp, fft, ri_potentials, potential_radii, points, &
-                                           n_points, V_q, V_real_q)
+      DO i_batch = group_comm%mepos + 1, fft%n_batches, group_comm%num_pe
+         CALL evaluate_functions_of_batch(ri_rs_kp, fft, ri_potentials, potential_radii, i_batch, batch)
          DO block = 1, fft%n_blocks
-            CALL add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, block, first_group_l, batch, n_points, &
-                                             fft%first_l_of_block(block), &
-                                             fft%first_l_of_block(block + 1) - 1, images, &
-                                             signed_slots, Y, V_q, V_real_q, F_K, f, rho_q, &
+            CALL add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, i_batch, batch, block, first_group_l, &
                                              locks(:, block), d_lP, charge)
          END DO
-
-         !$OMP ATOMIC CAPTURE
-         n_done = n_done + 1
-         i_done = n_done
-         !$OMP END ATOMIC
-         IF (omp_get_thread_num() == 0) THEN
-            CALL write_ri_rs_progress(ri_rs_kp%ri_rs%unit_nr, 'd_lP integration batch done', &
-                                      i_done, &
-                                      (fft%n_batches - 1)/group_comm%num_pe + 1, &
-                                      next_progress, &
-                                      start_time)
-         END IF
+         CALL write_progress_of_batches(ri_rs_kp, fft, group_comm, 'd_lP integration batch done', &
+                                        start_time, n_done, next_progress)
       END DO
       !$OMP END DO
-      CALL fft_deallocate(ao_values)
-      CALL fft_deallocate(Y)
-      CALL fft_deallocate(F_K)
-      CALL fft_deallocate(f)
-      CALL fft_deallocate(rho_q)
-      CALL fft_deallocate(V_q)
+      CALL deallocate_batch(batch)
       !$OMP END PARALLEL
       DO block = 1, fft%n_blocks
          DO i_q = 1, fft%n_q
@@ -1218,93 +1056,167 @@ CONTAINS
    END SUBROUTINE integrate_d_lP_q
 
 ! **************************************************************************************************
+!> \brief Allocates the arrays of a thread for the points r_g of a batch and a block of rows l.
+!> \param ri_rs_kp RI-RS k-point data
+!> \param fft integration points, translations and q points
+!> \param batch ...
+! **************************************************************************************************
+   SUBROUTINE allocate_batch(ri_rs_kp, fft, batch)
+      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
+      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
+      TYPE(d_lP_batch_type), INTENT(OUT)                 :: batch
+
+      INTEGER                                            :: lg_pairs
+
+      lg_pairs = fft%rows_per_block*fft%points_per_batch
+      ALLOCATE (batch%X(fft%points_per_batch, ri_rs_kp%n_ao, fft%n_frequencies))
+      CALL fft_allocate(batch%memory_V_q, [fft%points_per_batch*ri_rs_kp%n_RI*fft%n_stored])
+      CALL fft_allocate(batch%memory_F_K, [lg_pairs*fft%n_frequencies])
+      CALL fft_allocate(batch%memory_f, [lg_pairs*fft%n_translations])
+      CALL fft_allocate(batch%memory_rho_q, [lg_pairs*fft%n_stored])
+
+   END SUBROUTINE allocate_batch
+
+! **************************************************************************************************
+!> \brief Releases the arrays of allocate_batch.
+!> \param batch ...
+! **************************************************************************************************
+   SUBROUTINE deallocate_batch(batch)
+      TYPE(d_lP_batch_type), INTENT(INOUT)               :: batch
+
+      CALL fft_deallocate(batch%memory_V_q)
+      CALL fft_deallocate(batch%memory_F_K)
+      CALL fft_deallocate(batch%memory_f)
+      CALL fft_deallocate(batch%memory_rho_q)
+      batch = d_lP_batch_type()
+
+   END SUBROUTINE deallocate_batch
+
+! **************************************************************************************************
+!> \brief Points r_g of a batch with X_gμ(K), V_gP(q) and the mesh slots of the translations S.
+!> \param ri_rs_kp RI-RS k-point data
+!> \param fft integration points, translations and q points
+!> \param ri_potentials radial tables of V_P
+!> \param potential_radii distance beyond which the V_P of an atom are zero
+!> \param i_batch number of the batch
+!> \param batch ...
+! **************************************************************************************************
+   SUBROUTINE evaluate_functions_of_batch(ri_rs_kp, fft, ri_potentials, potential_radii, i_batch, batch)
+      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
+      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
+      TYPE(radial_interpolation_type), INTENT(IN)        :: ri_potentials(:)
+      REAL(KIND=dp), INTENT(IN)                          :: potential_radii(:)
+      INTEGER(KIND=int_8), INTENT(IN)                    :: i_batch
+      TYPE(d_lP_batch_type), INTENT(INOUT)               :: batch
+
+      CALL points_of_batch(fft, i_batch, batch%points)
+      batch%n_points = SIZE(batch%points, 2)
+      CALL mesh_slots_of_nearest_translations(ri_rs_kp, fft, batch%points, batch%signed_slots)
+      CALL lattice_transform_of_ao(ri_rs_kp, fft%n_cells, batch%points, &
+                                   ri_rs_kp%ri_rs%radius_ao_per_atom, batch%X(1:batch%n_points, :, :))
+      batch%V_q(1:batch%n_points, 1:ri_rs_kp%n_RI, 1:fft%n_stored) => batch%memory_V_q
+      CALL transform_ri_potentials_to_q(ri_rs_kp, fft, ri_potentials, potential_radii, batch%points, &
+                                        batch%n_points, batch%V_q, batch%V_real_q)
+
+   END SUBROUTINE evaluate_functions_of_batch
+
+! **************************************************************************************************
+!> \brief Counts a finished batch of points r_g of all threads and prints the progress.
+!> \param ri_rs_kp RI-RS k-point data
+!> \param fft integration points, translations and q points
+!> \param group_comm ranks which share the batches
+!> \param label text of the progress lines
+!> \param start_time start of the calculation
+!> \param n_done number of finished batches of this rank
+!> \param next_progress next progress line
+! **************************************************************************************************
+   SUBROUTINE write_progress_of_batches(ri_rs_kp, fft, group_comm, label, start_time, n_done, &
+                                        next_progress)
+      TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
+      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
+      TYPE(mp_comm_type), INTENT(IN)                     :: group_comm
+      CHARACTER(LEN=*), INTENT(IN)                       :: label
+      REAL(KIND=dp), INTENT(IN)                          :: start_time
+      INTEGER(KIND=int_8), INTENT(INOUT)                 :: n_done
+      INTEGER, INTENT(INOUT)                             :: next_progress
+
+      INTEGER(KIND=int_8)                                :: i_done, n_batches_of_rank
+
+      !$OMP ATOMIC CAPTURE
+      n_done = n_done + 1
+      i_done = n_done
+      !$OMP END ATOMIC
+      n_batches_of_rank = (fft%n_batches - 1 - group_comm%mepos)/group_comm%num_pe + 1
+      IF (omp_get_thread_num() == 0 .OR. i_done == n_batches_of_rank) THEN
+         !$OMP CRITICAL(progress_of_batches)
+         CALL write_ri_rs_progress(ri_rs_kp%ri_rs%unit_nr, label, i_done, n_batches_of_rank, &
+                                   next_progress, start_time)
+         !$OMP END CRITICAL(progress_of_batches)
+      END IF
+
+   END SUBROUTINE write_progress_of_batches
+
+! **************************************************************************************************
 !> \brief Adds w Σ_g ρ_lg(q) V_gP(q) of a batch of points r_g to the rows l of a block.
 !> \param ri_rs_kp RI-RS k-point data
 !> \param fft integration points, translations and q points
+!> \param i_batch number of the batch
+!> \param batch functions at the points r_g of the batch and work arrays
 !> \param block number of the block
 !> \param first_group_l first row l of d_lP and charge
-!> \param batch number of the batch
-!> \param n_points points r_g of the batch
-!> \param first_l first row of the block
-!> \param last_l last row of the block
-!> \param images ϕ_μ(r_g - R)
-!> \param signed_slots see mesh_slots_of_nearest_translations
-!> \param Y Y_μg(K), indexed (μ, g, K)
-!> \param V_q V_gP(q), indexed (g, P, slot of q)
-!> \param V_real_q see transform_ri_potentials_to_q
-!> \param F_K workspace
-!> \param f workspace
-!> \param rho_q workspace
 !> \param locks lock of the rows of the block for every q point
 !> \param d_lP d_lP(q), see integrate_d_lP_q
 !> \param charge Q_l
 ! **************************************************************************************************
-   SUBROUTINE add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, block, first_group_l, batch, n_points, &
-                                          first_l, last_l, images, signed_slots, Y, V_q, &
-                                          V_real_q, F_K, f, rho_q, locks, d_lP, charge)
+   SUBROUTINE add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, i_batch, batch, block, first_group_l, locks, &
+                                          d_lP, charge)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
+      INTEGER(KIND=int_8), INTENT(IN)                    :: i_batch
+      TYPE(d_lP_batch_type), INTENT(INOUT)               :: batch
       INTEGER, INTENT(IN)                                :: block, first_group_l
-      INTEGER(KIND=int_8), INTENT(IN)                    :: batch
-      INTEGER, INTENT(IN)                                :: n_points, first_l, last_l
-      TYPE(ao_images_type), INTENT(IN)                   :: images
-      INTEGER, ALLOCATABLE, INTENT(IN)                   :: signed_slots(:, :, :)
-      COMPLEX(KIND=dp), INTENT(IN) :: Y(ri_rs_kp%n_ao, n_points, fft%n_frequencies), &
-         V_q(n_points, ri_rs_kp%n_RI, fft%n_stored)
-      REAL(KIND=dp), INTENT(IN) :: V_real_q(n_points, ri_rs_kp%n_RI, fft%n_real_q)
-      COMPLEX(KIND=dp), INTENT(OUT) :: F_K(first_l:last_l, n_points, fft%n_frequencies)
-      REAL(KIND=dp), INTENT(OUT) :: f(first_l:last_l, n_points, fft%n_translations)
-      COMPLEX(KIND=dp), INTENT(OUT) :: rho_q(first_l:last_l, n_points, fft%n_stored)
       INTEGER(KIND=omp_lock_kind), INTENT(INOUT)         :: locks(:)
       REAL(KIND=dp), INTENT(INOUT)                       :: d_lP(first_group_l:, :, :), &
                                                             charge(first_group_l:)
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: d_lP_block(:, :)
-      INTEGER                                            :: i_q, i_real_q, n_rows, shift, slot, &
+      COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: rho_q(:, :, :)
+      INTEGER                                            :: first_l, i_q, i_real_q, last_l, &
+                                                            n_points, n_rows, shift, slot, &
                                                             slot_minus
-      INTEGER, ALLOCATABLE                               :: pairs(:, :), translations(:, :)
-      REAL(KIND=dp) :: rho_real_q(first_l:last_l, n_points)
-      REAL(KIND=dp), ALLOCATABLE                         :: d_lP_block_real(:, :), &
-                                                            f_of_images(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: d_lP_block_real(:, :), rho_real_q(:, :)
+      REAL(KIND=dp), CONTIGUOUS, POINTER                 :: f(:, :, :)
 
+      first_l = fft%first_l_of_block(block)
+      last_l = fft%first_l_of_block(block + 1) - 1
       n_rows = last_l - first_l + 1
-      ALLOCATE (d_lP_block(first_l:last_l, ri_rs_kp%n_RI), &
-                d_lP_block_real(first_l:last_l, ri_rs_kp%n_RI))
+      n_points = batch%n_points
+      ALLOCATE (d_lP_block(n_rows, ri_rs_kp%n_RI), d_lP_block_real(n_rows, ri_rs_kp%n_RI), &
+                rho_real_q(n_rows, n_points))
       ! ρ_lg(q) = Σ_S exp(iq·S) f_l(r_g + S)²
-      IF (fft%sum_over_ao_images) THEN
-         ! f_l(r_g + S) = Σ_μ Σ_R ϕ_μ(r_l - R) ϕ_μ(r_g + S - R)
-         CALL f_l_from_ao_images(fft%images_of_block(block), images, fft%points%accuracy, pairs, &
-                                 translations, f_of_images)
-         CALL transform_f_l_squared_to_q(fft, signed_mesh_slots(fft, translations, n_points), &
-                                         n_rows, n_points, f_of_images, rho_q)
-         charge(first_l:last_l) = charge(first_l:last_l) + &
-                                  fft%points%weight*SUM(SUM(f_of_images**2, DIM=3), DIM=2)
-      ELSE
-         ! f_l(r_g + S) = 1/N Σ_K exp(iK·S) Σ_μ X_lμ(K) Y_μg(K)
-         CALL f_l_on_translations(fft, first_l, last_l, n_points, Y, F_K, f)
-         CALL transform_f_l_squared_to_q(fft, signed_slots(:, :, fft%nearest_atom(first_l)), &
-                                         n_rows, n_points, f, rho_q)
-         charge(first_l:last_l) = charge(first_l:last_l) + &
-                                  fft%points%weight*SUM(SUM(f**2, DIM=3), DIM=2)
-      END IF
+      CALL f_l_of_block(fft, first_l, n_rows, batch, f)
+      rho_q(1:n_rows, 1:n_points, 1:fft%n_stored) => batch%memory_rho_q
+      CALL transform_f_l_squared_to_q(fft, batch%signed_slots(:, :, fft%nearest_atom(first_l)), &
+                                      n_rows, n_points, f, rho_q)
+      charge(first_l:last_l) = charge(first_l:last_l) + fft%points%weight*SUM(SUM(f**2, DIM=3), DIM=2)
       ! d_lP(q) = w Σ_g ρ_lg(q) V_gP(q)
       DO shift = 1, fft%n_q
-         i_q = 1 + INT(MODULO(shift + batch*stride_between_batches, INT(fft%n_q, int_8)))
+         i_q = 1 + INT(MODULO(shift + i_batch*stride_between_batches, INT(fft%n_q, int_8)))
          slot = fft%slot_of_q(i_q)
          slot_minus = fft%slot_of_minus_q(i_q)
          i_real_q = i_q - (fft%n_q - fft%n_real_q)
          IF (i_real_q > 0) THEN
             rho_real_q(:, :) = REAL(rho_q(:, :, slot), dp)
             CALL dgemm('N', 'N', n_rows, ri_rs_kp%n_RI, n_points, fft%points%weight, &
-                       rho_real_q(first_l, 1), &
-                       n_rows, V_real_q(1, 1, i_real_q), n_points, 0.0_dp, &
-                       d_lP_block_real(first_l, 1), n_rows)
+                       rho_real_q(1, 1), &
+                       n_rows, batch%V_real_q(1, 1, i_real_q), n_points, 0.0_dp, &
+                       d_lP_block_real(1, 1), n_rows)
             CALL omp_set_lock(locks(i_q))
             d_lP(first_l:last_l, :, slot) = d_lP(first_l:last_l, :, slot) + d_lP_block_real
          ELSE
             CALL zgemm('N', 'N', n_rows, ri_rs_kp%n_RI, n_points, &
-                       CMPLX(fft%points%weight, 0.0_dp, dp), rho_q(first_l, 1, slot), n_rows, &
-                       V_q(1, 1, slot), n_points, z_zero, d_lP_block, n_rows)
+                       CMPLX(fft%points%weight, 0.0_dp, dp), rho_q(1, 1, slot), n_rows, &
+                       batch%V_q(1, 1, slot), n_points, z_zero, d_lP_block(1, 1), n_rows)
             CALL omp_set_lock(locks(i_q))
             d_lP(first_l:last_l, :, slot) = d_lP(first_l:last_l, :, slot) + REAL(d_lP_block, dp)
             d_lP(first_l:last_l, :, slot_minus) = d_lP(first_l:last_l, :, slot_minus) + &
@@ -1352,34 +1264,33 @@ CONTAINS
    END SUBROUTINE points_of_batch
 
 ! **************************************************************************************************
-!> \brief f_l(r_g + S) = 1/N Σ_K exp(iK·S) Σ_μ X_lμ(K) Y_μg(K) of a block of rows l.
+!> \brief f_l(r_g + S) = 1/N Σ_K exp(iK·S) Σ_μ X_lμ(K) X_gμ(K)* of a block of rows l.
 !> \param fft integration points, translations and q points
 !> \param first_l first row of the block
-!> \param last_l last row of the block
-!> \param n_points number of the points r_g
-!> \param Y Y_μg(K), indexed (μ, g, K)
-!> \param F_K workspace of the products, indexed (l, g, K)
-!> \param f f_l(r_g + S), indexed (l, g, S)
+!> \param n_rows number of rows of the block
+!> \param batch functions at the points r_g and work arrays
+!> \param f f_l(r_g + S), indexed (l, g, S), in the memory of batch
 ! **************************************************************************************************
-   SUBROUTINE f_l_on_translations(fft, first_l, last_l, n_points, Y, F_K, f)
+   SUBROUTINE f_l_of_block(fft, first_l, n_rows, batch, f)
       TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
-      INTEGER, INTENT(IN)                                :: first_l, last_l, n_points
-      COMPLEX(KIND=dp), INTENT(IN) :: Y(SIZE(fft%X, 2), n_points, fft%n_frequencies)
-      COMPLEX(KIND=dp), INTENT(OUT) :: F_K(first_l:last_l, n_points, fft%n_frequencies)
-      REAL(KIND=dp), INTENT(OUT) :: f(first_l:last_l, n_points, fft%n_translations)
+      INTEGER, INTENT(IN)                                :: first_l, n_rows
+      TYPE(d_lP_batch_type), INTENT(INOUT)               :: batch
+      REAL(KIND=dp), CONTIGUOUS, INTENT(OUT), POINTER    :: f(:, :, :)
 
-      INTEGER                                            :: i_K, n_rows
+      COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: F_K(:, :, :)
+      INTEGER                                            :: i_K
 
-      n_rows = last_l - first_l + 1
+      F_K(1:n_rows, 1:batch%n_points, 1:fft%n_frequencies) => batch%memory_F_K
+      f(1:n_rows, 1:batch%n_points, 1:fft%n_translations) => batch%memory_f
       DO i_K = 1, fft%n_frequencies
-         CALL zgemm('N', 'N', n_rows, n_points, SIZE(fft%X, 2), &
+         CALL zgemm('N', 'C', n_rows, batch%n_points, SIZE(fft%X, 2), &
                     CMPLX(1.0_dp/fft%n_translations, 0.0_dp, dp), fft%X(first_l, 1, i_K), &
-                    SIZE(fft%X, 1), &
-                    Y(1, 1, i_K), SIZE(fft%X, 2), z_zero, F_K(first_l, 1, i_K), n_rows)
+                    SIZE(fft%X, 1), batch%X(1, 1, i_K), SIZE(batch%X, 1), z_zero, F_K(1, 1, i_K), &
+                    n_rows)
       END DO
-      CALL fft_3d_c2r_local(fft%n_cells, n_rows*n_points, .TRUE., .TRUE., F_K, f)
+      CALL fft_3d_c2r_local(fft%n_cells, n_rows*batch%n_points, .TRUE., .TRUE., F_K, f)
 
-   END SUBROUTINE f_l_on_translations
+   END SUBROUTINE f_l_of_block
 
 ! **************************************************************************************************
 !> \brief ρ_lg(q) = Σ_S exp(iq·S) f_l(r_g + S)² for rows l with the same nearest atom.
@@ -1444,57 +1355,18 @@ CONTAINS
          center(:) = pbc(ri_rs_kp%ri_rs%particle_set(i_atom)%r, cell)
          DO i_point = 1, SIZE(points, 2)
             DO i_S = 1, fft%n_translations
+               translation(:) = cell_of_slot(i_S, fft%n_cells)
                displacement(:) = points(:, i_point) - center + &
-                                 MATMUL(cell%hmat, REAL(fft%translations(:, i_S), dp))
-               translation(:) = fft%translations(:, i_S) + &
+                                 MATMUL(cell%hmat, REAL(translation, dp))
+               translation(:) = translation + &
                                 shortest_translation(cell, fft%superlattice, neighbours, vectors, &
-                                                     inverse, &
-                                                     displacement)
-               signed_slots(i_S, i_point, i_atom) = signed_mesh_slot(fft, translation)
+                                                     inverse, displacement)
+               signed_slots(i_S, i_point, i_atom) = signed_mesh_slot(translation, fft%mesh, fft%half_shift)
             END DO
          END DO
       END DO
 
    END SUBROUTINE mesh_slots_of_nearest_translations
-
-! **************************************************************************************************
-!> \brief s(T) slot(T) of a cell T with exp(iq·T) = s(T) exp(iq·slot(T)) for all q of the mesh.
-!> \param fft integration points, translations and q points
-!> \param cell_index T
-!> \return ...
-! **************************************************************************************************
-   PURE FUNCTION signed_mesh_slot(fft, cell_index) RESULT(signed_slot)
-      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
-      INTEGER, INTENT(IN)                                :: cell_index(3)
-      INTEGER                                            :: signed_slot
-
-      INTEGER                                            :: wrap(3)
-
-      wrap(:) = (cell_index - MODULO(cell_index, fft%mesh))/fft%mesh
-      signed_slot = mesh_slot(cell_index, fft%mesh)
-      IF (MODULO(DOT_PRODUCT(fft%half_shift, wrap), 2) == 1) signed_slot = -signed_slot
-
-   END FUNCTION signed_mesh_slot
-
-! **************************************************************************************************
-!> \brief signed_mesh_slot of translations S for all points r_g of a batch.
-!> \param fft integration points, translations and q points
-!> \param translations S, indexed (3, S)
-!> \param n_points number of the points r_g
-!> \return s(S) slot(S), indexed (S, g)
-! **************************************************************************************************
-   PURE FUNCTION signed_mesh_slots(fft, translations, n_points) RESULT(signed_slots)
-      TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
-      INTEGER, INTENT(IN)                                :: translations(:, :), n_points
-      INTEGER :: signed_slots(SIZE(translations, 2), n_points)
-
-      INTEGER                                            :: i_S
-
-      DO i_S = 1, SIZE(translations, 2)
-         signed_slots(i_S, :) = signed_mesh_slot(fft, translations(:, i_S))
-      END DO
-
-   END FUNCTION signed_mesh_slots
 
 ! **************************************************************************************************
 !> \brief Σ_T exp(iq·T) a(T), q_i = 2π (m_i + s_i/2)/N_i, in place of a(T) on the mesh of N_q cells.
@@ -1557,25 +1429,23 @@ CONTAINS
       INTEGER                                            :: first_P, i_atom, i_cell, i_point, &
                                                             last_P, n_cells, signed_slot, slot
       INTEGER, ALLOCATABLE                               :: cells(:, :)
-      REAL(KIND=dp)                                      :: center(3), image_center(3)
+      REAL(KIND=dp)                                      :: image_center(3)
       REAL(KIND=dp), ALLOCATABLE                         :: potential(:, :)
-      TYPE(cell_type), POINTER                           :: cell
       TYPE(gto_basis_set_type), POINTER                  :: basis
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
 
-      cell => ri_rs_kp%ri_rs%cell
       particle_set => ri_rs_kp%ri_rs%particle_set
       V_q(:, :, :) = z_zero
       DO i_atom = 1, ri_rs_kp%ri_rs%n_atom
          first_P = ri_rs_kp%i_RI_start_from_atom(i_atom)
          last_P = ri_rs_kp%i_RI_end_from_atom(i_atom)
          ALLOCATE (potential(n_points, last_P - first_P + 1))
-         center(:) = pbc(particle_set(i_atom)%r, cell)
          basis => ri_rs_kp%ri_rs%basis_set_RI(particle_set(i_atom)%atomic_kind%kind_number)% &
                   gto_basis_set
-         CALL cells_of_ri_potentials(cell, center, potential_radii(i_atom), points, cells, n_cells)
+         CALL cells_near_points(ri_rs_kp%ri_rs%cell, image_position(ri_rs_kp, i_atom, [0, 0, 0]), &
+                                potential_radii(i_atom), points, cells, n_cells)
          DO i_cell = 1, n_cells
-            image_center(:) = center + MATMUL(cell%hmat, REAL(cells(:, i_cell), dp))
+            image_center(:) = image_position(ri_rs_kp, i_atom, cells(:, i_cell))
             CALL contract_selected_ri_potentials(potential, points, basis, image_center, &
                                                  ri_potentials(i_atom))
             ! The same cutoff for every point, independent of the batch
@@ -1583,7 +1453,7 @@ CONTAINS
                IF (NORM2(points(:, i_point) - image_center) > potential_radii(i_atom)) &
                   potential(i_point, :) = 0.0_dp
             END DO
-            signed_slot = signed_mesh_slot(fft, cells(:, i_cell))
+            signed_slot = signed_mesh_slot(cells(:, i_cell), fft%mesh, fft%half_shift)
             slot = ABS(signed_slot)
             V_q(:, first_P:last_P, slot) = V_q(:, first_P:last_P, slot) + &
                                            SIGN(1, signed_slot)*potential
@@ -1601,30 +1471,28 @@ CONTAINS
    END SUBROUTINE transform_ri_potentials_to_q
 
 ! **************************************************************************************************
-!> \brief Cells S for which V_P(r_g - S) of an atom is not zero at a point r_g of a batch.
+!> \brief Cells R in which the image of an atom is so close to one of the points r that its functions
+!>        of r - R, which are zero beyond a radius, may be non-zero.
 !> \param cell simulation cell
-!> \param center position of the atom
-!> \param potential_radius distance beyond which the V_P of the atom are zero
-!> \param points r_g, indexed (Cartesian direction, g)
-!> \param cells S in the first n_cells columns
+!> \param position position of the atom
+!> \param radius distance beyond which the functions of the atom are zero
+!> \param points r, indexed (Cartesian direction, point)
+!> \param cells R in the first n_cells columns
 !> \param n_cells number of the cells
 ! **************************************************************************************************
-   SUBROUTINE cells_of_ri_potentials(cell, center, potential_radius, points, cells, n_cells)
+   SUBROUTINE cells_near_points(cell, position, radius, points, cells, n_cells)
       TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp), INTENT(IN)                          :: center(3), potential_radius, points(:, :)
+      REAL(KIND=dp), INTENT(IN)                          :: position(3), radius, points(:, :)
       INTEGER, ALLOCATABLE, INTENT(INOUT)                :: cells(:, :)
       INTEGER, INTENT(OUT)                               :: n_cells
 
-      INTEGER                                            :: n_points
-      REAL(KIND=dp)                                      :: batch_center(3), batch_radius
+      REAL(KIND=dp)                                      :: center(3), extent
 
-      n_points = SIZE(points, 2)
-      batch_center(:) = 0.5_dp*(points(:, 1) + points(:, n_points))
-      batch_radius = MAXVAL(NORM2(points - SPREAD(batch_center, 2, n_points), DIM=1))
-      CALL cells_within_radius(cell, batch_center - center, batch_radius + potential_radius, &
-                               cells, n_cells)
+      center(:) = 0.5_dp*(MINVAL(points, DIM=2) + MAXVAL(points, DIM=2))
+      extent = MAXVAL(NORM2(points - SPREAD(center, 2, SIZE(points, 2)), DIM=1))
+      CALL cells_within_radius(cell, center - position, extent + radius, cells, n_cells)
 
-   END SUBROUTINE cells_of_ri_potentials
+   END SUBROUTINE cells_near_points
 
 ! **************************************************************************************************
 !> \brief Σ_q exp(-iq·T) a(q), q_i = 2π (m_i + s_i/2)/N_i, in place of a(q) on the mesh of N_q
@@ -1763,8 +1631,9 @@ CONTAINS
                                            ri_rs_kp%ri_rs%para_env%num_pe, fft)
       ! A real product takes a quarter of the time of a complex product
       time = PRODUCT(REAL(fft%points%counts, dp))*ri_rs_kp%ri_rs%n_grid_points* &
-             (fft%time_of_f_l + &
-              time_per_matrix_product*ri_rs_kp%n_RI*(fft%n_q - 0.75_dp*fft%n_real_q) + &
+             (time_per_matrix_product*(ri_rs_kp%n_ao*REAL(fft%n_frequencies, dp) + &
+                                       ri_rs_kp%n_RI*(fft%n_q - 0.75_dp*fft%n_real_q)) + &
+              time_per_fft_value*fft%n_translations*LOG(REAL(fft%n_translations, dp))/LOG(2.0_dp) + &
               time_per_fft_value*2.0_dp*fft%n_stored*LOG(REAL(fft%n_stored, dp))/LOG(2.0_dp))/ &
              REAL(ri_rs_kp%ri_rs%para_env%num_pe*fft%n_threads, dp)
       IF (ri_rs_kp%keep_derivative_intermediates) time = (1.0_dp + relative_time_of_derivative)*time

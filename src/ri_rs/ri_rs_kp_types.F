@@ -34,7 +34,7 @@ MODULE ri_rs_kp_types
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_kp_types'
 
-   PUBLIC :: analytic_pair_type, pair_slot_type, ao_image_type, ao_images_type, &
+   PUBLIC :: analytic_pair_type, pair_slot_type, ao_image_type, d_lP_batch_type, &
              X_ll_fft_batch_type, X_ll_fft_type, ll_segment_type, radial_interpolation_type, &
              ri_matrix_of_q_type, &
              ri_rs_kp_type, space_group_type, d_lP_quadrature_grid_type, d_lP_fft_type, &
@@ -58,6 +58,8 @@ MODULE ri_rs_kp_types
                                                    i_RI_start_from_atom(:), i_RI_end_from_atom(:)
       ! Cells R of the AO images ϕ_μ(r - R) on the RI-RS grid, indexed (1:3, image)
       INTEGER, ALLOCATABLE                      :: ao_image_cells(:, :)
+      ! n_l² = Σ_μ Σ_R ϕ_μ(r_l - R)² at the RI-RS points, from build_D_llp_R
+      REAL(dp), ALLOCATABLE                     :: ao_norm_squared(:)
       ! Filter threshold of the AOs and regularization of the RI metric
       REAL(dp)                                  :: eps_filter = 0.0_dp, regularization_RI = 0.0_dp
       ! Keep the intermediates of the derivatives with respect to Z_lP, M and V (forces, stress)
@@ -150,7 +152,6 @@ MODULE ri_rs_kp_types
       TYPE(gto_basis_set_type), POINTER :: basis => NULL()
       ! Atom A and cell R of the image, centred at R_A + hR.
       INTEGER                           :: atom = 0, cell(3) = 0
-      REAL(dp)                          :: center(3) = 0.0_dp
       REAL(dp), ALLOCATABLE             :: primary(:, :)
       ! Norms of the local rows of primary, by angular momentum shell (analytic d_lP).
       REAL(dp), ALLOCATABLE             :: shell_norm(:, :)
@@ -224,35 +225,18 @@ MODULE ri_rs_kp_types
    END TYPE ri_rs_translation_map_type
 
    ! Lattice Fourier transforms of d_lP(q) = w Σ_g ρ_lg(q) V_gP(q), see ri_rs_kp_compute_d_lP_fft.F
-   ! ϕ_μ(r - R) at neighbouring points r for the images i = (atom, cell R) of the atoms. The images
-   ! of an atom are first_image(atom), ..., first_image(atom+1) - 1, the atomic orbitals of an image
-   ! are the columns first_ao(i), ..., first_ao(i+1) - 1 of values and dE_dphi = dE/dϕ_μ(r - R).
-   TYPE ao_images_type
-      INTEGER                         :: n_images = 0
-      INTEGER, ALLOCATABLE            :: first_image(:), atom(:), cell(:, :), first_ao(:)
-      ! Distance from every atom beyond which its atomic orbitals are zero
-      REAL(KIND=dp), ALLOCATABLE      :: radius(:)
-      ! max_r (Σ_μ ϕ_μ(r - R)²)^1/2, for the RI-RS points r_l in units of ao_norm_of_row
-      REAL(KIND=dp), ALLOCATABLE      :: largest_norm(:)
-      REAL(KIND=dp), ALLOCATABLE      :: values(:, :), dE_dphi(:, :)
-   END TYPE ao_images_type
-
    TYPE d_lP_fft_type
       ! RI-RS points r_l, translated to the atom that has an image nearest to r_l, where f_l is
       ! largest: points_l(:, row) + W_row is the point l_of_row(row) of ri_rs%grid_points, with W_row
       ! in units of the cell vectors. The rows of a group of ranks are ordered by nearest_atom.
       REAL(KIND=dp), ALLOCATABLE      :: points_l(:, :)
       INTEGER, ALLOCATABLE            :: translation_of_row(:, :), nearest_atom(:), l_of_row(:)
-      ! (Σ_μ Σ_R ϕ_μ(r_l - R)²)^1/2. The fit divides d_lP(q) by its norm, which is proportional to the
-      ! square of ao_norm_of_row: contributions to f_l are neglected relative to it.
-      REAL(KIND=dp), ALLOCATABLE      :: ao_norm_of_row(:)
       ! Integration points r_g of one unit cell
       TYPE(d_lP_quadrature_grid_type) :: points = d_lP_quadrature_grid_type()
       ! Cutoff (K_g/2)² [Ry] of the shortest reciprocal vector K_g of the integration points
       REAL(KIND=dp)                   :: grid_cutoff = 0.0_dp
-      ! Translations S of the superlattice, indexed (3, S), and vectors K of a real function
+      ! Number of translations S of the superlattice and of vectors K of a real function
       INTEGER                         :: n_cells(3) = 0, n_translations = 0, n_frequencies = 0
-      INTEGER, ALLOCATABLE            :: translations(:, :)
       ! Short vectors in the columns that generate the superlattice, in units of the cell vectors
       INTEGER                         :: superlattice(3, 3) = 0
       ! q points (m_i + half_shift_i/2)/mesh_i; n_stored includes q = 0 if it is no mesh point
@@ -272,22 +256,30 @@ MODULE ri_rs_kp_types
       INTEGER                         :: points_per_batch = 0, rows_per_block = 0, &
                                          n_blocks = 0
       INTEGER, ALLOCATABLE            :: first_l_of_block(:)
-      ! f_l is a direct sum over the lattice images of the atomic orbitals, which images_of_block
-      ! holds for the points r_l of every block, or a Fourier transform with X_lμ(K), indexed
-      ! (l, μ, K)
-      LOGICAL                         :: sum_over_ao_images = .FALSE.
       ! Radius of the atomic orbitals of every atom at the points r_l: CUTOFF_RADIUS_RL_AO if it is set.
       ! The integration points r_g always use the automatic radius.
       REAL(KIND=dp), ALLOCATABLE      :: ao_radius_at_r_l(:)
-      ! Atomic orbitals of all images within their radius around a point
-      REAL(KIND=dp)                   :: ao_images_per_point = 0.0_dp
-      ! Largest number of images of an atom within its radius, i.e. of the S with f_l(r_g + S) /= 0
-      REAL(KIND=dp)                   :: images_per_atom = 0.0_dp
-      ! Estimated core time [s] of f_l(r_g + S) for a pair l, g and all S
-      REAL(KIND=dp)                   :: time_of_f_l = 0.0_dp
-      TYPE(ao_images_type), ALLOCATABLE :: images_of_block(:)
+      ! X_lμ(K), indexed (l, μ, K)
       COMPLEX(KIND=dp), ALLOCATABLE   :: X(:, :, :)
    END TYPE d_lP_fft_type
+
+   ! Functions at the points r_g of a batch and work arrays for a block of rows l, for one thread
+   TYPE d_lP_batch_type
+      INTEGER                         :: n_points = 0
+      ! r_g, indexed (Cartesian direction, g)
+      REAL(KIND=dp), ALLOCATABLE      :: points(:, :)
+      ! Positions of the translations S on the mesh of q points, indexed (S, g, atom)
+      INTEGER, ALLOCATABLE            :: signed_slots(:, :, :)
+      ! X_gμ(K), indexed (g, μ, K)
+      COMPLEX(KIND=dp), ALLOCATABLE   :: X(:, :, :)
+      ! V_gP(q), indexed (g, P, slot of q), and the same for the points q = -q
+      COMPLEX(KIND=dp), CONTIGUOUS, POINTER :: V_q(:, :, :) => NULL()
+      REAL(KIND=dp), ALLOCATABLE      :: V_real_q(:, :, :)
+      ! Memory of V_gP(q), F_lg(K), ρ_lg(q) and f_l(r_g + S)
+      COMPLEX(KIND=dp), CONTIGUOUS, POINTER :: memory_V_q(:) => NULL(), memory_F_K(:) => NULL(), &
+                                               memory_rho_q(:) => NULL()
+      REAL(KIND=dp), CONTIGUOUS, POINTER :: memory_f(:) => NULL()
+   END TYPE d_lP_batch_type
 
 CONTAINS
 

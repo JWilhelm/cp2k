@@ -22,18 +22,19 @@ MODULE ri_rs_kp_compute_d_lP_numeric
    USE mathconstants,                   ONLY: pi
    USE mathlib,                         ONLY: gauss_legendre
    USE message_passing,                 ONLY: mp_comm_type
-   USE omp_lib,                         ONLY: omp_in_parallel
    USE orbital_pointers,                ONLY: indco,&
                                               ncoset,&
                                               nso
    USE particle_types,                  ONLY: particle_type
    USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid
+   USE ri_rs_kp_orbitals_on_grid,       ONLY: image_position
    USE ri_rs_kp_types,                  ONLY: ao_image_type,&
                                               d_lP_quadrature_grid_type,&
                                               radial_interpolation_type,&
                                               ri_rs_kp_type,&
                                               ri_rs_translation_map_type
    USE ri_rs_memory_budget,             ONLY: real_bytes
+   USE ri_rs_types,                     ONLY: ri_rs_ao_radius
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -68,7 +69,8 @@ MODULE ri_rs_kp_compute_d_lP_numeric
    PUBLIC :: compute_d_lP_cutoffs, d_lP_integration_accuracy, prepare_ao_images, &
              contract_selected_ri_potentials, tabulate_ri_potentials, write_ri_rs_progress, &
              map_cells_under_lattice_translations, ao_exponent_range, basis_exponent_range, &
-             ri_potential_radii, weighted_ri_potential_gradients, sum_d_lP_R_over_mpi_ranks
+             ri_potential_radii, weighted_ri_potential_gradients, sum_d_lP_R_over_mpi_ranks, &
+             mesh_slot, cell_of_slot, signed_mesh_slot
 
 CONTAINS
 
@@ -336,7 +338,7 @@ CONTAINS
    END SUBROUTINE tabulate_ri_potentials
 
 ! **************************************************************************************************
-!> \brief Store nonzero atom-image coefficients ϕ_μ,R(r_l) in Eq. (1) once.
+!> \brief Store nonzero atom-image coefficients ϕ_μ(r_l - R) once.
 !> \param ri_rs_kp ...
 !> \param grid_points ...
 !> \param images ...
@@ -364,10 +366,8 @@ CONTAINS
             ikind = particles(iatom)%atomic_kind%kind_number
             basis => ri_rs_kp%ri_rs%basis_set_AO(ikind)%gto_basis_set
             nao = ri_rs_kp%i_ao_end_from_atom(iatom) - ri_rs_kp%i_ao_start_from_atom(iatom) + 1
-            center = pbc(particles(iatom)%r, cell) + &
-                     MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(ri_rs_kp%ao_image_cells(:, icell), dp))
-            cutoff2 = ri_rs_kp%ri_rs%radius_ao_per_atom(iatom)**2
-            IF (ri_rs_kp%ri_rs%cutoff_radius_ri_ao > 0.0_dp) cutoff2 = ri_rs_kp%ri_rs%cutoff_radius_ri_ao**2
+            center = image_position(ri_rs_kp, iatom, ri_rs_kp%ao_image_cells(:, icell))
+            cutoff2 = ri_rs_ao_radius(ri_rs_kp%ri_rs, iatom)**2
             primary = 0.0_dp
             CALL evaluate_ao_basis_on_grid(primary(:, 1:nao), grid_points, basis, center, cell, &
                                            cutoff_squared=cutoff2, minimum_image=.FALSE.)
@@ -376,7 +376,6 @@ CONTAINS
             images(iimage)%basis => basis
             images(iimage)%atom = iatom
             images(iimage)%cell = ri_rs_kp%ao_image_cells(:, icell)
-            images(iimage)%center = center
             ALLOCATE (images(iimage)%primary(SIZE(grid_points, 2), nao))
             images(iimage)%primary(:, :) = primary(:, 1:nao)
             CALL pack_nonzero_ao_rows(images(iimage))
@@ -386,7 +385,7 @@ CONTAINS
    END SUBROUTINE prepare_ao_images
 
 ! **************************************************************************************************
-!> \brief Store only exactly nonzero l rows of Eq. (1) when at least half the rows are zero.
+!> \brief Store only exactly nonzero rows l of ϕ_μ(r_l - R) when at least half the rows are zero.
 !> primary_l maps packed rows back to the original r_l; no finite AO coefficient is discarded.
 !> \param image ...
 ! **************************************************************************************************
@@ -831,16 +830,14 @@ CONTAINS
                                                             angular_index(:), &
                                                             angular_term(:, :, :, :), &
                                                             mesh_channel(:), minimum_l(:)
-      LOGICAL                                            :: factorized, in_table, parallel_points, &
-                                                            tabulated, use_mesh
+      LOGICAL                                            :: factorized, use_mesh
       LOGICAL, ALLOCATABLE                               :: angular_used(:, :)
-      REAL(dp)                                           :: mesh_delta, mesh_position, omega, &
-                                                            radial_sum, radius, radius2, &
-                                                            relative(3), spherical_value, x
+      REAL(dp)                                           :: mesh_delta, mesh_position, radial_sum, &
+                                                            radius, radius2, relative(3), &
+                                                            spherical_value
       REAL(dp), ALLOCATABLE :: angular_values(:, :, :), coordinate_power(:, :), long_radial(:), &
          monomial(:), radial(:), radial_channels(:, :, :), radial_mesh(:), work(:, :)
       REAL(dp), CONTIGUOUS, POINTER                      :: coefficient_matrix(:, :)
-      REAL(dp), POINTER                                  :: series(:, :, :), short_series(:, :, :)
 
       ng = SIZE(points, 2)
       np = SIZE(values, 2)
@@ -857,10 +854,7 @@ CONTAINS
             angular_used(basis%l(ishell, iset), iset) = .TRUE.
          END DO
       END DO
-      omega = contracted%attenuation
       ALLOCATE (work(nwork, ng))
-      series => contracted%series
-      short_series => contracted%short_series
       ! Primitive/angular row labels are invariant over the integration points.
       ! Evaluate each tabulated radial channel once, then apply its Cartesian monomial.
       nchannels = 0
@@ -898,22 +892,10 @@ CONTAINS
             END DO
          END DO
       END IF
-      tabulated = ALLOCATED(contracted%short_moments)
-
-      parallel_points = .TRUE.
-!$    parallel_points = .NOT. omp_in_parallel()
-      !$OMP PARALLEL DEFAULT(NONE) IF(parallel_points) &
-      !$OMP SHARED(ng, points, center, basis, series, short_series, omega, &
-      !$OMP work, indco, ncoset, lmax, angular_used, minimum_l, contracted, tabulated, &
-      !$OMP nchannels, nrows, nwork, factorized, mesh_channel, angular_index, nso, angular_count, angular_term) &
-      !$OMP PRIVATE(ig, ico, relative, radius, radius2, iset, ipgf, radial, monomial, l, irow, long_radial, &
-      !$OMP x, in_table, coordinate_power, imesh, mesh_delta, mesh_position, use_mesh, radial_mesh, &
-      !$OMP radial_channels, angular_values, isgf, m, radial_sum, spherical_value, iangular)
       ALLOCATE (radial(0:lmax), long_radial(0:lmax))
       ALLOCATE (monomial(ncoset(lmax)), coordinate_power(3, 0:lmax), radial_mesh(nchannels))
       IF (factorized) ALLOCATE (radial_channels(0:lmax, MAXVAL(basis%npgf), basis%nset), &
                                 angular_values(MAXVAL(nso(0:lmax)), 0:lmax, basis%nset))
-      !$OMP DO SCHEDULE(STATIC)
       DO ig = 1, ng
          relative = points(:, ig) - center
          radius2 = SUM(relative**2)
@@ -967,18 +949,9 @@ CONTAINS
             irow = 0
             DO iset = 1, basis%nset
                DO ipgf = 1, basis%npgf(iset)
-                  x = basis%zet(ipgf, iset)*radius2
-                  in_table = .FALSE.
-                  IF (tabulated) in_table = x <= contracted%short_abscissae(UBOUND(contracted%short_abscissae, 1))
-                  IF (in_table) THEN
-                     CALL evaluate_short_radial_table(x, contracted%short_abscissae, &
-                                                      contracted%short_moments(minimum_l(iset):, :, ipgf, iset), &
-                                                      radial(minimum_l(iset):basis%lmax(iset)))
-                  ELSE
-                     CALL radial_potential_short(radius, basis%zet(ipgf, iset), omega, &
-                                                 series(:, ipgf, iset), short_series(:, ipgf, iset), &
-                                                 radial(0:basis%lmax(iset)), long_radial)
-                  END IF
+                  CALL radial_moments_from_table_or_formula(contracted, ipgf, iset, basis%zet(ipgf, iset), &
+                                                            radius, minimum_l(iset), &
+                                                            radial(0:basis%lmax(iset)), long_radial)
                   IF (factorized) THEN
                      DO l = 0, basis%lmax(iset)
                         IF (angular_used(l, iset)) radial_channels(l, ipgf, iset) = radial(l)
@@ -1028,11 +1001,6 @@ CONTAINS
             END DO
          END IF
       END DO
-      !$OMP END DO
-      DEALLOCATE (radial, long_radial)
-      DEALLOCATE (monomial, coordinate_power, radial_mesh)
-      IF (factorized) DEALLOCATE (radial_channels, angular_values)
-      !$OMP END PARALLEL
 
       ! The caller supplies the full leading dimension; write only the active point rows.
       IF (factorized) THEN
@@ -1042,8 +1010,6 @@ CONTAINS
       END IF
       CALL dgemm('T', 'N', ng, np, nwork, 1.0_dp, work, nwork, &
                  coefficient_matrix, nwork, 0.0_dp, values, SIZE(values, 1))
-      IF (factorized) DEALLOCATE (angular_count, angular_term)
-      DEALLOCATE (angular_used, minimum_l, mesh_channel, angular_index)
 
    END SUBROUTINE contract_selected_ri_potentials
 
@@ -1358,6 +1324,45 @@ CONTAINS
    END SUBROUTINE evaluate_short_radial_table
 
 ! **************************************************************************************************
+!> \brief Radial moments F_l(r) of a primitive RI function for l = l_min, ..., UBOUND(radial): from the
+!>        table where it covers r, otherwise from the formula.
+!> \param contracted radial tables of the RI functions of an atom
+!> \param ipgf primitive function
+!> \param iset set of the basis
+!> \param exponent a of the primitive function
+!> \param radius r
+!> \param l_min smallest l that is needed
+!> \param radial F_l(r), indexed from l = 0
+!> \param long_radial workspace of radial_potential_short
+! **************************************************************************************************
+   SUBROUTINE radial_moments_from_table_or_formula(contracted, ipgf, iset, exponent, radius, l_min, &
+                                                   radial, long_radial)
+      TYPE(radial_interpolation_type), INTENT(IN)        :: contracted
+      INTEGER, INTENT(IN)                                :: ipgf, iset
+      REAL(dp), INTENT(IN)                               :: exponent, radius
+      INTEGER, INTENT(IN)                                :: l_min
+      REAL(dp), INTENT(INOUT)                            :: radial(0:), long_radial(0:)
+
+      LOGICAL                                            :: in_table
+      REAL(dp)                                           :: x
+
+      x = exponent*radius**2
+      in_table = .FALSE.
+      IF (ALLOCATED(contracted%short_moments)) THEN
+         in_table = x <= contracted%short_abscissae(UBOUND(contracted%short_abscissae, 1))
+      END IF
+      IF (in_table) THEN
+         CALL evaluate_short_radial_table(x, contracted%short_abscissae, &
+                                          contracted%short_moments(l_min:, :, ipgf, iset), radial(l_min:))
+      ELSE
+         CALL radial_potential_short(radius, exponent, contracted%attenuation, &
+                                     contracted%series(:, ipgf, iset), &
+                                     contracted%short_series(:, ipgf, iset), radial, long_radial)
+      END IF
+
+   END SUBROUTINE radial_moments_from_table_or_formula
+
+! **************************************************************************************************
 !> \brief Tabulate H_l(r²) only when squared mesh distances share a one-dimensional lattice.
 !> With M=SᵀS and d=r_origin-r_atom, r²=nᵀMn+2nᵀSᵀd+d². Integer coefficients
 !> in units q imply r²=q(i+offset). Whole-cell translations preserve this mesh.
@@ -1374,7 +1379,7 @@ CONTAINS
       TYPE(gto_basis_set_type), POINTER                  :: basis
       TYPE(radial_interpolation_type), INTENT(INOUT)     :: contracted
       REAL(dp), INTENT(IN)                               :: step(3, 3), displacement(3)
-      REAL(dp), INTENT(INOUT)                            :: table_bytes
+      REAL(dp), INTENT(IN)                               :: table_bytes
 
       INTEGER :: idir, ifirst, il, ipgf, iset, ishell, jdir, last, max_l, max_primitive, &
          minimum_l, nchannels, nshell_total, nstored, shell_index
@@ -1475,7 +1480,6 @@ CONTAINS
             DEALLOCATE (moments)
          END DO
       END DO
-      table_bytes = table_bytes - required_bytes
 
    END SUBROUTINE prepare_mesh_radial_moments
 
@@ -1501,9 +1505,8 @@ CONTAINS
 
       INTEGER                                            :: i, ico, ig, ipgf, irow, iset, l, lmax, &
                                                             n_points, nrows, powers(3)
-      LOGICAL                                            :: in_table
       REAL(dp)                                           :: exponent, monomial, relative(3), &
-                                                            sum_derivatives(3), sum_monomials, x
+                                                            sum_derivatives(3), sum_monomials
       REAL(dp), ALLOCATABLE                              :: coordinate_power(:, :), long_radial(:), &
                                                             radial(:), weights_of_rows(:, :)
 
@@ -1525,21 +1528,8 @@ CONTAINS
          DO iset = 1, basis%nset
             DO ipgf = 1, basis%npgf(iset)
                exponent = basis%zet(ipgf, iset)
-               x = exponent*SUM(relative**2)
-               in_table = .FALSE.
-               IF (ALLOCATED(contracted%short_moments)) THEN
-                  in_table = x <= contracted%short_abscissae(UBOUND(contracted%short_abscissae, 1))
-               END IF
-               IF (in_table) THEN
-                  CALL evaluate_short_radial_table(x, contracted%short_abscissae, &
-                                                   contracted%short_moments(:, :, ipgf, iset), &
-                                                   radial(0:basis%lmax(iset) + 1))
-               ELSE
-                  CALL radial_potential_short(NORM2(relative), exponent, contracted%attenuation, &
-                                              contracted%series(:, ipgf, iset), &
-                                              contracted%short_series(:, ipgf, iset), &
-                                              radial(0:basis%lmax(iset) + 1), long_radial)
-               END IF
+               CALL radial_moments_from_table_or_formula(contracted, ipgf, iset, exponent, NORM2(relative), &
+                                                         0, radial(0:basis%lmax(iset) + 1), long_radial)
                DO l = 0, basis%lmax(iset)
                   ! The rows of contracted%coefficients contain the angular momenta of the set only
                   IF (.NOT. ANY(basis%l(1:basis%nshell(iset), iset) == l)) CYCLE
@@ -1579,12 +1569,11 @@ CONTAINS
    SUBROUTINE map_cells_under_lattice_translations(physical, map, mesh, qpoints, fold_few_cells)
       INTEGER, INTENT(IN)                                :: physical(:, :)
       TYPE(ri_rs_translation_map_type), INTENT(OUT)      :: map
-      INTEGER, INTENT(IN), OPTIONAL                      :: mesh(3)
-      REAL(dp), INTENT(IN), OPTIONAL                     :: qpoints(:, :)
+      INTEGER, INTENT(IN)                                :: mesh(3)
+      REAL(dp), INTENT(IN)                               :: qpoints(:, :)
       LOGICAL, INTENT(IN), OPTIONAL                      :: fold_few_cells
 
-      INTEGER                                            :: bin, half_shift(3), i, ix, iy, iz, &
-                                                            residue(3), wrap(3)
+      INTEGER                                            :: half_shift(3), i
       INTEGER(int_8)                                     :: mesh_size
       LOGICAL                                            :: fold
       REAL(dp)                                           :: scaled(3)
@@ -1592,7 +1581,6 @@ CONTAINS
       map%n_stored = SIZE(physical, 2)
       ALLOCATE (map%slot(map%n_stored))
       map%slot(:) = [(i, i=1, map%n_stored)]
-      IF (.NOT. PRESENT(mesh) .OR. .NOT. PRESENT(qpoints)) RETURN
       IF (ANY(mesh < 1) .OR. SIZE(qpoints, 2) == 0) RETURN
       mesh_size = PRODUCT(INT(mesh, int_8))
       fold = mesh_size + 1 < map%n_stored
@@ -1604,25 +1592,67 @@ CONTAINS
          IF (ANY(ABS(scaled - ANINT(scaled)) > 128.0_dp*EPSILON(1.0_dp)*MAXVAL(mesh))) RETURN
       END DO
       ALLOCATE (map%cells(3, INT(mesh_size)))
-      bin = 0
-      DO iz = 0, mesh(3) - 1
-         DO iy = 0, mesh(2) - 1
-            DO ix = 0, mesh(1) - 1
-               bin = bin + 1
-               map%cells(:, bin) = [ix, iy, iz]
-            END DO
-         END DO
+      DO i = 1, SIZE(map%cells, 2)
+         map%cells(:, i) = cell_of_slot(i, mesh)
       END DO
       DO i = 1, SIZE(physical, 2)
-         residue = MODULO(physical(:, i), mesh)
-         wrap = (physical(:, i) - residue)/mesh
-         bin = 1 + residue(1) + mesh(1)*(residue(2) + mesh(2)*residue(3))
-         map%slot(i) = (1 - 2*MODULO(DOT_PRODUCT(half_shift, wrap), 2))*bin
+         map%slot(i) = signed_mesh_slot(physical(:, i), mesh, half_shift)
       END DO
       map%half_shift(:) = half_shift
       map%separate_gamma = ANY(half_shift /= 0)
       map%n_stored = INT(mesh_size) + MERGE(1, 0, map%separate_gamma)
    END SUBROUTINE map_cells_under_lattice_translations
+
+! **************************************************************************************************
+!> \brief Position 1, ..., N1 N2 N3 of a cell on a periodic mesh, the first direction runs fastest.
+!> \param cell_index integer cell vector
+!> \param mesh N1, N2, N3
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION mesh_slot(cell_index, mesh) RESULT(slot)
+      INTEGER, INTENT(IN)                                :: cell_index(3), mesh(3)
+      INTEGER                                            :: slot
+
+      INTEGER                                            :: residue(3)
+
+      residue(:) = MODULO(cell_index, mesh)
+      slot = 1 + residue(1) + mesh(1)*(residue(2) + mesh(2)*residue(3))
+
+   END FUNCTION mesh_slot
+
+! **************************************************************************************************
+!> \brief Cell 0 <= T_i < N_i at a position of the mesh, the inverse of mesh_slot.
+!> \param slot position
+!> \param mesh N1, N2, N3
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION cell_of_slot(slot, mesh) RESULT(cell_index)
+      INTEGER, INTENT(IN)                                :: slot, mesh(3)
+      INTEGER                                            :: cell_index(3)
+
+      cell_index(:) = [MOD(slot - 1, mesh(1)), MOD((slot - 1)/mesh(1), mesh(2)), &
+                       (slot - 1)/(mesh(1)*mesh(2))]
+
+   END FUNCTION cell_of_slot
+
+! **************************************************************************************************
+!> \brief s(T) slot(T) of a cell T with exp(iq·T) = s(T) exp(iq·slot(T)) for all points
+!>        q_i = (m_i + s_i/2)/N_i of a mesh.
+!> \param cell_index T
+!> \param mesh N1, N2, N3
+!> \param half_shift s_i = 1 in directions in which the mesh is shifted by half a mesh step
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION signed_mesh_slot(cell_index, mesh, half_shift) RESULT(signed_slot)
+      INTEGER, INTENT(IN)                                :: cell_index(3), mesh(3), half_shift(3)
+      INTEGER                                            :: signed_slot
+
+      INTEGER                                            :: wrap(3)
+
+      wrap(:) = (cell_index - MODULO(cell_index, mesh))/mesh
+      signed_slot = (1 - 2*MODULO(DOT_PRODUCT(half_shift, wrap), 2))*mesh_slot(cell_index, mesh)
+
+   END FUNCTION signed_mesh_slot
 
 ! **************************************************************************************************
 !> \brief Print one rank-local RI-RS work milestone without synchronizing MPI ranks.

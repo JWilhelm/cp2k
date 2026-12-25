@@ -1421,7 +1421,6 @@ list(
   ri_rs/ri_rs_kp_compute_Z_lP.F
   ri_rs/ri_rs_kp_compute_d_lP.F
   ri_rs/ri_rs_kp_compute_d_lP_analytic.F
-  ri_rs/ri_rs_kp_ao_images.F
   ri_rs/ri_rs_kp_compute_d_lP_fft.F
   ri_rs/ri_rs_kp_compute_d_lP_numeric.F
   ri_rs/ri_rs_kp_d_lP_analytic_types.F

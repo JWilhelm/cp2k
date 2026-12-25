@@ -31,6 +31,7 @@ MODULE ri_rs_kp_orbitals_on_grid
    USE particle_types,                  ONLY: particle_type
    USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid
    USE ri_rs_kp_types,                  ONLY: ri_rs_kp_type
+   USE ri_rs_types,                     ONLY: ri_rs_ao_radius
    USE ri_rs_memory_budget,             ONLY: real_bytes
 #include "../base/base_uses.f90"
 
@@ -43,7 +44,7 @@ MODULE ri_rs_kp_orbitals_on_grid
    REAL(KIND=dp), PARAMETER :: ao_image_batch_bytes = 64.0_dp*1024.0_dp**2
 
    PUBLIC :: ao_bloch_sums_on_grid, bloch_orbitals_on_grid, mo_coefficients_of_rank, &
-             ao_image_values_on_grid
+             ao_image_values_on_grid, image_position
 
 CONTAINS
 
@@ -303,13 +304,8 @@ CONTAINS
          basis => ri_rs_kp%ri_rs%basis_set_AO(i_kind)%gto_basis_set
          first_ao = ri_rs_kp%i_ao_start_from_atom(i_atom)
          last_ao = ri_rs_kp%i_ao_end_from_atom(i_atom)
-         source_position = &
-            pbc(particle_set(i_atom)%r, cell) + &
-            MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(ri_rs_kp%ao_image_cells(1:3, i_cell), dp))
-         cutoff_squared = ri_rs_kp%ri_rs%radius_ao_per_atom(i_atom)**2
-         IF (ri_rs_kp%ri_rs%cutoff_radius_ri_ao > 0.0_dp) THEN
-            cutoff_squared = ri_rs_kp%ri_rs%cutoff_radius_ri_ao**2
-         END IF
+         source_position = image_position(ri_rs_kp, i_atom, ri_rs_kp%ao_image_cells(1:3, i_cell))
+         cutoff_squared = ri_rs_ao_radius(ri_rs_kp%ri_rs, i_atom)**2
          IF (PRESENT(ao_gradients)) THEN
             CALL evaluate_ao_basis_on_grid(ao_values(:, first_ao:last_ao), &
                                            grid_points, basis, source_position, cell, &
@@ -325,5 +321,22 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE ao_image_values_on_grid
+
+! **************************************************************************************************
+!> \brief Position of atom a in image cell R, as in ao_image_values_on_grid and the integral blocks.
+!> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
+!> \param a index of the atom
+!> \param cell integer cell vector R
+!> \return position of the atom wrapped into the cell plus the lattice vector of R [bohr]
+! **************************************************************************************************
+   FUNCTION image_position(ri_rs_kp, a, cell) RESULT(position)
+      TYPE(ri_rs_kp_type), INTENT(IN)                    :: ri_rs_kp
+      INTEGER, INTENT(IN)                                :: a, cell(3)
+      REAL(KIND=dp)                                      :: position(3)
+
+      position(:) = pbc(ri_rs_kp%ri_rs%particle_set(a)%r, ri_rs_kp%ri_rs%cell) + &
+                    MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(cell, dp))
+
+   END FUNCTION image_position
 
 END MODULE ri_rs_kp_orbitals_on_grid
