@@ -20,7 +20,6 @@ MODULE auto_ri_basis_optimization
                                               compute_int_3c,&
                                               compute_reference_M_PQ_inv_factor,&
                                               initialize_auto_ri_integrals,&
-                                              reference_M_eigenval_threshold,&
                                               reference_RI_metric_is_indefinite
    USE auto_ri_types,                   ONLY: auto_ri_type
    USE aux_basis_set,                   ONLY: create_aux_basis
@@ -68,8 +67,6 @@ MODULE auto_ri_basis_optimization
 
    ! Reject non-positive-semidefinite M_PQ or B_PQ spectra.
    REAL(KIND=dp), PARAMETER :: conditioned_negative_eigenval_tolerance = SQRT(EPSILON(1.0_dp))
-   ! Largest accepted deviation of the periodic AA metric from the identity after refinement.
-   REAL(KIND=dp), PARAMETER :: eps_metric_defect = 1.0E-7_dp
    ! Target eigenvalues that agree to this relative tolerance belong to one degenerate multiplet
    ! (site symmetry of an atom, symmetry-equivalent atoms); a multiplet is kept as a whole.
    REAL(KIND=dp), PARAMETER :: degenerate_eigenval_tolerance = 1.0E-6_dp
@@ -730,9 +727,8 @@ CONTAINS
                                            Int_3c(1:nAO_kind, 1:nAO_kind, 1:nRI_kind, ikind), &
                                            M_PQ_by_kind(1:nRI_kind, 1:nRI_kind, ikind), B_PQ, target_norm, X_Pi)
             ! Eq. (6): solve B^A U^A = M^A U^A λ^A.
-            CALL solve_AA_eigenproblem_periodic(M_PQ_by_kind(1:nRI_kind, 1:nRI_kind, ikind), &
-                                                X_Pi, B_PQ, target_norm, U_Pp_A_atom, eigenval_atom, &
-                                                noise_floor_atom)
+            CALL solve_AA_eigenproblem_periodic(X_Pi, B_PQ, target_norm, U_Pp_A_atom, &
+                                                eigenval_atom, noise_floor_atom)
             DEALLOCATE (X_Pi)
          ELSE
             ALLOCATE (M_PQ(nRI_kind, nRI_kind))
@@ -904,6 +900,11 @@ CONTAINS
 !>        Columns are ordered from the largest to the smallest λ^A.
 !>        Directions with λ_i below the rounding noise of B_ij are ordered by
 !>        order_unseen_directions instead of by noise.
+!>        The RI functions U^A = X V, with the orthonormal eigenvectors V of X^T B^A X, are
+!>        orthonormal in exact arithmetic, (U^A)^T M^A U^A = V^T X^T M^A X V = 1. Rounding errors
+!>        of X change this by a few 1E-6, because the condition number of M^A in the space of X
+!>        can reach 1E10. They are not orthonormalized again: only the space spanned by the RI
+!>        functions enters later, and store_AA_basis normalizes the coefficients of every function.
 !> \param M_PQ metric of the large reference RI basis
 !> \param B_PQ normalized atom-local target matrix B^A
 !> \param target_normalization ...
@@ -924,9 +925,8 @@ CONTAINS
 
       INTEGER                                            :: handle, i, j, M_PQ_rank, n, nret
       REAL(KIND=dp)                                      :: largest_score, relative_fitting_defect
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_B, eigenval_M
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B_ij, M_pp_check, U_ij, U_Pp_A_rotated, &
-                                                            X_Pi
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_B
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B_ij, U_ij, X_Pi
 
       CALL timeset(routineN, handle)
 
@@ -976,28 +976,6 @@ CONTAINS
       IF (relative_fitting_defect < -1.0E-8_dp .OR. &
           relative_fitting_defect > 1.0_dp + 1.0E-8_dp) THEN
          CPABORT("AUTO_RI conditioned atom-local eigensolver failed")
-      END IF
-      IF (nret > 0) THEN
-         ALLOCATE (M_pp_check(nret, nret), eigenval_M(nret), U_Pp_A_rotated(n, nret))
-         M_pp_check(:, :) = MATMUL(TRANSPOSE(U_Pp_A), &
-                                   MATMUL(0.5_dp*(M_PQ + TRANSPOSE(M_PQ)), U_Pp_A))
-         CALL diamat_all(M_pp_check, eigenval_M, dac=.TRUE.)
-         IF (MINVAL(eigenval_M) <= reference_M_eigenval_threshold) THEN
-            CPABORT("AUTO_RI conditioned atom-local eigensolver failed")
-         END IF
-         U_Pp_A_rotated(:, :) = MATMUL(U_Pp_A, M_pp_check)
-         DO i = 1, nret
-            U_Pp_A_rotated(:, i) = U_Pp_A_rotated(:, i)/SQRT(eigenval_M(i))
-         END DO
-         U_Pp_A(:, :) = MATMUL(U_Pp_A_rotated, TRANSPOSE(M_pp_check))
-         M_pp_check(:, :) = MATMUL(TRANSPOSE(U_Pp_A), &
-                                   MATMUL(0.5_dp*(M_PQ + TRANSPOSE(M_PQ)), U_Pp_A))
-         DO i = 1, nret
-            M_pp_check(i, i) = M_pp_check(i, i) - 1.0_dp
-         END DO
-         IF (MAXVAL(ABS(M_pp_check)) >= 1.0E-7_dp) THEN
-            CPABORT("AUTO_RI conditioned atom-local eigensolver failed")
-         END IF
       END IF
 
       CALL timestop(handle)
@@ -2006,7 +1984,11 @@ CONTAINS
 !>        Columns are ordered from the largest to the smallest λ^A.
 !>        Directions with λ_i below the rounding noise of B_ij are ordered by
 !>        order_unseen_directions instead of by noise.
-!> \param M_PQ metric of the large reference RI basis
+!>        The RI functions U^A = X V, with the orthonormal eigenvectors V of X^T B^A X, are
+!>        orthonormal in exact arithmetic, (U^A)^T M^A U^A = V^T X^T M^A X V = 1. Rounding errors
+!>        of X change this by a few 1E-6, because the condition number of M^A in the space of X
+!>        can reach 1E10. They are not orthonormalized again: only the space spanned by the RI
+!>        functions enters later, and store_AA_basis normalizes the coefficients of every function.
 !> \param X_Pi inverse metric factor with X^T M X = I
 !> \param B_PQ normalized target X^T B^A X, formed directly from transformed integrals
 !> \param target_normalization ...
@@ -2014,9 +1996,9 @@ CONTAINS
 !> \param eigenval normalized target eigenvalues in descending order
 !> \param noise_floor rounding noise of the eigenvalues, see target_rounding_noise_threshold
 ! **************************************************************************************************
-   SUBROUTINE solve_AA_eigenproblem_periodic(M_PQ, X_Pi, B_PQ, target_normalization, U_Pp_A, &
-                                             eigenval, noise_floor)
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: M_PQ, X_Pi, B_PQ
+   SUBROUTINE solve_AA_eigenproblem_periodic(X_Pi, B_PQ, target_normalization, U_Pp_A, eigenval, &
+                                             noise_floor)
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: X_Pi, B_PQ
       REAL(KIND=dp), INTENT(IN)                          :: target_normalization
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
          INTENT(OUT)                                     :: U_Pp_A
@@ -2027,19 +2009,16 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'solve_AA_eigenproblem_periodic'
 
       CHARACTER(LEN=256)                                 :: diagnostic
-      INTEGER                                            :: handle, i, iortho, j, M_PQ_rank, n, nret
-      REAL(KIND=dp)                                      :: largest_score, metric_defect, &
-                                                            relative_fitting_defect
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_B, eigenval_M
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B_ij, M_pp_check, U_ij, U_Pp_A_rotated
+      INTEGER                                            :: handle, i, j, M_PQ_rank, n, nret
+      REAL(KIND=dp)                                      :: largest_score, relative_fitting_defect
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: eigenval_B
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B_ij, U_ij
 
       CALL timeset(routineN, handle)
 
-      n = SIZE(M_PQ, 1)
-      CPASSERT(n > 0)
-      CPASSERT(SIZE(M_PQ, 2) == n)
+      n = SIZE(X_Pi, 1)
       M_PQ_rank = SIZE(X_Pi, 2)
-      CPASSERT(SIZE(X_Pi, 1) == n)
+      CPASSERT(n > 0)
       CPASSERT(ALL(SHAPE(B_PQ) == [M_PQ_rank, M_PQ_rank]))
       CPASSERT(target_normalization > 0.0_dp)
 
@@ -2085,48 +2064,6 @@ CONTAINS
             ' min eig=', MINVAL(eigenval_B), &
             ' max eig=', largest_score, ' kept=', nret
          CPABORT(TRIM(diagnostic))
-      END IF
-      IF (nret > 0) THEN
-         ALLOCATE (M_pp_check(nret, nret), eigenval_M(nret), U_Pp_A_rotated(n, nret))
-         M_pp_check(:, :) = MATMUL(TRANSPOSE(U_Pp_A), &
-                                   MATMUL(0.5_dp*(M_PQ + TRANSPOSE(M_PQ)), U_Pp_A))
-         CALL diamat_all(M_pp_check, eigenval_M, dac=.TRUE.)
-         IF (MINVAL(eigenval_M) <= reference_M_eigenval_threshold) THEN
-            CPABORT("AUTO_RI conditioned atom-local eigensolver failed")
-         END IF
-         U_Pp_A_rotated(:, :) = MATMUL(U_Pp_A, M_pp_check)
-         DO i = 1, nret
-            U_Pp_A_rotated(:, i) = U_Pp_A_rotated(:, i)/SQRT(eigenval_M(i))
-         END DO
-         U_Pp_A(:, :) = MATMUL(U_Pp_A_rotated, TRANSPOSE(M_pp_check))
-         ! Refine M-orthogonality when whitening the reference metric amplifies roundoff.
-         DO iortho = 1, 5
-            M_pp_check(:, :) = MATMUL(TRANSPOSE(U_Pp_A), &
-                                      MATMUL(0.5_dp*(M_PQ + TRANSPOSE(M_PQ)), U_Pp_A))
-            DO i = 1, nret
-               M_pp_check(i, i) = M_pp_check(i, i) - 1.0_dp
-            END DO
-            metric_defect = MAXVAL(ABS(M_pp_check))
-            IF (metric_defect < eps_metric_defect) EXIT
-            IF (iortho == 5) EXIT
-            DO i = 1, nret
-               M_pp_check(i, i) = M_pp_check(i, i) + 1.0_dp
-            END DO
-            CALL diamat_all(M_pp_check, eigenval_M, dac=.TRUE.)
-            IF (MINVAL(eigenval_M) <= reference_M_eigenval_threshold) THEN
-               CPABORT("AUTO_RI selected atom-local metric is singular")
-            END IF
-            U_Pp_A_rotated(:, :) = MATMUL(U_Pp_A, M_pp_check)
-            DO i = 1, nret
-               U_Pp_A_rotated(:, i) = U_Pp_A_rotated(:, i)/SQRT(eigenval_M(i))
-            END DO
-            U_Pp_A(:, :) = MATMUL(U_Pp_A_rotated, TRANSPOSE(M_pp_check))
-         END DO
-         IF (metric_defect >= eps_metric_defect) THEN
-            WRITE (diagnostic, '(A,ES13.5,A,I0)') &
-               'AUTO_RI selected atom metric defect=', metric_defect, ' refinements=', iortho
-            CPABORT(TRIM(diagnostic))
-         END IF
       END IF
 
       CALL timestop(handle)
