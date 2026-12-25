@@ -987,4 +987,3 @@ CONTAINS
    END SUBROUTINE add_three_centre_derivatives_times_density
 
 END MODULE ri_rs_three_centre_integrals
-

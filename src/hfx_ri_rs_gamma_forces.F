@@ -59,11 +59,13 @@ MODULE hfx_ri_rs_gamma_forces
    USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_overlap,                      ONLY: build_overlap_force
-   USE ri_rs_api,                       ONLY: &
-        dbcsr_to_rows_of_rank, exchange_energy_derivatives_on_grid, &
-        exchange_interaction_forces_stress, forces_stress_from_ao_values_gamma, &
-        forces_stress_from_fit_coefficients_gamma, forces_stress_from_two_centre_integrals, &
-        regularized_inverse_eigenvalues
+   USE ri_rs_api,                       ONLY: dbcsr_to_rows_of_rank,&
+                                              exchange_energy_derivatives_on_grid,&
+                                              exchange_interaction_forces_stress,&
+                                              forces_stress_from_ao_values_gamma,&
+                                              forces_stress_from_fit_coefficients_gamma,&
+                                              forces_stress_from_two_centre_integrals,&
+                                              regularized_inverse_eigenvalues
 #include "./base/base_uses.f90"
 
    IMPLICIT NONE
@@ -105,8 +107,8 @@ CONTAINS
                                                             nspins
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: grid_rows
       REAL(KIND=dp)                                      :: alpha_s, dE_dm, virial(3, 3)
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dE_dphi, dE_dR, dE_dZ, FZ, phi, V, ZV, &
-                                                            Z_lP
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: dE_dphi, dE_dR, dE_dZ, FZ, phi, V, Z_lP, &
+                                                            ZV
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: P, P_response
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env, blacs_env_rows
       TYPE(cp_fm_type)                                   :: dE_dV
@@ -157,7 +159,7 @@ CONTAINS
 
       ! 3. Term of the overlap, E = α s m Σ_σ [½ Σ P^σ S P^σ S + Σ P'^σ S P^σ S]
       dE_dm = 0.0_dp
-      IF (ri_rs_hfx%madelung_scale /= 0.0_dp) THEN
+      IF (ANY(ri_rs_hfx%ri_rs%cell%perd /= 0)) THEN
          CALL overlap_forces_stress(qs_env, P, alpha_s, ri_rs_hfx%madelung_scale, response_only, &
                                     dE_dm, dE_dR, P_response)
       END IF
@@ -217,7 +219,7 @@ CONTAINS
 
       CALL timeset(routineN, handle)
 
-      ! 1. Z_lP from Σ_l' [D_ll' + λ δ_ll' D_ll] Z_l'P = Σ_μν ϕ_μ(r_l) ϕ_ν(r_l) (μν|m|P)
+      ! 1. Z_lP from Σ_l' [D_ll' + λ δ_ll' max(D_ll, D_min)] Z_l'P = Σ_μν ϕ_μ(r_l) ϕ_ν(r_l) (μν|m|P)
       CALL forces_stress_from_fit_coefficients_gamma(ri_rs_hfx%ri_rs, ri_rs_hfx%auto_ri, grid_rows, &
                                                      phi, Z_lP, dE_dZ, dE_dphi, dE_dR, virial)
 
@@ -266,8 +268,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'metric_and_interaction_derivatives'
 
-      INTEGER                                            :: handle, i, i_col, i_row, j, n, ncol_local, &
-                                                            nrow_local
+      INTEGER                                            :: handle, i, i_col, i_row, j, n, &
+                                                            ncol_local, nrow_local
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
       LOGICAL                                            :: atom_blocks
       REAL(KIND=dp)                                      :: dE_dmu, mu
@@ -302,6 +304,8 @@ CONTAINS
                                   row_indices(:nrow_local), col_indices(:ncol_local), &
                                   ri_rs_hfx%auto_ri%sizes_opt_RI)
          CALL cp_fm_geeig(fm_M, fm_D, X, lambda, fm_1)
+         ! λ_i < 0 is round-off and contributes 0 to M⁺ of the energy (compute_optimized_M_pq_inv_factors)
+         lambda(:) = MAX(lambda, 0.0_dp)
          CALL cp_fm_release(fm_D)
          CALL cp_fm_release(fm_M)
       ELSE
@@ -403,8 +407,8 @@ CONTAINS
       CALL get_qs_env(qs_env, blacs_env=blacs_env, ks_env=ks_env)
       CALL ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
       n_ao = SIZE(P, 1)
-      ALLOCATE (S(n_ao, n_ao), X(n_ao, n_ao), PS(n_ao, n_ao), PSP(n_ao, n_ao), &
-                PSP_response(n_ao, n_ao))
+      ALLOCATE (S(n_ao, n_ao), X(n_ao, n_ao), PS(n_ao, n_ao), PSP(n_ao, n_ao))
+      IF (PRESENT(P_response)) ALLOCATE (PSP_response(n_ao, n_ao))
       CALL full_matrix(matrix_s(1, 1)%matrix, blacs_env, S)
       X(:, :) = 0.0_dp
       dE_dm = 0.0_dp

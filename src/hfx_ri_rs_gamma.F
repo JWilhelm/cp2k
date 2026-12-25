@@ -95,10 +95,11 @@ CONTAINS
 !> \param geometry_did_change the atoms or the cell have moved since the last call
 !> \param hf_fraction fraction α of the HFX
 !> \param potential_parameter interaction v (HF%INTERACTION_POTENTIAL)
+!> \param calculate_forces the build of the forces after the SCF, which keeps the AUTO_RI basis
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_rs_gamma_update_ks(qs_env, ri_rs_hfx, ri_rs_section, first_geometry, ks_matrix, &
                                         rho_ao, ehfx, geometry_did_change, hf_fraction, &
-                                        potential_parameter)
+                                        potential_parameter, calculate_forces)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(hfx_ri_rs_gamma_type), POINTER                :: ri_rs_hfx
       TYPE(section_vals_type), POINTER                   :: ri_rs_section
@@ -108,6 +109,7 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: geometry_did_change
       REAL(KIND=dp), INTENT(IN)                          :: hf_fraction
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
+      LOGICAL, INTENT(IN)                                :: calculate_forces
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'hfx_ri_rs_gamma_update_ks'
 
@@ -137,7 +139,8 @@ CONTAINS
       n_ks_builds = ri_rs_hfx%n_ks_builds
       IF (auto_ri_rebuild_is_due(qs_env, n_ks_builds, ri_rs_hfx%auto_ri_rebuild_interval, &
                                  ri_rs_hfx%auto_ri_rebuild_eps_scf_factor, &
-                                 ri_rs_hfx%ri_rs%use_auto_ri_of_first_geometry, .FALSE.)) THEN
+                                 ri_rs_hfx%ri_rs%use_auto_ri_of_first_geometry, &
+                                 calculate_forces)) THEN
          IF (ri_rs_hfx%ri_rs%unit_nr > 0) WRITE (ri_rs_hfx%ri_rs%unit_nr, '(T2,A,T71,I10)') &
             "AUTO_RI| RI basis built again after Kohn-Sham builds", n_ks_builds
          first_geometry = ri_rs_first_geometry_type(forces_in_run=first_geometry%forces_in_run)
@@ -315,6 +318,7 @@ CONTAINS
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
       TYPE(cp_fm_struct_type), POINTER                   :: ri_struct
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_M
+      TYPE(cp_fm_type), POINTER                          :: interaction, metric_eigenvectors
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s, matrix_w
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
@@ -362,6 +366,13 @@ CONTAINS
       n_RI = SUM(sizes_RI)
       DEALLOCATE (sizes_RI)
 
+      ! the forces need V_PQ and the eigenvectors of M_PQ; NULL: optional argument not present
+      NULLIFY (metric_eigenvectors, interaction)
+      IF (ri_rs_hfx%ri_rs%forces_in_run) THEN
+         metric_eigenvectors => ri_rs_hfx%metric_eigenvectors
+         interaction => ri_rs_hfx%interaction
+      END IF
+
       ! 4. RI metric M_PQ = Σ_T (P|m|Q T) and M⁺ = U diag(λ/(λ² + µ²)) Uᵀ, µ = ε Tr M/n;
       !    a molecule with AUTO_RI takes the inverse of its AUTO_RI basis
       NULLIFY (ri_struct)
@@ -374,7 +385,7 @@ CONTAINS
       ELSE
          CALL ri_2c_matrix_gamma(qs_env, fm_M, ri_struct, ri_metric, ri_rs_hfx%auto_ri)
          CALL fm_regularized_metric_inverse(fm_M(1, 1), ri_rs_hfx%regularization_RI, &
-                                            eigenvectors=ri_rs_hfx%metric_eigenvectors, &
+                                            eigenvectors=metric_eigenvectors, &
                                             eigenvalues=ri_rs_hfx%metric_eigenvalues)
       END IF
       CALL cp_fm_struct_release(ri_struct)
@@ -387,11 +398,7 @@ CONTAINS
       CALL exchange_interaction_in_ri_basis(qs_env, fm_M(1, 1), potential_parameter, &
                                             ri_rs_hfx%auto_ri, ri_rs_hfx%ri_rs%mat_Z_lP, &
                                             ri_rs_hfx%matrix_V_aux, ri_rs_hfx%madelung_scale, unit_nr, &
-                                            ri_rs_hfx%interaction)
-      IF (.NOT. ri_rs_hfx%ri_rs%forces_in_run) THEN
-         CALL cp_fm_release(ri_rs_hfx%interaction)
-         CALL cp_fm_release(ri_rs_hfx%metric_eigenvectors)
-      END IF
+                                            interaction)
       CALL dbcsr_filter(ri_rs_hfx%matrix_V_aux, ri_rs_hfx%ri_rs%eps_filter)
       CALL cp_fm_release(fm_M)
 

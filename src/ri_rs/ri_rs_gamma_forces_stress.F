@@ -148,8 +148,8 @@ CONTAINS
       CALL para_env%allgather(n_l, n_rows)
 
       ! Σ_μ ϕ_μ(r_l) P^σ_μν and Σ_μ ϕ_μ(r_l) P'^σ_μν
-      ALLOCATE (phi_P(n_l, n_ao, nspins), phi_P_response(n_l, n_ao, nspins))
-      phi_P_response(:, :, :) = 0.0_dp
+      ALLOCATE (phi_P(n_l, n_ao, nspins))
+      IF (PRESENT(P_response)) ALLOCATE (phi_P_response(n_l, n_ao, nspins))
       DO ispin = 1, nspins
          CALL dgemm("N", "N", n_l, n_ao, n_ao, 1.0_dp, phi, MAX(1, n_l), P(:, :, ispin), n_ao, &
                     0.0_dp, phi_P(:, :, ispin), MAX(1, n_l))
@@ -163,20 +163,22 @@ CONTAINS
          ! the rows l' of the rank
          n = n_rows(rank)
          IF (n == 0) CYCLE
-         ALLOCATE (phi_rank(n, n_ao), Z_rank(n, n_RI), ZV_rank(n, n_RI), &
-                   phi_P_rank(n, n_ao, nspins), phi_P_response_rank(n, n_ao, nspins))
+         ALLOCATE (phi_rank(n, n_ao), Z_rank(n, n_RI), ZV_rank(n, n_RI), phi_P_rank(n, n_ao, nspins))
          IF (rank == para_env%mepos) THEN
             phi_rank(:, :) = phi
             Z_rank(:, :) = Z_lP
             ZV_rank(:, :) = ZV
             phi_P_rank(:, :, :) = phi_P
-            phi_P_response_rank(:, :, :) = phi_P_response
          END IF
          CALL para_env%bcast(phi_rank, rank)
          CALL para_env%bcast(Z_rank, rank)
          CALL para_env%bcast(ZV_rank, rank)
          CALL para_env%bcast(phi_P_rank, rank)
-         CALL para_env%bcast(phi_P_response_rank, rank)
+         IF (PRESENT(P_response)) THEN
+            ALLOCATE (phi_P_response_rank(n, n_ao, nspins))
+            IF (rank == para_env%mepos) phi_P_response_rank(:, :, :) = phi_P_response
+            CALL para_env%bcast(phi_P_response_rank, rank)
+         END IF
          IF (n_l > 0) THEN
             ALLOCATE (W(n_l, n), D(n_l, n), D_response(n_l, n), factor(n_l, n))
             CALL dgemm("N", "T", n_l, n, n_RI, 1.0_dp, Z_lP, n_l, ZV_rank, n, 0.0_dp, W, n_l)
@@ -202,7 +204,8 @@ CONTAINS
             CALL dgemm("N", "N", n_l, n_RI, n, 1.0_dp, factor, n_l, Z_rank, n, 1.0_dp, FZ, n_l)
             DEALLOCATE (W, D, D_response, factor)
          END IF
-         DEALLOCATE (phi_rank, Z_rank, ZV_rank, phi_P_rank, phi_P_response_rank)
+         DEALLOCATE (phi_rank, Z_rank, ZV_rank, phi_P_rank)
+         IF (PRESENT(P_response)) DEALLOCATE (phi_P_response_rank)
       END DO
 
       CALL timestop(handle)
@@ -275,12 +278,18 @@ CONTAINS
          IF (sizes_RI(a) == 0 .OR. sizes_RI(b) == 0) CYCLE
          basis_a => ri_rs%basis_set_RI(ri_rs%particle_set(a)%atomic_kind%kind_number)%gto_basis_set
          basis_b => ri_rs%basis_set_RI(ri_rs%particle_set(b)%atomic_kind%kind_number)%gto_basis_set
-         G_ab = G(first_RI(a):first_RI(a) + sizes_RI(a) - 1, first_RI(b):first_RI(b) + sizes_RI(b) - 1)
-         IF (auto_ri%enabled) THEN
-            CALL auto_ri_contraction_of_atom(auto_ri, a, U_a)
-            CALL auto_ri_contraction_of_atom(auto_ri, b, U_b)
-            G_ab = MATMUL(U_a, MATMUL(G_ab, TRANSPOSE(U_b)))
-         END IF
+         ASSOCIATE (G_block => G(first_RI(a):first_RI(a) + sizes_RI(a) - 1, &
+                                 first_RI(b):first_RI(b) + sizes_RI(b) - 1))
+            IF (auto_ri%enabled) THEN
+               CALL auto_ri_contraction_of_atom(auto_ri, a, U_a)
+               CALL auto_ri_contraction_of_atom(auto_ri, b, U_b)
+               ALLOCATE (G_ab(SIZE(U_a, 1), SIZE(U_b, 1)))
+               G_ab(:, :) = MATMUL(U_a, MATMUL(G_block, TRANSPOSE(U_b)))
+            ELSE
+               ALLOCATE (G_ab(sizes_RI(a), sizes_RI(b)))
+               G_ab(:, :) = G_block
+            END IF
+         END ASSOCIATE
          ra(:) = pbc(ri_rs%particle_set(a)%r, ri_rs%cell)
          rb(:) = pbc(ri_rs%particle_set(b)%r, ri_rs%cell)
          n_lo(:) = 0
@@ -306,6 +315,7 @@ CONTAINS
                END DO
             END DO
          END DO
+         DEALLOCATE (G_ab)
       END DO
 !$OMP END DO
       CALL coulomb_integral_cleanup(context)
@@ -318,16 +328,19 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Forces and stress from the fit coefficients. For the RI basis functions P of an atom,
 !>
-!>          Σ_l' [D_ll' + λ δ_ll' D_ll] Z_l'P = d_lP,   D_ll' = [Σ_μ ϕ_μ(r_l) ϕ_μ(r_l')]²,
+!>          Σ_l' [D_ll' + λ δ_ll' max(D_ll, D_min)] Z_l'P = d_lP,   D_ll' = [Σ_μ ϕ_μ(r_l) ϕ_μ(r_l')]²,
 !>          d_lP = Σ_μν ϕ_μ(r_l) ϕ_ν(r_l) (μν|m|P)
 !>
-!>        with the grid points l of the sphere of the atom or all grid points. B_lP solves
+!>        with D_min = jacobi_floor and the grid points l of the sphere of the atom or all grid
+!>        points. B_lP solves
 !>
-!>          Σ_l' [D_ll' + λ δ_ll' D_ll] B_l'P = ζ_lP
+!>          Σ_l' [D_ll' + λ δ_ll' max(D_ll, D_min)] B_l'P = ζ_lP
 !>
 !>        and gives with Y_ll' = Σ_P (B_lP Z_l'P + Z_lP B_l'P)/2 the change of the energy
 !>
-!>          Σ_lP ζ_lP dZ_lP = Σ_lP B_lP dd_lP - Σ_ll' Y_ll' (1 + λ δ_ll') dD_ll'
+!>          Σ_lP ζ_lP dZ_lP = Σ_lP B_lP dd_lP - Σ_ll' Y_ll' (1 + λ δ_ll') dD_ll',
+!>
+!>        without λ where D_ll < D_min.
 !>
 !>        The changes of ϕ_μ(r_l) in d_lP and D_ll' are added to Ξ_lμ, the changes of the integrals
 !>        (μν|m|P) to the forces and the virial.
@@ -412,13 +425,15 @@ CONTAINS
             ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)))
             dE_dphi_atom(:, :) = 0.0_dp
          END IF
-         B = B_of_atom(i_my)%array(grid_idx(1:n_rows), :)
+         ALLOCATE (B(n_rows, sizes_RI(atom)))
+         B(:, :) = B_of_atom(i_my)%array(grid_idx(1:n_rows), :)
          DEALLOCATE (B_of_atom(i_my)%array)
 
          IF (.NOT. all_points) THEN
             ! 2. B_lP on the sphere of the atom and the change of D_ll'
             CALL solve_Z_lP_of_cluster(phi_atom, B, ri_rs%tikhonov)
-            Z_atom = Z_of_atom(i_my)%array(grid_idx(1:n_rows), :)
+            ALLOCATE (Z_atom(n_rows, sizes_RI(atom)))
+            Z_atom(:, :) = Z_of_atom(i_my)%array(grid_idx(1:n_rows), :)
             DEALLOCATE (Z_of_atom(i_my)%array)
             IF (rank_in_group == 0) THEN
                ALLOCATE (dE_dphi_transposed, MOLD=dE_dphi_atom)
@@ -428,6 +443,7 @@ CONTAINS
                dE_dphi_atom(:, :) = dE_dphi_atom + dE_dphi_transposed
                DEALLOCATE (dE_dphi_transposed)
             END IF
+            DEALLOCATE (Z_atom)
          END IF
 
          ! 3. The RI basis functions of the fit in the functions of the integrals
@@ -442,7 +458,7 @@ CONTAINS
          CALL forces_stress_from_three_centre_integrals(ri_rs, context, atom, phi_atom, ao_atoms, &
                                                         ao_col_start, B, U_Pp, rank_in_group, &
                                                         ranks_in_group, dE_dphi_atom, dE_dR, virial)
-         DEALLOCATE (U_Pp)
+         DEALLOCATE (B, U_Pp)
          IF (.NOT. all_points) THEN
             CALL add_ao_columns_of_atoms(dE_dphi_atom, grid_idx, ao_atoms, ao_col_start, first_AO, &
                                          dE_dphi_all)
@@ -509,7 +525,8 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE add_ao_columns_of_atoms(matrix, grid_idx, ao_atoms, ao_col_start, first_AO, matrix_all)
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: matrix
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: grid_idx, ao_atoms, ao_col_start, first_AO
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: grid_idx, ao_atoms, ao_col_start, &
+                                                            first_AO
       REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: matrix_all
 
       INTEGER                                            :: k, l, mu, mu_all
@@ -579,7 +596,8 @@ CONTAINS
          buffer(:, :) = 0.0_dp
          buffer(grid_rows, :) = dE_dZ(:, first_RI(atom):first_RI(atom) + sizes_RI(atom) - 1)
          CALL para_env%sum(buffer)
-         B_atom = buffer(grid_idx, :)
+         ALLOCATE (B_atom(n_rows, sizes_RI(atom)))
+         B_atom(:, :) = buffer(grid_idx, :)
          CALL scale_rows_by_diag(B_atom, ri_rs%fit_matrix_scaling)
          CALL cp_fm_set_submatrix(fm_B, B_atom, start_row=1, start_col=first_RI(atom), &
                                   n_rows=n_rows, n_cols=sizes_RI(atom))
@@ -638,7 +656,9 @@ CONTAINS
 !>
 !>          Ξ_lμ  -= 2 Σ_l' Y_ll' ϕ_μ(r_l'),
 !>          Ξ_l'μ -= 2 Σ_l Y_ll' ϕ_μ(r_l),
-!>          Y_ll' = Σ_P B_lP Z_l'P (1 + λ δ_ll') Σ_ν ϕ_ν(r_l) ϕ_ν(r_l')
+!>          Y_ll' = Σ_P B_lP Z_l'P (1 + λ δ_ll') Σ_ν ϕ_ν(r_l) ϕ_ν(r_l'),
+!>
+!>        without λ where D_ll < jacobi_floor.
 !> \param phi ϕ_μ(r_l)
 !> \param B B_lP
 !> \param phi_2 ϕ_μ(r_l')
@@ -939,10 +959,10 @@ CONTAINS
                near(n_near) = k
             END DO
             IF (n_near == 0) CYCLE
-            ALLOCATE (phi(n_near, n_ao), dphi(3, n_near, n_ao))
+            ALLOCATE (phi(n_near, n_ao), dphi(3, n_near, n_ao), points(3, n_near))
             phi(:, :) = 0.0_dp
             dphi(:, :, :) = 0.0_dp
-            points = ri_rs%grid_points(:, grid_rows(near(1:n_near)))
+            points(:, :) = ri_rs%grid_points(:, grid_rows(near(1:n_near)))
             CALL evaluate_ao_basis_on_grid(phi, points, ri_rs%basis_set_AO( &
                                            ri_rs%particle_set(atom)%atomic_kind%kind_number)%gto_basis_set, &
                                            r_atom, ri_rs%cell, dphi=dphi, minimum_image=.FALSE.)
@@ -960,7 +980,7 @@ CONTAINS
                   virial(:, i) = virial(:, i) - term(:)*separation(i)
                END DO
             END DO
-            DEALLOCATE (phi, dphi)
+            DEALLOCATE (phi, dphi, points)
          END DO
          END DO
          END DO

@@ -1999,7 +1999,6 @@ CONTAINS
 
    END SUBROUTINE choose_grid_block_batches
 
-
 ! **************************************************************************************************
 !> \brief Complete rows of a sparse matrix on every rank
 !> \param matrix the sparse matrix
@@ -2061,7 +2060,10 @@ CONTAINS
       CALL cp_fm_get_info(fm_rows, nrow_local=n_rows_local, row_indices=indices)
       ALLOCATE (rows(n_rows_local, n_cols))
       rows(:, :) = fm_rows%local_data(1:n_rows_local, 1:n_cols)
-      IF (PRESENT(row_indices)) row_indices = indices(1:n_rows_local)
+      IF (PRESENT(row_indices)) THEN
+         ALLOCATE (row_indices(n_rows_local))
+         row_indices(:) = indices(1:n_rows_local)
+      END IF
       CALL cp_fm_release(fm_rows)
 
    END SUBROUTINE fm_to_rows_of_rank

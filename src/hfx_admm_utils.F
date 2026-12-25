@@ -1278,7 +1278,7 @@ CONTAINS
                                            x_data(irep, 1)%ri_rs_first_geometry, &
                                            matrix_ks_orb, rho_ao_orb, ehfx, s_mstruct_changed, &
                                            x_data(irep, 1)%general_parameter%fraction, &
-                                           x_data(irep, 1)%potential_parameter)
+                                           x_data(irep, 1)%potential_parameter, calculate_forces)
 
          ELSE
 

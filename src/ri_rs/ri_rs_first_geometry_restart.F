@@ -248,7 +248,7 @@ CONTAINS
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(mp_para_env_type), POINTER                    :: para_env
 
-      CHARACTER(LEN=default_string_length)               :: element, label
+      CHARACTER(LEN=default_string_length)               :: element, label, record
       INTEGER                                            :: i_atom, io_status, n_atom, &
                                                             n_atom_in_file, n_contraction, n_grid, &
                                                             unit_nr
@@ -289,8 +289,16 @@ CONTAINS
             READ (unit_nr, *) first_geometry%U_Pp_atom
          END IF
          ! not in the restart files of older CP2K versions: chosen again
-         READ (unit_nr, *, IOSTAT=io_status) label, first_geometry%fit_on_all_grid_points
-         first_geometry%fit_domain_available = io_status == 0
+         READ (unit_nr, '(A)', IOSTAT=io_status) record
+         first_geometry%fit_domain_available = .NOT. IS_IOSTAT_END(io_status)
+         first_geometry%fit_on_all_grid_points = .FALSE.
+         IF (first_geometry%fit_domain_available) THEN
+            READ (record, *, IOSTAT=io_status) label, first_geometry%fit_on_all_grid_points
+            IF (io_status /= 0 .OR. label /= "FIT_ON_ALL_GRID_POINTS") THEN
+               CALL cp_abort(__LOCATION__, "RI-RS restart file "//file_name// &
+                             ": FIT_ON_ALL_GRID_POINTS cannot be read")
+            END IF
+         END IF
          CALL close_file(unit_number=unit_nr)
       END IF
 

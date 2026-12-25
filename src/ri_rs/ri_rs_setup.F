@@ -413,8 +413,6 @@ CONTAINS
                                       atom_j_mepos_all, atom_j_stride_all)
          CALL choose_fit_on_all_grid_points(ri_rs, n_local_grid_atom, n_ao_sphere, n_rhs_atom, &
                                             my_atoms_all, n_trans > 1, mem_avail_GB, global_fit)
-         ! later geometries of an MD or optimisation keep the fit domain, for a smooth energy
-         IF (ri_rs%fit_domain_of_first_geometry) global_fit = ri_rs%fit_on_all_grid_points
          ri_rs%fit_on_all_grid_points = global_fit
          DEALLOCATE (n_ao_sphere)
 
@@ -828,7 +826,8 @@ CONTAINS
 
       CHARACTER(LEN=10)                                  :: domain
       INTEGER                                            :: iatom, my_cols, n_ao_atoms, nthreads
-      LOGICAL                                            :: fits_memory, global_is_cheaper
+      LOGICAL                                            :: fits_index_range, fits_memory, &
+                                                            global_is_cheaper
       REAL(KIND=dp)                                      :: c_global, c_local, mem_bytes, n_ao, ng, &
                                                             ns, num_pe
 
@@ -862,19 +861,31 @@ CONTAINS
                   global_fit_buffer_bytes
       fits_memory = mem_avail_GB <= 0.0_dp .OR. mem_bytes <= z_lp_mem_safety*mem_avail_GB*bytes_per_GB
       ! 32-bit indices: local slices of D'_ll' and of the right-hand sides, row tables
-      fits_memory = fits_memory .AND. ng*ng/num_pe < scalapack_loc_limit .AND. &
-                    ng*REAL(SUM(n_rhs_atom), dp)/num_pe < scalapack_loc_limit .AND. &
-                    ng*REAL(n_ao_atoms, dp) < scalapack_loc_limit
+      fits_index_range = ng*ng/num_pe < scalapack_loc_limit .AND. &
+                         ng*REAL(SUM(n_rhs_atom), dp)/num_pe < scalapack_loc_limit .AND. &
+                         ng*REAL(n_ao_atoms, dp) < scalapack_loc_limit
       global_is_cheaper = global_fit_cost_factor*c_global < c_local
 
-      global_fit = global_is_cheaper .AND. fits_memory
+      global_fit = global_is_cheaper .AND. fits_memory .AND. fits_index_range
+      ! later geometries of an MD or optimisation keep the fit domain, for a smooth energy
+      IF (ri_rs%fit_domain_of_first_geometry) THEN
+         global_fit = ri_rs%fit_on_all_grid_points
+         IF (global_fit .AND. .NOT. fits_index_range) THEN
+            CALL cp_abort(__LOCATION__, "RI-RS: the fit of Z_lP on all grid points, chosen at the "// &
+                          "first geometry of the run, needs more MPI ranks.")
+         END IF
+         IF (global_fit .AND. .NOT. fits_memory) THEN
+            CALL cp_warn(__LOCATION__, "RI-RS: the fit of Z_lP on all grid points, chosen at the "// &
+                         "first geometry of the run, may need more memory than available.")
+         END IF
+      END IF
 
       IF (ri_rs%unit_nr > 0) THEN
          domain = MERGE("ALL POINTS", "SPHERES   ", global_fit)
          WRITE (ri_rs%unit_nr, '(T2,A,ES9.2,A,T71,A10)') &
             'Z_lP fit domain (operation count all points/spheres ', c_global/MAX(c_local, 1.0_dp), ')', &
             ADJUSTR(domain)
-         IF (global_is_cheaper .AND. .NOT. fits_memory) THEN
+         IF (global_is_cheaper .AND. .NOT. (global_fit .OR. ri_rs%fit_domain_of_first_geometry)) THEN
             WRITE (ri_rs%unit_nr, '(T2,A)') &
                'Z_lP fit on all grid points: not enough memory per MPI rank, fit on the spheres'
          END IF
@@ -1040,7 +1051,8 @@ CONTAINS
       IF (ri_rs%forces_in_run) THEN
          CALL cp_fm_release(ri_rs%fit_matrix_cholesky)
          ri_rs%fit_matrix_cholesky = fm_D
-         ri_rs%fit_matrix_scaling = d_vec
+         IF (ALLOCATED(ri_rs%fit_matrix_scaling)) DEALLOCATE (ri_rs%fit_matrix_scaling)
+         ALLOCATE (ri_rs%fit_matrix_scaling, SOURCE=d_vec)
       ELSE
          CALL cp_fm_release(fm_D)
       END IF

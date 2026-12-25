@@ -453,9 +453,9 @@ CONTAINS
       n = SIZE(gamma_V, 1)
       n_ref = n
       IF (auto_ri%enabled) n_ref = SUM(auto_ri%sizes_ref_RI)
-      ALLOCATE (charge_cplx(n_ref))
+      ALLOCATE (charge_cplx(n_ref), charge_ref(n_ref))
       CALL charges_of_ri_functions(qs_env, charge_cplx)
-      charge_ref = REAL(charge_cplx, dp)
+      charge_ref(:) = REAL(charge_cplx, dp)
       IF (auto_ri%enabled) THEN
          ! c_p = Σ_P c_P U_Pp
          CALL atom_contractions(auto_ri, contraction)
@@ -471,7 +471,7 @@ CONTAINS
             END ASSOCIATE
          END DO
       ELSE
-         charge = charge_ref
+         CALL MOVE_ALLOC(charge_ref, charge)
       END IF
       charge_sum = DOT_PRODUCT(charge, MATMUL(gamma_V, charge))
 
