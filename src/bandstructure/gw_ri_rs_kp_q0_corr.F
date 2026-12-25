@@ -102,10 +102,10 @@ MODULE gw_ri_rs_kp_q0_corr
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE ri_rs_api,                       ONLY: &
         X_ll_fft_type, budget_after_reserve, cells_of_k_mesh, charges_of_ri_functions, &
-        complex_bytes, eps_equal_image_length, index_of_cell_of_k_mesh, &
-        ll_indices, local_complex_power, mo_coefficients_of_rank, real_bytes, &
-        regularized_inverse_eigenvalues, regularized_metric_inverse, ri_2c_integrals_cells_to_q, &
-        ri_2c_integrals_of_all_cells, rows_of_rank, supercell_images_of_cell
+        complex_bytes, eps_equal_image_length, index_of_cell_of_k_mesh, ll_indices, &
+        local_complex_power, mo_coefficients_of_rank, real_bytes, regularized_inverse_eigenvalues, &
+        regularized_metric_inverse, ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells, &
+        rows_of_rank, supercell_images_of_cell
    USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 

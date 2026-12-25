@@ -56,9 +56,9 @@ MODULE ri_rs_kp_steep_exchange
    USE physcon,                              ONLY: evolt
    USE qs_environment_types,                 ONLY: qs_environment_type
    USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid
+   USE ri_rs_kp_X_ll_fft,                    ONLY: supercell_images_of_cell
    USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
    USE ri_rs_kp_orbitals_on_grid,            ONLY: mo_coefficients_of_rank
-   USE ri_rs_kp_X_ll_fft,                    ONLY: supercell_images_of_cell
    USE ri_rs_kp_types,                       ONLY: one_centre_expansion_type,&
                                                    steep_exchange_type
    USE ri_rs_regularized_metric_inverse,     ONLY: regularized_inverse_eigenvalues,&
@@ -3688,7 +3688,8 @@ CONTAINS
 
       INTEGER                                            :: i_cell, i_image, i_kp, image_cell(3), &
                                                             shift_parity(3)
-      REAL(KIND=dp)                                      :: cell_image_weight, h_inv(3, 3), sign_of_image
+      REAL(KIND=dp)                                      :: cell_image_weight, h_inv(3, 3), &
+                                                            sign_of_image
       REAL(KIND=dp), ALLOCATABLE                         :: cell_images(:, :)
 
       shift_parity(:) = shift_parity_of_mesh(steep_env%mesh, steep_env%xkp(:, 1))
