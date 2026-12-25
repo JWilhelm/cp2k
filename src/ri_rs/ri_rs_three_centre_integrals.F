@@ -470,7 +470,11 @@ CONTAINS
       LOGICAL                                            :: first_image
       REAL(KIND=dp)                                      :: dij, dik, djk
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: I_bc_mu, I_c_munu
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: I_abc, I_image, I_munuP
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: I_munuP
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :), &
+         TARGET                                          :: I_abc, I_image
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :, :), &
+         POINTER                                         :: I_one_image
       TYPE(gto_basis_set_type), POINTER                  :: basis_i, basis_j, basis_k
 
       basis_i => ctx%basis_i(ctx%kind_of(atom_i))%gto_basis_set
@@ -526,21 +530,26 @@ CONTAINS
                      sets(n_sets) = iset
                      first_c(n_sets) = n_c + 1
                      n_c = n_c + ncoi
-                     I_abc(:, :, first_c(n_sets):n_c) = 0.0_dp
-                     first_image = .FALSE.
+                     ! the first image directly into the sum over the images
+                     I_one_image => I_abc(:, :, first_c(n_sets):n_c)
+                  ELSE
+                     I_one_image => I_image(:, :, 1:ncoi)
                   END IF
                   ! compute_coulomb_3c writes only the primitives that pass its own screen
-                  I_image(:, :, 1:ncoi) = 0.0_dp
+                  I_one_image(:, :, :) = 0.0_dp
                   CALL compute_coulomb_3c( &
                      ws%integrals, basis_j%lmin(jset), basis_j%lmax(jset), basis_k%lmin(kset), &
                      basis_k%lmax(kset), basis_i%lmin(iset), basis_i%lmax(iset), &
                      basis_j%npgf(jset), basis_k%npgf(kset), basis_i%npgf(iset), &
                      basis_j%zet(:, jset), basis_k%zet(:, kset), basis_i%zet(:, iset), &
                      basis_j%pgf_radius(:, jset), basis_k%pgf_radius(:, kset), &
-                     basis_i%pgf_radius(:, iset), img_rj(:, img), img_rk(:, img), ri, I_image, &
+                     basis_i%pgf_radius(:, iset), img_rj(:, img), img_rk(:, img), ri, I_one_image, &
                      ctx%potential_parameter, dab=djk, dac=dij, dbc=dik, compact=.TRUE.)
-                  I_abc(:, :, first_c(n_sets):n_c) = I_abc(:, :, first_c(n_sets):n_c) + &
-                                                     I_image(:, :, 1:ncoi)
+                  IF (.NOT. first_image) THEN
+                     I_abc(:, :, first_c(n_sets):n_c) = I_abc(:, :, first_c(n_sets):n_c) + &
+                                                        I_image(:, :, 1:ncoi)
+                  END IF
+                  first_image = .FALSE.
                END DO
 
                ! more RI sets fit into the block
