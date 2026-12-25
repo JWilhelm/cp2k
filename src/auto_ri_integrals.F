@@ -76,7 +76,8 @@ MODULE auto_ri_integrals
 
    PUBLIC :: compute_int_3c, initialize_auto_ri_integrals, add_RI_metric_regularization, &
              reference_RI_metric_is_indefinite, compute_reference_M_PQ_inv_factor, &
-             compute_M_pq_inv_and_V_pq_molecular
+             compute_M_pq_inv_and_V_pq_molecular, compute_contracted_RI_matrix, &
+             copy_M_pq_AA_blocks, optimized_M_regularization
 
 CONTAINS
 
