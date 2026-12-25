@@ -13,6 +13,7 @@ MODULE ri_rs_input
    USE input_constants,                 ONLY: do_potential_short,&
                                               do_potential_truncated,&
                                               ri_rs_d_lP_analytic,&
+                                              ri_rs_d_lP_auto,&
                                               ri_rs_d_lP_numeric
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
@@ -119,8 +120,9 @@ CONTAINS
       CALL section_vals_val_get(ri_rs_sec, "TIKHONOV", r_val=ri_rs%tikhonov)
       CALL section_vals_val_get(ri_rs_sec, "GRID_SELECT", i_val=ri_rs%grid_select)
       CALL section_vals_val_get(ri_rs_sec, "D_LP_COMPUTATION", i_val=ri_rs%d_lP_computation)
-      ! later geometries of an MD or optimisation compute d_lP as the first geometry
-      IF (ri_rs%use_grid_and_ri_of_first_geometry) THEN
+      ! AUTO: later geometries of an MD or optimisation compute d_lP as the first geometry
+      IF (ri_rs%use_grid_and_ri_of_first_geometry .AND. &
+          ri_rs%d_lP_computation == ri_rs_d_lP_auto) THEN
          ri_rs%d_lP_computation = MERGE(ri_rs_d_lP_numeric, ri_rs_d_lP_analytic, &
                                         ri_rs%d_lP_by_quadrature)
       END IF
