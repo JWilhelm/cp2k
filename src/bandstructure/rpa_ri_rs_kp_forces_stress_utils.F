@@ -946,8 +946,8 @@ CONTAINS
                                                             adjoint_metric(:, :), c(:), w(:), x0(:)
       INTEGER                                            :: handle, ikp, ikp_local, iq_zero, j_w, &
                                                             n_RI, n_w, nkp, num_pe
-      REAL(KIND=dp)                                      :: beta_times_cosine_weights, &
-                                                            multiplicity, scale
+      REAL(KIND=dp)                                      :: beta_times_cosine_weights, multiplicity, &
+                                                            scale
       REAL(KIND=dp), ALLOCATABLE                         :: beta(:)
 
       CALL timeset(routineN, handle)

@@ -174,15 +174,10 @@ MODULE gw_utils
                                               distribution_3d_create,&
                                               distribution_3d_type,&
                                               neighbor_list_3c_type
-   USE ri_rs_api,                       ONLY: build_3c_integral_block,&
-                                              full_k_mesh_of_scf,&
-                                              local_complex_power,&
-                                              min_screening_exponent,&
-                                              read_ri_rs_input,&
-                                              ri_2c_matrix_gamma,&
-                                              ri_rs_set_basis_and_parallel_environment,&
-                                              set_ri_rs_gamma_ri_metric,&
-                                              set_ri_rs_kp_defaults
+   USE ri_rs_api,                       ONLY: &
+        build_3c_integral_block, full_k_mesh_of_scf, local_complex_power, min_screening_exponent, &
+        read_ri_rs_input, ri_2c_matrix_gamma, ri_rs_set_basis_and_parallel_environment, &
+        set_ri_rs_gamma_ri_metric, set_ri_rs_kp_defaults
    USE rpa_gw,                          ONLY: continuation_pade
    USE rpa_gw_im_time_util,             ONLY: build_ao_propagator
    USE scf_control_types,               ONLY: scf_control_type
@@ -1948,12 +1943,11 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_chi_eps_W'
 
-      TYPE(kpoint_type), POINTER                         :: gamma_centred_mesh
-
       INTEGER                                            :: handle, i_dim, nkp, nkp_extra, nkp_orig, &
                                                             u
       INTEGER, DIMENSION(3)                              :: nkp_grid, nkp_grid_extra, periodic
       REAL(KIND=dp)                                      :: n_dim_inv
+      TYPE(kpoint_type), POINTER                         :: gamma_centred_mesh
 
       CALL timeset(routineN, handle)
 
