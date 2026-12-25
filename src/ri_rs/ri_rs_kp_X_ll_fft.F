@@ -1484,8 +1484,8 @@ CONTAINS
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(X_ll_fft_type), INTENT(IN)                    :: fft
       INTEGER, INTENT(IN)                                :: counts(0:)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN)           :: vectors(:, :, :)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT)        :: products(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: vectors(:, :, :)
+      COMPLEX(KIND=dp), INTENT(INOUT)                    :: products(:, :, :)
       INTEGER, INTENT(IN), OPTIONAL                      :: batch_width
       LOGICAL, INTENT(IN), OPTIONAL                      :: project
       INTEGER, INTENT(IN), OPTIONAL                      :: local_indices(:)

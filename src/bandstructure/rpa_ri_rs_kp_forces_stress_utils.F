@@ -39,7 +39,7 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
         coulomb_interaction_of_ll, coulomb_matrix_from_K_q, &
         exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
         exchange_singular_mesh_sum, finish_exchange_derivatives, hermitian_columns_from_real, &
-        library_bytes, ll_batch_cols, mesh_points_in_exchange_order, metric_and_coulomb_adjoints, &
+        indices_of_minus_q, library_bytes, ll_batch_cols, mesh_points_in_exchange_order, metric_and_coulomb_adjoints, &
         mo_coefficients_of_rank, project_ri_matrix_to_X_ll, real_bytes, &
         regularized_inverse_eigenvalues, regularized_metric_inverse_adjoint, ri_matrix_of_q_type, &
         similarity_transform
@@ -168,7 +168,8 @@ CONTAINS
 !> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin) as theta, allocated only with
 !>        core functions
 !> \param theta Θ_pq(k), indexed (p, q, local k, spin), for the k points owned in bs_env%para_env,
-!>        MOD(k-1,P)
+!>        MOD(k-1,P), and only for the first one of each pair k, -k (indices_of_minus_q); the AO
+!>        matrices C Θ Cᴴ at -k are the complex conjugates of those at k
 !> \param theta_energy Θ̃_pq(k), same layout
 !>        With core functions, χ is built from the orbitals projected onto the valence basis,
 !>        ψ̃ = Σ_(μ valence) ϕ_μ C̃_μn, C̃ = M⁻¹PSC, and E^EXX from the valence rows of C; Ξ has the
@@ -196,12 +197,11 @@ CONTAINS
          theta_exchange_separate(:, :, :, :)
       COMPLEX(KIND=dp), DIMENSION(:, :, :, :), POINTER   :: mo_coeff_exchange, psi_exchange, &
                                                             theta_energy_exchange, theta_exchange
-      INTEGER                                            :: handle, i_batch, i_component, i_t, &
-                                                            ispin, n_ao, n_ao_grid, n_cells, &
-                                                            n_grid, n_ll_batches, n_rank, nkp, &
-                                                            nkp_local
-      INTEGER, ALLOCATABLE                               :: k_counts(:), k_order(:)
-      LOGICAL, ALLOCATABLE                               :: all_k(:), cell_active(:)
+      INTEGER :: first, handle, i_batch, i_component, i_t, ikp_local, ispin, last, n_ao, &
+         n_ao_grid, n_cells, n_grid, n_k_needed, n_ll_batches, n_rank, nkp, nkp_local
+      INTEGER, ALLOCATABLE                               :: k_counts(:), k_order(:), local_k(:), &
+                                                            minus_k(:)
+      LOGICAL, ALLOCATABLE                               :: cell_active(:), needed_k(:)
       REAL(KIND=dp)                                      :: fixed_bytes
       REAL(KIND=dp), ALLOCATABLE :: band_weight_derivatives(:, :), band_weights(:, :), &
          greens_function_norms(:, :), squared_occupation_derivatives(:, :, :), W_R(:, :, :)
@@ -218,9 +218,18 @@ CONTAINS
       n_grid = bs_env%ri_rs%n_grid_points
       n_rank = para_env%num_pe
       n_cells = SIZE(bs_env%ri_rs_kp%cells_R_of_k_mesh, 2)
-      ALLOCATE (all_k(nkp), SOURCE=.TRUE.)
-      CALL mesh_points_in_exchange_order(all_k, n_rank, 1, k_order, k_counts)
-      nkp_local = k_counts(para_env%mepos)
+      nkp_local = (nkp - 1 - para_env%mepos + n_rank)/n_rank
+      ! Time reversal: Θ, Θ̃ in the AO basis and Ξ at -k are the complex conjugates of those at k,
+      ! so A G ψ is needed for one k point of each pair k, -k. local_k: their local indices
+      ALLOCATE (needed_k(nkp))
+      ALLOCATE (minus_k(nkp))
+      CALL indices_of_minus_q(bs_env%kpoints_DOS%xkp(:, 1:nkp), minus_k)
+      needed_k(:) = [(ikp_local <= minus_k(ikp_local), ikp_local=1, nkp)]
+      CALL mesh_points_in_exchange_order(needed_k, n_rank, 1, k_order, k_counts)
+      n_k_needed = SUM(k_counts)
+      ALLOCATE (local_k(k_counts(para_env%mepos)))
+      local_k(:) = PACK([(ikp_local, ikp_local=1, nkp_local)], &
+                        needed_k(para_env%mepos + 1:nkp:n_rank))
       ! A G ψ, Ξ, and the MO coefficients, Θ, Θ̃ (with core functions once for E_c and once for
       ! E^EXX); W_PQ_tau and ψ_nk(r_l) are already counted in the available memory.
       fixed_bytes = complex_bytes*REAL(n_grid, dp)*REAL(n_ao, &
@@ -263,7 +272,8 @@ CONTAINS
 
       CALL start_time_loop_progress(bs_env, 'Θ(iτ)', 'k points of G and S', 1, n_rank, &
                                     INT(n_ll_batches*bs_env%n_spin, int_8)* &
-                                    INT(4*bs_env%num_time_freq_points + 2, int_8)*INT(nkp, int_8))
+                                    INT(bs_env%num_time_freq_points*(3*nkp + 2*n_k_needed) + &
+                                        nkp + n_k_needed, int_8))
       ! Θ, Θ̃ and Ξ are sums over the (r_l, r_l'): each batch of grid columns adds its (r_l, r_l').
       DO i_batch = 1, n_ll_batches
          CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
@@ -283,20 +293,21 @@ CONTAINS
             DO ispin = 1, bs_env%n_spin
                ! The cells of χ in compute_chi need the norms of both G before the first product is
                ! transformed. X_ll_k_to_cells writes G A into the FFT input of fft_work, so each
-               ! product is transformed at once. i_component = 1: J^occ from G^occ, multiplied by
-               ! g^emp_pq; 2: J^emp, multiplied by g^occ_pq
+               ! product is transformed at once. G^occ of the few occupied bands is formed twice.
+               ! i_component = 1: J^emp from G^emp, multiplied by g^occ_pq; 2: J^occ, multiplied by
+               ! g^emp_pq
                CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, i_t, &
-                                       ispin, .FALSE., &
+                                       ispin, .TRUE., &
                                        fft_work, values_k)
-               CALL X_ll_k_to_cells(values_k, fft_work, norm_squared=greens_function_norms(:, 2))
+               CALL X_ll_k_to_cells(values_k, fft_work, norm_squared=greens_function_norms(:, 1))
                DO i_component = 1, 2
                   CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, &
                                           i_t, ispin, &
-                                          i_component == 1, fft_work, values_k)
+                                          i_component == 2, fft_work, values_k)
                   IF (i_component == 1) THEN
                      CALL X_ll_k_to_cells(values_k, fft_work, multiply_R=W_R, &
                                           product_scale=1.0_dp, &
-                                          norm_squared=greens_function_norms(:, 1))
+                                          norm_squared=greens_function_norms(:, 2))
                      CALL para_env%sum(greens_function_norms)
                      greens_function_norms(:, :) = greens_function_norms/fft_work%fraction_of_all_ll
                      cell_active(:) = .NOT. (SQRT(greens_function_norms(:, 1))/REAL(bs_env%n_atom, dp)**2 < &
@@ -306,21 +317,22 @@ CONTAINS
                   ELSE
                      CALL X_ll_k_to_cells(values_k, fft_work, multiply_R=W_R, product_scale=1.0_dp)
                   END IF
-                  CALL X_ll_fft_execute(fft_work, values_k, cell_active, &
+                  CALL X_ll_fft_execute(fft_work, values_k(:, :, 1:n_k_needed), cell_active, &
                                         'RPA Θ: product A G of a time point')
-                  J_psi(:, :, :) = z_zero
-                  CALL add_ll_matrices_times_vectors(values_k, para_env, fft_work, &
-                                                     k_counts, &
-                                                     gwkp_env%psi_lm_k(:, :, :, ispin), &
-                                                     J_psi)
                   CALL band_weights_of_greens_function(bs_env, para_env, ispin, i_t, &
-                                                       i_component == 2, band_weights, &
+                                                       i_component == 1, band_weights, &
                                                        band_weight_derivatives)
-                  CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, band_weights, &
+                  CALL band_range_with_weight(band_weights(:, local_k), first, last)
+                  J_psi(:, first:last, :) = z_zero
+                  CALL add_ll_matrices_times_vectors(values_k(:, :, 1:n_k_needed), para_env, &
+                                                     fft_work, k_counts, &
+                                                     gwkp_env%psi_lm_k(:, first:last, :, ispin), &
+                                                     J_psi(:, first:last, :), local_indices=local_k)
+                  CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, first, last, band_weights, &
                                                band_weight_derivatives, J_psi, &
                                                gwkp_env%psi_lm_k(:, :, :, ispin), mo_coeff, &
                                                theta, theta_energy, xi)
-                  CALL count_time_loop_k_points(bs_env, INT(nkp, int_8))
+                  CALL count_time_loop_k_points(bs_env, INT(n_k_needed, int_8))
                END DO
             END DO
          END DO
@@ -330,34 +342,36 @@ CONTAINS
             CALL compute_G_ll_k_tau(bs_env, psi_exchange(:, :, :, ispin), para_env, 0, &
                                     ispin, .TRUE., fft_work, values_k, &
                                     with_frozen_core_bands=.TRUE.)
-            J_psi(:, :, :) = z_zero
-            CALL exchange_operator_times_orbitals(fft_work, W_R, values_k, para_env, k_counts, &
-                                                  psi_exchange(:, :, :, ispin), J_psi)
             CALL band_weights_of_greens_function(bs_env, para_env, ispin, 0, .TRUE., &
                                                  band_weights, band_weight_derivatives, &
                                                  with_frozen_core_bands=.TRUE.)
+            CALL band_range_with_weight(band_weights(:, local_k), first, last)
+            J_psi(:, first:last, :) = z_zero
+            CALL exchange_operator_times_orbitals(fft_work, W_R, values_k, para_env, k_counts, &
+                                                  psi_exchange(:, first:last, :, ispin), &
+                                                  J_psi(:, first:last, :), local_indices=local_k)
             ! Slab or wire: Λ ∂W/∂ψ_n*(k,r_l) = (s/N_k) f_nk Λ X_ln(k) of the weight W of the
             ! 1/|q| or ln|q| term of E^EXX, an exchange term with V_ll'(R) = -2Λ q_l q_l'*
             IF (ALLOCATED(gwkp_env%fitted_grid_charges) .AND. i_batch == 1) THEN
-               CALL add_exchange_singular_weight(gwkp_env%psi_lm_k(:, :, 1:nkp_local, ispin), &
-                                                 band_weights(:, 1:nkp_local), &
-                                                 gwkp_env%fitted_grid_charges, &
-                                                 gwkp_env%exchange_singular_prefactor, &
-                                                 orbital_derivative=J_psi(:, :, 1:nkp_local))
+               CALL add_exchange_singular_weight( &
+                  gwkp_env%psi_lm_k(:, first:last, 1:nkp_local, ispin), &
+                  band_weights(first:last, 1:nkp_local), gwkp_env%fitted_grid_charges, &
+                  gwkp_env%exchange_singular_prefactor, &
+                  orbital_derivative=J_psi(:, first:last, 1:nkp_local))
             END IF
             ! the one-body operator belongs to no (r_l, r_l'), it is added once
             IF (i_batch == 1) THEN
-               CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, band_weights, &
+               CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, first, last, band_weights, &
                                             band_weight_derivatives, J_psi, &
                                             psi_exchange(:, :, :, ispin), mo_coeff_exchange, &
                                             theta_exchange, theta_energy_exchange, xi, one_body_mo)
             ELSE
-               CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, band_weights, &
+               CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, first, last, band_weights, &
                                             band_weight_derivatives, J_psi, &
                                             psi_exchange(:, :, :, ispin), mo_coeff_exchange, &
                                             theta_exchange, theta_energy_exchange, xi)
             END IF
-            CALL count_time_loop_k_points(bs_env, INT(nkp, int_8))
+            CALL count_time_loop_k_points(bs_env, INT(n_k_needed, int_8))
          END DO
          CALL X_ll_fft_release(fft_of_q_mesh)
          CALL X_ll_fft_release(fft_work)
@@ -396,8 +410,8 @@ CONTAINS
       END IF
 
       DEALLOCATE (band_weights, band_weight_derivatives)
-      DEALLOCATE (all_k, k_order, k_counts, coulomb_q, J_psi, mo_coeff, greens_function_norms, &
-                  cell_active)
+      DEALLOCATE (needed_k, k_order, k_counts, local_k, minus_k, coulomb_q, J_psi, mo_coeff, &
+                  greens_function_norms, cell_active)
       IF (ALLOCATED(one_body_mo)) DEALLOCATE (one_body_mo)
 
       CALL timestop(handle)
@@ -467,17 +481,22 @@ CONTAINS
 !>          Θ_pq(k) += (s/N_k) g_pq J_pq(k),   Θ̃_pq(k) += (s/N_k) (εg)_pq J_pq(k),
 !>          Ξ_lμ(k) += (s/N_k) Σ_n [J ψ_nk]_l* g_n C_μnk,
 !>
+!>        for one k of each pair k, -k; Ξ(k) counts twice for the pair, as Ξ(-k) = Ξ(k)*.
 !>        J ψ_nk = A G ψ_nk on the grid. g_n is the weight of band n
 !>        (band_weights_of_greens_function, or the weight f_n (1 - f_n) of
 !>        f_one_minus_f_and_derivative), and g_pq, (εg)_pq are its
-!>        divided differences (divided_differences).
+!>        divided differences (divided_differences). g_pq vanishes if both g_p and g_q do, so J ψ_qk
+!>        is needed for the bands q with a weight only; J_pq with p, but not q in this range is
+!>        J_qp* of the Hermitian J.
 !>
 !> \param bs_env SCF mesh, spin degeneracy s and para_env that owns the k points
 !> \param gwkp_env ψ_nk(r_l) and ε_nk of the SCF mesh
 !> \param ispin spin of the orbitals
+!> \param first first band with a weight (band_range_with_weight)
+!> \param last last band with a weight
 !> \param band_weights g_n, indexed (n, local k)
 !> \param band_weight_derivatives dg_n/dε_n, indexed (n, local k)
-!> \param J_psi A G ψ_nk on the grid, indexed (l, n, local k)
+!> \param J_psi A G ψ_nk on the grid, n = first, ..., last, indexed (l, n, local k)
 !> \param psi ψ_nk(r_l) of the same spin, indexed (l, n, local k)
 !> \param mo_coeff C_μnk of the AO functions μ on the grid, indexed (μ, n, local k, spin)
 !> \param theta Θ_pq(k), indexed (p, q, local k, spin)
@@ -485,11 +504,12 @@ CONTAINS
 !> \param xi Ξ_lμ(k), indexed (l, μ, local k, spin)
 !> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin)
 ! **************************************************************************************************
-   SUBROUTINE accumulate_theta_and_xi(bs_env, gwkp_env, ispin, band_weights, band_weight_derivatives, J_psi, &
-                                      psi, mo_coeff, theta, theta_energy, xi, one_body_mo)
+   SUBROUTINE accumulate_theta_and_xi(bs_env, gwkp_env, ispin, first, last, band_weights, &
+                                      band_weight_derivatives, J_psi, psi, mo_coeff, theta, &
+                                      theta_energy, xi, one_body_mo)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(IN)                        :: gwkp_env
-      INTEGER, INTENT(IN)                                :: ispin
+      INTEGER, INTENT(IN)                                :: ispin, first, last
       REAL(KIND=dp), INTENT(IN)                          :: band_weights(:, :), &
                                                             band_weight_derivatives(:, :)
       COMPLEX(KIND=dp), INTENT(IN)                       :: J_psi(:, :, :), psi(:, :, :), &
@@ -501,8 +521,9 @@ CONTAINS
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: J_pq(:, :), scaled_J_psi(:, :)
       INTEGER                                            :: ikp, ikp_local, n, n_ao, n_ao_grid, &
-                                                            n_grid, n_rank, nkp
-      REAL(KIND=dp)                                      :: weight
+                                                            n_bands, n_grid, n_rank, nkp
+      INTEGER, ALLOCATABLE                               :: minus_k(:)
+      REAL(KIND=dp)                                      :: k_multiplicity, weight
       REAL(KIND=dp), ALLOCATABLE                         :: divided(:, :), divided_energy(:, :)
 
       n_ao = bs_env%n_ao
@@ -511,28 +532,57 @@ CONTAINS
       nkp = bs_env%nkp_scf_desymm
       n_rank = bs_env%para_env%num_pe
       weight = bs_env%spin_degeneracy/REAL(nkp, dp)
-      ALLOCATE (J_pq(n_ao, n_ao), scaled_J_psi(n_grid, n_ao), divided(n_ao, n_ao), &
-                divided_energy(n_ao, n_ao))
+      n_bands = last - first + 1
+      IF (n_bands == 0) RETURN
+      ALLOCATE (J_pq(n_ao, n_ao), scaled_J_psi(n_grid, first:last), divided(n_ao, n_ao), &
+                divided_energy(n_ao, n_ao), minus_k(nkp))
+      CALL indices_of_minus_q(bs_env%kpoints_DOS%xkp(:, 1:nkp), minus_k)
       DO ikp = bs_env%para_env%mepos + 1, nkp, n_rank
+         IF (minus_k(ikp) < ikp) CYCLE
          ikp_local = (ikp - 1)/n_rank + 1
-         CALL zgemm('C', 'N', n_ao, n_ao, n_grid, z_one, psi(:, :, ikp_local), n_grid, &
-                    J_psi(:, :, ikp_local), n_grid, z_zero, J_pq, n_ao)
+         k_multiplicity = MERGE(1.0_dp, 2.0_dp, minus_k(ikp) == ikp)
+         J_pq(:, :) = z_zero
+         CALL zgemm('C', 'N', n_ao, n_bands, n_grid, z_one, psi(:, :, ikp_local), n_grid, &
+                    J_psi(:, first:last, ikp_local), n_grid, z_zero, J_pq(:, first:last), n_ao)
+         DO n = 1, n_ao
+            IF (n < first .OR. n > last) J_pq(first:last, n) = CONJG(J_pq(n, first:last))
+         END DO
          IF (PRESENT(one_body_mo)) J_pq(:, :) = J_pq + one_body_mo(:, :, ikp_local, ispin)
          CALL divided_differences(gwkp_env%eigenvalues_G(:, ikp, ispin), band_weights(:, ikp_local), &
                                   band_weight_derivatives(:, ikp_local), divided, divided_energy)
-         DO n = 1, n_ao
-            scaled_J_psi(:, n) = CONJG(J_psi(:, n, ikp_local))*weight*band_weights(n, ikp_local)
+         DO n = first, last
+            scaled_J_psi(:, n) = CONJG(J_psi(:, n, ikp_local))*weight*k_multiplicity* &
+                                 band_weights(n, ikp_local)
          END DO
-         CALL zgemm('N', 'T', n_grid, n_ao_grid, n_ao, z_one, scaled_J_psi, n_grid, &
-                    mo_coeff(:, :, ikp_local, ispin), n_ao_grid, z_one, &
+         CALL zgemm('N', 'T', n_grid, n_ao_grid, n_bands, z_one, scaled_J_psi, n_grid, &
+                    mo_coeff(:, first:last, ikp_local, ispin), n_ao_grid, z_one, &
                     xi(:, :, ikp_local, ispin), n_grid)
          theta(:, :, ikp_local, ispin) = theta(:, :, ikp_local, ispin) + weight*divided*J_pq
          theta_energy(:, :, ikp_local, ispin) = theta_energy(:, :, ikp_local, ispin) + &
                                                 weight*divided_energy*J_pq
       END DO
-      DEALLOCATE (J_pq, scaled_J_psi, divided, divided_energy)
+      DEALLOCATE (J_pq, scaled_J_psi, divided, divided_energy, minus_k)
 
    END SUBROUTINE accumulate_theta_and_xi
+
+! **************************************************************************************************
+!> \brief Bands first, ..., last with a weight in the Green's function at any k point of this rank;
+!>        first = 1, last = 0 if there is none.
+!> \param band_weights w_nk(τ) of band_weights_of_greens_function, indexed (n, local k)
+!> \param first first band with w_nk(τ) > 0
+!> \param last last band with w_nk(τ) > 0
+! **************************************************************************************************
+   PURE SUBROUTINE band_range_with_weight(band_weights, first, last)
+      REAL(KIND=dp), INTENT(IN)                          :: band_weights(:, :)
+      INTEGER, INTENT(OUT)                               :: first, last
+
+      LOGICAL :: has_weight(SIZE(band_weights, 1))
+
+      has_weight(:) = ANY(band_weights > 0.0_dp, DIM=2)
+      first = MAX(1, FINDLOC(has_weight, .TRUE., DIM=1))
+      last = FINDLOC(has_weight, .TRUE., DIM=1, BACK=.TRUE.)
+
+   END SUBROUTINE band_range_with_weight
 
 ! **************************************************************************************************
 !> \brief Finite temperature: adds to Θ, Θ̃ and Ξ the derivative of E_c through ρ and N of the
@@ -599,7 +649,8 @@ CONTAINS
                   count_prefactor*weight_derivative(n, ikp_local)
             END DO
          END DO
-         CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, weight, weight_derivative, J_psi, &
+         CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, 1, bs_env%n_ao, weight, &
+                                      weight_derivative, J_psi, &
                                       gwkp_env%psi_lm_k(:, :, :, ispin), mo_coeff, theta, &
                                       theta_energy, xi)
       END DO
@@ -736,21 +787,21 @@ CONTAINS
                                     INT(n_ll_batches*bs_env%n_spin, int_8)* &
                                     INT(bs_env%num_time_freq_points*(2*nkp + n_q_needed) + nkp + &
                                         n_q_needed, int_8))
-      ! R is a sum over the (r_l, r_l'): each batch of grid columns adds its (r_l, r_l').
-      DO i_batch = 1, n_ll_batches
-         CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
-                              .FALSE., needed_q, forward_on_q_mesh=.TRUE.)
-         CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
-                                                 band_weights_follow_eigenvalues(bs_env))
-         ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
-         DO i_t = 1, bs_env%num_time_freq_points
-            DO iq_local = 1, n_q_local
-               CALL hermitian_columns_from_real(gwkp_env%W_PQ_tau(iq_local)%values(:, :, i_t), 1, &
-                                                n_RI, interaction)
-               CALL zgemm('N', 'N', n_grid, n_RI, n_RI, z_one, bs_env%ri_rs_kp%Z_lP_q(:, :, iq_local), &
-                          n_grid, interaction, &
-                          n_RI, z_zero, z_interaction(:, :, iq_local), n_grid)
-            END DO
+      DO i_t = 1, bs_env%num_time_freq_points
+         DO iq_local = 1, n_q_local
+            CALL hermitian_columns_from_real(gwkp_env%W_PQ_tau(iq_local)%values(:, :, i_t), 1, &
+                                             n_RI, interaction)
+            CALL zgemm('N', 'N', n_grid, n_RI, n_RI, z_one, &
+                       bs_env%ri_rs_kp%Z_lP_q(:, :, iq_local), n_grid, interaction, n_RI, &
+                       z_zero, z_interaction(:, :, iq_local), n_grid)
+         END DO
+         ! R is a sum over the (r_l, r_l'): each batch of grid columns adds its (r_l, r_l').
+         DO i_batch = 1, n_ll_batches
+            CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
+                                 .FALSE., needed_q, forward_on_q_mesh=.TRUE.)
+            CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
+                                                    band_weights_follow_eigenvalues(bs_env))
+            ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
             DO ispin = 1, bs_env%n_spin
                ! χ_ll'(q,iτ) on the cells of compute_chi
                CALL compute_G_ll_k_tau(bs_env, gwkp_env%psi_lm_k(:, :, :, ispin), para_env, i_t, &
@@ -775,9 +826,18 @@ CONTAINS
                                                   chi_z_adjoint)
                CALL count_time_loop_k_points(bs_env, INT(n_q_needed, int_8))
             END DO
+            CALL X_ll_fft_release(fft_work)
+            DEALLOCATE (G_grid_k, chi_grid_q)
          END DO
-         ! After the time loop, reuse Z A for the spin sum of Φ Z of this batch.
-         z_interaction(:, :, :) = z_zero
+      END DO
+      ! After the time loop, reuse Z A for the sum of Φ Z over the spins and batches.
+      z_interaction(:, :, :) = z_zero
+      DO i_batch = 1, n_ll_batches
+         CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, para_env, fft_work, &
+                              .FALSE., needed_q, forward_on_q_mesh=.TRUE.)
+         CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_work, gwkp_env%eigenvalues_G(:, :, 1), &
+                                                 band_weights_follow_eigenvalues(bs_env))
+         ALLOCATE (G_grid_k(fft_work%n_ll, 1, nkp), chi_grid_q(fft_work%n_ll, 1, n_q_needed))
          DO ispin = 1, bs_env%n_spin
             CALL compute_G_ll_k_tau(bs_env, psi_exchange(:, :, :, ispin), para_env, 0, &
                                     ispin, .TRUE., fft_work, G_grid_k, &
@@ -788,9 +848,9 @@ CONTAINS
          END DO
          CALL X_ll_fft_release(fft_work)
          DEALLOCATE (G_grid_k, chi_grid_q)
-         CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_interaction_q, 1.0_dp, &
-                                          z_interaction, exchange_chi_q, chi_z_adjoint)
       END DO
+      CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_interaction_q, 1.0_dp, &
+                                       z_interaction, exchange_chi_q, chi_z_adjoint)
       gwkp_env%k_points_total = 0
       ! E^EXX = (1/N_k) Σ_q Tr[K(q) Φ_PQ(q)] without the correction of the 1/q² singularity
       CALL exchange_energy_and_derivative_from_Phi_PQ(bs_env%ri_rs_kp, coulomb_interaction_q, &

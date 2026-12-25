@@ -606,34 +606,41 @@ CONTAINS
 !> \param D_ll_k density matrix D_ll'(k) on input, -Σ_R e^{ik·R} V_ll'(R) D_ll'(R) on output,
 !>        indexed ((l,l') of this rank, 1, k in the order of the plan)
 !> \param para_env ranks that own the k points
-!> \param k_counts number of k points of each rank, indexed (rank), from 0
+!> \param k_counts number of k points of each rank whose Kψ is computed, indexed (rank), from 0
 !> \param orbitals ψ_n(k,r_l), indexed (l, n, own k)
 !> \param exchange_times_orbitals Kψ or its one-sided projection, incremented by the grid columns of the plan
 !> \param project accumulate ψ† U† ψ for K = U + U† instead of Kψ
 !> \param plan_q prepare the fit derivative in a separate q-mesh input from the same D(R)
 !> \param square_scale prefactor -s/2 of D(R)²
+!> \param local_indices own k points whose Kψ is computed (default all)
 ! **************************************************************************************************
    SUBROUTINE exchange_operator_times_orbitals(plan, V_R, D_ll_k, para_env, k_counts, orbitals, &
-                                               exchange_times_orbitals, project, plan_q, square_scale)
+                                               exchange_times_orbitals, project, plan_q, &
+                                               square_scale, local_indices)
       TYPE(X_ll_fft_type), INTENT(INOUT)                 :: plan
       REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: V_R(:, :, :)
       COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT)        :: D_ll_k(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, INTENT(IN)                                :: k_counts(0:)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(IN)           :: orbitals(:, :, :)
-      COMPLEX(KIND=dp), CONTIGUOUS, INTENT(INOUT) :: exchange_times_orbitals(:, :, :)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: orbitals(:, :, :)
+      COMPLEX(KIND=dp), INTENT(INOUT) :: exchange_times_orbitals(:, :, :)
       LOGICAL, INTENT(IN), OPTIONAL                      :: project
       TYPE(X_ll_fft_type), INTENT(INOUT), OPTIONAL       :: plan_q
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: square_scale
+      INTEGER, INTENT(IN), OPTIONAL                      :: local_indices(:)
 
+      INTEGER                                            :: n_k_needed
       LOGICAL, ALLOCATABLE                               :: cell_active(:)
 
       ALLOCATE (cell_active(SIZE(V_R, 3)), SOURCE=.TRUE.)
       CALL X_ll_k_to_cells(D_ll_k, plan, multiply_R=V_R, product_scale=-1.0_dp, &
                            square_scale=square_scale, square_plan=plan_q)
-      CALL X_ll_fft_execute(plan, D_ll_k, cell_active, 'E^EXX: product V D of the exchange operator')
-      CALL add_ll_matrices_times_vectors(D_ll_k, para_env, plan, k_counts, orbitals, &
-                                         exchange_times_orbitals, plan%output_batch, project)
+      n_k_needed = SUM(k_counts)
+      CALL X_ll_fft_execute(plan, D_ll_k(:, :, 1:n_k_needed), cell_active, &
+                            'E^EXX: product V D of the exchange operator')
+      CALL add_ll_matrices_times_vectors(D_ll_k(:, :, 1:n_k_needed), para_env, plan, k_counts, &
+                                         orbitals, exchange_times_orbitals, plan%output_batch, &
+                                         project, local_indices)
       DEALLOCATE (cell_active)
 
    END SUBROUTINE exchange_operator_times_orbitals

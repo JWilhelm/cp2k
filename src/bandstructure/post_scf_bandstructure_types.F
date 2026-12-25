@@ -470,6 +470,12 @@ MODULE post_scf_bandstructure_types
    ! e^(-x) is evaluated only for x < stabilize_exp (numerical stability of G(iτ))
    REAL(KIND=dp), PARAMETER, PUBLIC                   :: stabilize_exp = 70.0_dp
 
+   ! RI-RS with k points: bands with a weight e^(-2h) <= band_weight_cutoff in G(iτ) are left out of
+   ! G and of the derivatives of the RPA energy; the largest possible weight is 1
+   REAL(KIND=dp), PARAMETER                           :: band_weight_cutoff = 1.0E-14_dp
+   ! the same cutoff for the half exponent h of greens_function_half_exponent
+   REAL(KIND=dp), PARAMETER, PUBLIC :: max_half_exponent_of_band = -0.5_dp*LOG(band_weight_cutoff)
+
    ! matrix names in the GW restart file names
    CHARACTER(LEN=3), PARAMETER, PUBLIC                :: chi_name = "chi"
    CHARACTER(LEN=6), PARAMETER, PUBLIC                :: W_time_name = "W_time"

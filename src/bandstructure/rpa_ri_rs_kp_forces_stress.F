@@ -81,10 +81,11 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               forces_stress_from_ao_values,&
                                               forces_stress_from_fit_coefficients,&
                                               forces_stress_from_metric_and_coulomb,&
-                                             mo_coefficients_of_rank,&
-                                             similarity_transform
+                                              indices_of_minus_q,&
+                                              mo_coefficients_of_rank,&
+                                              similarity_transform
    USE rpa_ri_rs_kp_forces_stress_utils,ONLY: add_minus_xc_operator_at_scf_occupations,&
-                                             chi_adjoint_to_time,&
+                                              chi_adjoint_to_time,&
                                               compute_chi_z_adjoint,&
                                               compute_rpa_theta,&
                                               exchange_singular_weight_and_charge_derivative,&
@@ -434,8 +435,9 @@ CONTAINS
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: matrices_k(:, :, :), overlap(:, :)
       INTEGER                                            :: handle, ikp_local, ikp_mesh, ikp_scf, &
-                                                            ispin, jkp_mesh, n_ao, n_matrices, &
-                                                            nkp_scf, owner
+                                                            ikp_theta, ispin, jkp_mesh, n_ao, &
+                                                            n_matrices, nkp_scf, owner
+      INTEGER, ALLOCATABLE                               :: minus_k(:)
       INTEGER, DIMENSION(2)                              :: kp_range
       REAL(KIND=dp)                                      :: n_k_times_weight, scale, shift(3)
       REAL(KIND=dp), DIMENSION(:), POINTER               :: wkp_scf
@@ -452,7 +454,9 @@ CONTAINS
       CALL orbital_basis_matrices_create(qs_env, kpoints, unrelaxed_energy_weighted_ao)
       scale = REAL(bs_env%nkp_scf_desymm, dp)/bs_env%spin_degeneracy
       n_matrices = MERGE(6, 5, ALLOCATED(projection_overlap))
-      ALLOCATE (matrices_k(n_ao, n_ao, n_matrices), overlap(n_ao, n_ao))
+      ALLOCATE (matrices_k(n_ao, n_ao, n_matrices), overlap(n_ao, n_ao), &
+                minus_k(bs_env%nkp_scf_desymm))
+      CALL indices_of_minus_q(bs_env%kpoints_DOS%xkp(:, 1:bs_env%nkp_scf_desymm), minus_k)
       DO ikp_scf = 1, nkp_scf
          ! k point of the mesh of bs_env that equals the SCF k point
          ikp_mesh = 0
@@ -473,15 +477,18 @@ CONTAINS
             CALL cp_abort(__LOCATION__, &
                           "RI_RS_RPA forces: the SCF k-point weights are not those of a k mesh")
          END IF
+         ! Θ(k), Θ̃(k) are known for one k point of each pair k, -k (compute_rpa_theta); the
+         ! matrices at -k are the complex conjugates
+         ikp_theta = MIN(ikp_mesh, minus_k(ikp_mesh))
          ! cp_cfm_get_submatrix is collective; the rank of bs_env that owns the mesh k point sends
          ! matrices_k to all ranks: 1: C(k), 2: (N_k/s) Θ(k), 3: (N_k/s) Θ̃(k),
          ! 4: (N_k/s) C Θ Cᴴ, 5: (N_k/s) [C Θ̃ Cᴴ - Ω - Ωᴴ] and, with core functions,
          ! 6: (N_k/s) [Ω(k) + Ω(k)ᴴ]
          CALL cp_cfm_get_submatrix(bs_env%cfm_s_kp(ikp_mesh), overlap)
-         owner = MODULO(ikp_mesh - 1, bs_env%para_env%num_pe)
+         owner = MODULO(ikp_theta - 1, bs_env%para_env%num_pe)
          DO ispin = 1, bs_env%n_spin
             IF (bs_env%para_env%mepos == owner) THEN
-               ikp_local = (ikp_mesh - 1)/bs_env%para_env%num_pe + 1
+               ikp_local = (ikp_theta - 1)/bs_env%para_env%num_pe + 1
                matrices_k(:, :, 1) = coefficients(:, :, ikp_local, ispin)
                matrices_k(:, :, 2) = scale*theta(:, :, ikp_local, ispin)
                matrices_k(:, :, 3) = scale*theta_energy(:, :, ikp_local, ispin)
@@ -493,6 +500,7 @@ CONTAINS
                   matrices_k(:, :, 6) = scale*projection_overlap(:, :, ikp_local, ispin)
                   matrices_k(:, :, 5) = matrices_k(:, :, 5) - matrices_k(:, :, 6)
                END IF
+               IF (ikp_theta /= ikp_mesh) matrices_k(:, :, :) = CONJG(matrices_k)
             END IF
             CALL bs_env%para_env%bcast(matrices_k, owner)
             IF (ikp_scf < kp_range(1) .OR. ikp_scf > kp_range(2)) CYCLE
@@ -534,7 +542,7 @@ CONTAINS
             CALL cp_cfm_scale(bs_env%spin_degeneracy, unrelaxed_energy_weighted_ao(ikp_local, ispin))
          END DO
       END DO
-      DEALLOCATE (matrices_k, overlap, theta, theta_energy)
+      DEALLOCATE (matrices_k, overlap, minus_k, theta, theta_energy)
       IF (ALLOCATED(projection_overlap)) DEALLOCATE (projection_overlap)
 
       CALL timestop(handle)
