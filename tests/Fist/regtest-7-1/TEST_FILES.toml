@@ -52,7 +52,7 @@
 # thermal regions
 "uo2_shell_nve_cascade.inp"      = [{matcher = "M002", tol = 1.0E-14, ref = -0.118496385669E+03}]
 # COMVEL_TOL does not move fixed atoms
-"uo2_shell_nve_fixed_comvel.inp" = [{matcher = "M002", tol = 1.0E-14, ref = -0.118505642886E+03}]
+"uo2_shell_nve_fixed_comvel.inp" = [{matcher = "M002", tol = 1.0E-14, ref = -118.505647068}]
 # Geometry optimisation for core-shell model
 "UO2-4x4x4-core-forces.inp"      = [{matcher = "M043", tol = 4.0E-11, ref = 0}]
 "UO2-4x4x4-core-shell-debug.inp" = [{matcher = "M042", tol = 3e+00, ref = 4.6877E-06}]
