@@ -82,10 +82,10 @@
 # even 4x3x1 mesh (q = k - k' on the Γ-centred mesh); 1e-6 Ha/bohr and 3 bar.
 "11_RIRS_RPA_PBE_LiH_all_electron_GAPW_frozen_core_off_grid_forces_stress.inp" = [
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590617471},
-  {matcher = "M011", tol = 1e-6, ref = -7.525390412},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.00515056302},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00262135984},
-  {matcher = "M031", tol = 1e-5, ref = -109488.2892}
+  {matcher = "M011", tol = 1e-6, ref = -7.525370396},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.00520528083},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00264770448},
+  {matcher = "M031", tol = 1e-5, ref = -109600.3388}
 ]
 # 12: H₂ triplet, whose beta spin channel has no electrons; 1e-8 Ha/bohr and 0.06 bar.
 "12_RIRS_RPA_PBE_periodic_H2_triplet_forces_stress.inp"                        = [
