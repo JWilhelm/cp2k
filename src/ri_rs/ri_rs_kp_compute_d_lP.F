@@ -48,20 +48,18 @@ CONTAINS
 !> \param grid_points Reference-cell RI-RS points r_l.
 !> \param cells_R_d_lP Integer cell vectors T of d_lP(T), indexed (3,T).
 !> \param d_lP_R d_lP(T) indexed by local point l, RI function P and cell T.
-!> \param qpoints Must hold the single point q = 0.
 !> \param charge_lq Q_l at q = 0.
-!> \param mesh_qpoints Optional regular q points. When folded, cells_R_d_lP holds mesh representatives
+!> \param mesh_qpoints Regular q points. When folded, cells_R_d_lP holds mesh representatives
 !>        and the last d_lP_R block holds the sum over all T without signs (q = 0, the Γ-point)
 !>        if q = 0 is not a point of the mesh.
 ! **************************************************************************************************
-   SUBROUTINE compute_d_lP_R(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, qpoints, charge_lq, mesh_qpoints)
+   SUBROUTINE compute_d_lP_R(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, charge_lq, mesh_qpoints)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: grid_points
       INTEGER, ALLOCATABLE, INTENT(OUT)                  :: cells_R_d_lP(:, :)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: d_lP_R(:, :, :)
-      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: charge_lq(:, :)
-      REAL(dp), INTENT(IN), OPTIONAL                     :: mesh_qpoints(:, :)
+      REAL(dp), INTENT(IN)                               :: mesh_qpoints(:, :)
 
       INTEGER                                            :: extent_of_cells(3), first_l, last_l
       LOGICAL                                            :: analytic_d_lP
@@ -74,19 +72,14 @@ CONTAINS
          WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T72,I9)') 'RI-RS d_lP^R cells R:', &
             SIZE(cells_R_d_lP, 2)
       END IF
-      IF (PRESENT(mesh_qpoints)) THEN
-         CALL map_cells_under_lattice_translations(cells_R_d_lP, map, ri_rs_kp%kpoints%nkp_grid, mesh_qpoints)
-         ! The derivative of d_lP on the uniform grid uses the q mesh for any number of cells. The energy
-         ! alone uses the smaller mesh: the q mesh or the smallest mesh on which all cells T differ.
-         extent_of_cells(:) = MAXVAL(cells_R_d_lP, DIM=2) - MINVAL(cells_R_d_lP, DIM=2) + 1
-         CALL map_cells_under_lattice_translations(cells_R_d_lP, map_of_quadrature, &
-                                                   ri_rs_kp%kpoints%nkp_grid, mesh_qpoints, &
-                                                   fold_few_cells=ri_rs_kp%keep_derivative_intermediates .OR. &
-                                                   PRODUCT(ri_rs_kp%kpoints%nkp_grid) <= PRODUCT(extent_of_cells))
-      ELSE
-         CALL map_cells_under_lattice_translations(cells_R_d_lP, map)
-         CALL map_cells_under_lattice_translations(cells_R_d_lP, map_of_quadrature)
-      END IF
+      CALL map_cells_under_lattice_translations(cells_R_d_lP, map, ri_rs_kp%kpoints%nkp_grid, mesh_qpoints)
+      ! The derivative of d_lP on the uniform grid uses the q mesh for any number of cells. The energy
+      ! alone uses the smaller mesh: the q mesh or the smallest mesh on which all cells T differ.
+      extent_of_cells(:) = MAXVAL(cells_R_d_lP, DIM=2) - MINVAL(cells_R_d_lP, DIM=2) + 1
+      CALL map_cells_under_lattice_translations(cells_R_d_lP, map_of_quadrature, &
+                                                ri_rs_kp%kpoints%nkp_grid, mesh_qpoints, &
+                                                fold_few_cells=ri_rs_kp%keep_derivative_intermediates .OR. &
+                                                PRODUCT(ri_rs_kp%kpoints%nkp_grid) <= PRODUCT(extent_of_cells))
       IF (ALLOCATED(map%cells) .AND. ri_rs_kp%ri_rs%unit_nr > 0) THEN
          CALL rows_of_rank(SIZE(grid_points, 2), ri_rs_kp%ri_rs%para_env%mepos, &
                            ri_rs_kp%ri_rs%para_env%num_pe, first_l, last_l)
@@ -112,7 +105,7 @@ CONTAINS
       IF (ri_rs_kp%ri_rs%d_lP_computation == ri_rs_d_lP_numeric) THEN
          analytic_d_lP = .FALSE.
       ELSE
-         CALL compute_d_lP_R_analytic(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, qpoints, &
+         CALL compute_d_lP_R_analytic(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, &
                                       charge_lq, map, map_of_quadrature, budget_GB, analytic_d_lP)
       END IF
       IF (ri_rs_kp%ri_rs%unit_nr > 0) THEN

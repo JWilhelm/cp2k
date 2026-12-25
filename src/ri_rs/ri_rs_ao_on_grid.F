@@ -30,7 +30,7 @@ MODULE ri_rs_ao_on_grid
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_ao_on_grid'
 
    PUBLIC :: evaluate_ao_basis_on_grid, min_screening_exponent, &
-             compute_ao_and_ri_support_radii, lattice_images_in_range
+             compute_ao_and_ri_support_radii, lattice_images_in_range, cells_within_radius
 
 CONTAINS
 
@@ -192,6 +192,41 @@ CONTAINS
       END DO
 
    END SUBROUTINE lattice_images_in_range
+
+! **************************************************************************************************
+!> \brief Cells R with |displacement - R| <= radius.
+!> \param cell simulation cell
+!> \param displacement ...
+!> \param radius ...
+!> \param cells integer cell vectors R in the first n_cells columns
+!> \param n_cells number of the cells
+! **************************************************************************************************
+   SUBROUTINE cells_within_radius(cell, displacement, radius, cells, n_cells)
+      TYPE(cell_type), POINTER                           :: cell
+      REAL(KIND=dp), INTENT(IN)                          :: displacement(3), radius
+      INTEGER, ALLOCATABLE, INTENT(INOUT)                :: cells(:, :)
+      INTEGER, INTENT(OUT)                               :: n_cells
+
+      INTEGER                                            :: first(3), i1, i2, i3, last(3), max_cells
+
+      CALL lattice_images_in_range(cell, -displacement, radius, first, last)
+      max_cells = PRODUCT(last - first + 1)
+      IF (ALLOCATED(cells)) THEN
+         IF (SIZE(cells, 2) < max_cells) DEALLOCATE (cells)
+      END IF
+      IF (.NOT. ALLOCATED(cells)) ALLOCATE (cells(3, max_cells))
+      n_cells = 0
+      DO i3 = first(3), last(3)
+         DO i2 = first(2), last(2)
+            DO i1 = first(1), last(1)
+               IF (NORM2(displacement - MATMUL(cell%hmat, REAL([i1, i2, i3], dp))) > radius) CYCLE
+               n_cells = n_cells + 1
+               cells(:, n_cells) = [i1, i2, i3]
+            END DO
+         END DO
+      END DO
+
+   END SUBROUTINE cells_within_radius
 
 ! **************************************************************************************************
 !> \brief Compute per-atom AO and RI basis radii from the most diffuse Gaussian

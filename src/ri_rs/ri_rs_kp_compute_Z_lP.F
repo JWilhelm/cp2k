@@ -112,7 +112,7 @@ CONTAINS
       ALLOCATE (qpoints_scf(3, ri_rs_kp%nkp))
       qpoints_scf(:, :) = ri_rs_kp%qpoints%xkp(:, 1:ri_rs_kp%nkp)
       ALLOCATE (qpoints_head(3, 1), SOURCE=0.0_dp)
-      CALL compute_d_lP_R(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, qpoints_head, charge_lq, qpoints_scf)
+      CALL compute_d_lP_R(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, charge_lq, qpoints_scf)
       ! On a shifted q mesh, q = 0 is not a mesh point: d_lP(q=0), needed for the head at the
       ! Γ-point, is then the last block of d_lP_R.
       n_regular = SIZE(cells_R_d_lP, 2)
@@ -554,6 +554,10 @@ CONTAINS
 
       ALLOCATE (active_cells(SIZE(ri_rs_kp%ao_image_cells, 2)))
       ALLOCATE (phi(ri_rs_kp%ri_rs%n_grid_points, ri_rs_kp%n_ao))
+      IF (.NOT. ALLOCATED(ri_rs_kp%ao_norm_squared)) THEN
+         ALLOCATE (ri_rs_kp%ao_norm_squared(ri_rs_kp%ri_rs%n_grid_points))
+      END IF
+      ri_rs_kp%ao_norm_squared(:) = 0.0_dp
       n_active = 0
       ! Keep the owned rows from the full-grid activity test for the contractions below.
       DO i_R = 1, SIZE(ri_rs_kp%ao_image_cells, 2)
@@ -561,6 +565,7 @@ CONTAINS
          IF (.NOT. ANY(ABS(phi) > 0.0_dp)) CYCLE
          n_active = n_active + 1
          active_cells(n_active)%index = i_R
+         ri_rs_kp%ao_norm_squared(:) = ri_rs_kp%ao_norm_squared + SUM(phi**2, DIM=2)
          ALLOCATE (active_cells(n_active)%phi_local, SOURCE=phi(first_l:last_l, :))
       END DO
       DEALLOCATE (phi)
