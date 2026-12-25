@@ -4,6 +4,7 @@
 # 25.4.2025 : replaced improved potentials from POTENTIAL_UZH_final: Ca-q10, Cr-q14, Tc-q15, Ru-q16, Rh-q17, Pd-q18, Ba-q10, Au-q19, Ir-q17, He-q2, Ne-q8, Ar-q8, Kr-q8, Xe-q8, Rn-q8
 # 27.11.2026 : every potential for the default valence electron number of the element (the one of GTH-PBE in GTH_POTENTIALS)
 #              also has its names without -qX, e.g. GTH-PBE-q6 GTH-GGA-q6 GTH-PBE GTH-GGA
+# 25.12.2026 : new potentials GTH-PBE0-rev-q10 for Ca and GTH-PBE0-rev-q12 for Ti
 #
 # All-electron (full nuclear potential) definitions in the GTH-format:
 #
@@ -6383,6 +6384,17 @@ Ca GTH-PBE0-q10 GTH-HYB-q10 GTH-PBE0 GTH-HYB
                                                     0.49052102658077
     0.79109627104486       1    0.05752085539933
 
+# fitted for PBE0 to all-electron (DKH3) levels of free and confined atoms and ions up to Ca2+
+Ca GTH-PBE0-rev-q10 GTH-PBE0-rev
+    4    6    0    0
+    0.25506519118774     2  -17.13832164209155    0.06166824912514
+       3
+    0.25383009770012     2   62.72732850603153  -25.66226594078812
+                                                 21.82339630879533
+    0.25160063098207     2    8.17967207757161    0.12801184977449
+                                                  2.63568127776947
+    0.71906762039399     1    0.01047499423632
+
 Sc GTH-PBE0-q3 GTH-HYB-q3
     2    0    1    0
     0.77161390652862       1    0.00262196170253
@@ -6424,6 +6436,17 @@ Ti GTH-PBE0-q12 GTH-HYB-q12 GTH-PBE0 GTH-HYB
     0.27798274820173       2   -4.57330725114992    8.87087405614556
                                                   -10.48612993346001
     0.24414930976587       1   -9.40665135384814
+
+# fitted for PBE0 to all-electron (DKH3) levels of free and confined atoms and ions up to Ti4+
+Ti GTH-PBE0-rev-q12 GTH-PBE0-rev
+    4    6    2    0
+    0.37088596134254     2    8.87132199897697   -0.94163316509785
+       3
+    0.25724465392854     2    4.40481767087822    8.43202023716767
+                                                 -7.35037374082521
+    0.25113471858644     2   -5.79603559344802    7.60694008742207
+                                                 -7.80158970873388
+    0.22991745068672     1  -10.39313975729576
 
 V GTH-PBE0-q5 GTH-HYB-q5
     2    0    3    0
