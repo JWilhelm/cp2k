@@ -78,7 +78,9 @@ MODULE hfx_types
                                               int_8
    USE machine,                         ONLY: m_chdir,&
                                               m_getcwd
-   USE mathlib,                         ONLY: erfc_cutoff
+   USE mathlib,                         ONLY: det_3x3,&
+                                              erfc_cutoff,&
+                                              vector_product
    USE message_passing,                 ONLY: mp_cart_type,&
                                               mp_para_env_type
    USE orbital_pointers,                ONLY: ncoset
@@ -657,7 +659,9 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atom_of_kind
       LOGICAL                                            :: do_ri, explicit, four_center_kp, &
                                                             logic_val, screen_p
-      REAL(dp)                                           :: half_height, real_val
+      REAL(dp)                                           :: base_area, half_diagonal, half_height, &
+                                                            real_val
+      REAL(dp), DIMENSION(3, 3)                          :: supercell
       TYPE(hfx_type), POINTER                            :: actual_x_data
       TYPE(section_vals_type), POINTER                   :: hf_sub_section, hfx_ri_section
 
@@ -796,6 +800,9 @@ CONTAINS
             actual_x_data%screening_parameter%do_initial_p_screening = logic_val
             actual_x_data%screen_funct_is_initialized = .FALSE.
 
+            CALL hfx_create_basis_types(actual_x_data%basis_parameter, actual_x_data%basis_info, &
+                                        qs_kind_set, orb_basis_type)
+
             !! INTERACTION_POTENTIAL section
             hf_sub_section => section_vals_get_subs_vals(hfx_section, "INTERACTION_POTENTIAL", i_rep_section=irep)
             CALL section_vals_val_get(hf_sub_section, "POTENTIAL_TYPE", i_val=int_val)
@@ -810,7 +817,12 @@ CONTAINS
             actual_x_data%potential_parameter%scale_gaussian = real_val
             ! RI-RS: the images R of K(R) reach CUTOFF_RADIUS beyond the AO overlap, by default half
             ! the shortest edge of the Born-von Karman supercell of the cell at the start of the
-            ! run, kept in a cell optimisation (the same atom pairs at all cells)
+            ! run, kept in a cell optimisation. In a long or oblique supercell with the edges
+            ! A_i = N_i a_i the default is larger, so that the shortest image of every atom pair
+            ! enters. Subtracting multiples of A_3, A_2 and A_1, in this order, brings an image into
+            ! the rectangular box around the atom with the edges |A_1|, |A_1 x A_2|/|A_1| and
+            ! |(A_1 x A_2).A_3|/|A_1 x A_2|: its distance is at most half the diagonal of this box.
+            ! The two AO radii cover a part of this distance.
             IF (actual_x_data%do_hfx_ri_rs) THEN
                IF (actual_x_data%potential_parameter%potential_type /= do_potential_coulomb .AND. &
                    actual_x_data%potential_parameter%potential_type /= do_potential_short .AND. &
@@ -823,8 +835,14 @@ CONTAINS
                   CALL section_vals_val_get(hf_sub_section, "CUTOFF_RADIUS", &
                                             r_val=actual_x_data%potential_parameter%cutoff_radius)
                ELSE
+                  supercell(:, :) = cell%hmat*SPREAD(REAL(nkp_grid, dp), 1, 3)
+                  base_area = NORM2(vector_product(supercell(:, 1), supercell(:, 2)))
+                  half_diagonal = 0.5_dp*NORM2([NORM2(supercell(:, 1)), &
+                                                base_area/NORM2(supercell(:, 1)), &
+                                                ABS(det_3x3(supercell))/base_area])
                   actual_x_data%potential_parameter%cutoff_radius = &
-                     0.5_dp*MINVAL(REAL(nkp_grid, dp)*NORM2(cell%hmat, DIM=1))
+                     MAX(0.5_dp*MINVAL(NORM2(supercell, DIM=1)), &
+                         half_diagonal - 2.0_dp*MINVAL(actual_x_data%basis_parameter(:)%kind_radius))
                END IF
             END IF
             ! RI-RS without k-points: allowed potentials; in 1D and 2D the long-range weight a + b of
@@ -936,9 +954,6 @@ CONTAINS
             END IF
             ! at least 1 atom per block, and avoid overly large blocks
             actual_x_data%load_balance_parameter%block_size = MIN(max_atom_block, MAX(1, int_val))
-
-            CALL hfx_create_basis_types(actual_x_data%basis_parameter, actual_x_data%basis_info, qs_kind_set, &
-                                        orb_basis_type)
 
 !!**************************************************************************************************
 !! **        !! ** This code writes the contraction routines

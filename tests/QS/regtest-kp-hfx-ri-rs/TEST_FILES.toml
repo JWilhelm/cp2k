@@ -9,7 +9,8 @@
 # 09 HF HI with DFT%SOC PERTURBATIVE, forces and stress (Z-vector equation without an
 # exchange-correlation functional); 10 HF energy with AUTO_RI%REBUILD_INTERVAL 3 and
 # REBUILD_EPS_SCF_FACTOR (one rebuild of the AUTO_RI basis on the grid of the start)
-# and OCC_EMPTY_FRONTIER_ORBITAL_WINDOW. ADMM: QS/regtest-kp-hfx-ri-rs-admm
+# and OCC_EMPTY_FRONTIER_ORBITAL_WINDOW; 15 HF H chain with a 2x2x14 k mesh, default CUTOFF_RADIUS
+# in a long supercell. ADMM: QS/regtest-kp-hfx-ri-rs-admm
 "01_RIRS_HF_Si_energy.inp"                    = [{matcher = "M011", tol = 1e-8, ref = -7.614712251}]
 "02_RIRS_PBE0_Si_UKS_GAPW_forces_stress.inp"  = [
   {matcher = "M011", tol = 1e-8, ref = -7.827075498},
@@ -60,3 +61,4 @@
 "14_RIRS_HF_H_chain_distant_atoms_ADIIS.inp"  = [{matcher = "M011", tol = 1e-8, ref = -4.924307934}]
 # Nearly linearly dependent AOs, negative eigenvalue of the overlap matrix from the screening
 "11_RIRS_HF_He_overlap_eigenvalue.inp"        = [{matcher = "M011", tol = 1e-8, ref = -2.805528405}]
+"15_RIRS_HF_H_chain_long_supercell.inp"       = [{matcher = "M011", tol = 1e-8, ref = -1.091765055}]
