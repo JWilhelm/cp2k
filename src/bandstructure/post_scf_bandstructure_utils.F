@@ -182,7 +182,7 @@ CONTAINS
 
       CALL get_parameters_from_qs_env(qs_env, bs_env)
 
-      CALL set_heuristic_parameters(qs_env, bs_env)
+      CALL set_heuristic_parameters(bs_env)
 
       SELECT CASE (bs_env%gw_implementation)
       CASE (tensor_Gamma, tensor_Gamma_static_cohsex, ri_rs_Gamma, &
@@ -1419,36 +1419,23 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Sets numerical parameters of the band-structure environment that are not in the input
-!> \param qs_env environment of the finished SCF
 !> \param bs_env band-structure environment
 ! **************************************************************************************************
-   SUBROUTINE set_heuristic_parameters(qs_env, bs_env)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
+   SUBROUTINE set_heuristic_parameters(bs_env)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'set_heuristic_parameters'
 
-      INTEGER                                            :: cholesky_keyword, handle
-      TYPE(qs_scf_env_type), POINTER                     :: scf_env
-      TYPE(section_vals_type), POINTER                   :: input
+      INTEGER                                            :: handle
 
       CALL timeset(routineN, handle)
 
       bs_env%n_bins_max_for_printing = 5000
 
-      ! With STANDARD diagonalization and CHOLESKY OFF, the SCF removes nearly linearly dependent
-      ! AO combinations (overlap eigenvalue below EPS_EIGVAL). RPA diagonalizes the Kohn-Sham matrix
-      ! again and removes the same combinations: keeping them can change the occupied orbitals and
-      ! thus E^EXX and E_c^RPA. After any other SCF, only numerically singular ones are removed.
-      ! The keyword is read here because the Jacobi step of the SCF changes scf_env%cholesky_method.
-      IF (bs_env%do_ri_rs_rpa) THEN
-         CALL get_qs_env(qs_env, input=input, scf_env=scf_env)
-         CPASSERT(ASSOCIATED(scf_env))
-         CALL section_vals_val_get(input, "DFT%SCF%CHOLESKY", i_val=cholesky_keyword)
-         IF (scf_env%method /= general_diag_method_nr .OR. cholesky_keyword /= cholesky_off) THEN
-            bs_env%eps_eigval_mat_s = eps_eigval_mat_s_singular
-         END IF
-      END IF
+      ! RPA sums over all virtual MOs: an AO combination removed by the SCF threshold EPS_EIGVAL
+      ! (e.g. 1E-7) appears or vanishes when an overlap eigenvalue crosses the threshold as the
+      ! cell changes, which makes E_c jump; 1E-12 removes only numerically singular combinations
+      IF (bs_env%do_ri_rs_rpa) bs_env%eps_eigval_mat_s = 1.0E-12_dp
 
       CALL timestop(handle)
 

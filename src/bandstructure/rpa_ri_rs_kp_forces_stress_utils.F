@@ -408,7 +408,8 @@ CONTAINS
       IF (ALLOCATED(gwkp_env%dE_c_d_fitted_density)) THEN
          CALL add_density_f_one_minus_f_derivative(bs_env, gwkp_env, J_psi, band_weights, &
                                                    band_weight_derivatives, mo_coeff, theta, &
-                                                   theta_energy, xi)
+                                                   theta_energy, xi, diffuse_functions, &
+                                                   projection_gradient)
       END IF
       IF (with_core_functions) DEALLOCATE (diffuse_functions, mo_coeff_exchange_separate)
 
@@ -624,10 +625,13 @@ CONTAINS
 !> \param theta Θ_pq(k), indexed (p, q, local k, spin)
 !> \param theta_energy Θ̃_pq(k), same layout as theta
 !> \param xi Ξ_lμ(k), indexed (l, μ, local k, spin)
+!> \param diffuse_functions diffuse parts v_μ(k,r_l), indexed (l, μ, local k)
+!> \param projection_gradient D_μn(k)* of accumulate_theta_and_xi
 ! **************************************************************************************************
    SUBROUTINE add_density_f_one_minus_f_derivative(bs_env, gwkp_env, J_psi, weight, &
                                                    weight_derivative, mo_coeff, theta, &
-                                                   theta_energy, xi)
+                                                   theta_energy, xi, diffuse_functions, &
+                                                   projection_gradient)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(IN)                        :: gwkp_env
       COMPLEX(KIND=dp), INTENT(INOUT)                    :: J_psi(:, :, :)
@@ -636,6 +640,8 @@ CONTAINS
       COMPLEX(KIND=dp), INTENT(INOUT)                    :: theta(:, :, :, :), &
                                                             theta_energy(:, :, :, :), &
                                                             xi(:, :, :, :)
+      COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: diffuse_functions(:, :, :)
+      COMPLEX(KIND=dp), INTENT(INOUT), OPTIONAL :: projection_gradient(:, :, :, :)
 
       INTEGER                                            :: ikp, ikp_local, ispin, n, n_rank
       REAL(KIND=dp)                                      :: count_prefactor
@@ -666,7 +672,8 @@ CONTAINS
          CALL accumulate_theta_and_xi(bs_env, gwkp_env, ispin, 1, bs_env%n_ao, weight, &
                                       weight_derivative, J_psi, &
                                       gwkp_env%psi_lm_k(:, :, :, ispin), mo_coeff, theta, &
-                                      theta_energy, xi)
+                                      theta_energy, xi, diffuse_functions=diffuse_functions, &
+                                      projection_gradient=projection_gradient)
       END DO
       DEALLOCATE (h)
 
