@@ -131,7 +131,7 @@ CONTAINS
          WRITE (UNIT=bs_data_unit, FMT="(A,I0,A,T24,3(1X,F14.8),3X,F14.8)") &
             "#  Point ", ik_offset + ikp, ":", xkp(1:3, ikp), path_weight
          WRITE (UNIT=bs_data_unit, FMT="(A)") &
-            "#   Band    Energy [eV]     Occupation    Spin x    Spin y    Spin z"
+            "#   Band      Energy [eV]     Occupation    Spin x    Spin y    Spin z"
          j_first = 1
          DO WHILE (j_first <= n_printed)
             j_last = last_of_degenerate_set(spinor_energies(:, ikp), j_first)
@@ -141,7 +141,7 @@ CONTAINS
             IF (j_last > j_first) WRITE (degenerate_note, "(A,I0,A,I0,A)") &
                "   degenerate bands ", j_first, "-", j_last, ", spin texture averaged"
             DO j = j_first, MIN(j_last, n_printed)
-               WRITE (UNIT=bs_data_unit, FMT="(T2,I7,2(1X,F14.8),3(1X,F9.5),A)") &
+               WRITE (UNIT=bs_data_unit, FMT="(T2,I7,1X,F16.8,1X,F14.8,3(1X,F9.5),A)") &
                   j, spinor_energies(j, ikp)*evolt, MERGE(1.0_dp, 0.0_dp, j <= n_occupied), &
                   spin_texture_of_set, TRIM(degenerate_note)
             END DO

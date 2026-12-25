@@ -112,9 +112,9 @@ followed by one block per $\mathbf{k}$-point (and per spin channel for `UKS` cal
 #  Special point 2          0.33333333     0.33333333     0.00000000  K
 #  Special point 3          0.00000000     0.00000000     0.00000000  GAMMA
 #  Point 1      Spin 1:     0.50000000     0.00000000     0.00000000       0.01234568
-#   Band    Energy [eV]     Occupation
-       1   -68.19550930     2.00000000
-       2   -41.42062602     2.00000000
+#   Band      Energy [eV]     Occupation
+       1     -68.19550930     2.00000000
+       2     -41.42062602     2.00000000
 ```
 
 Eigenvalues are written in eV on the absolute Kohn-Sham energy scale. When comparing bands with DOS

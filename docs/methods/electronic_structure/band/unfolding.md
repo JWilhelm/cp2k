@@ -241,8 +241,8 @@ column 4 (and optional `W_grp1 W_grp2 ...` columns when two or more `ATOMS` grou
 #  Special point 3          0.00000000     0.00000000     0.00000000  GAMMA
 # UNFOLD_BAND| path point 1 -> SC K #1 :     0.00000000     0.00000000     0.00000000
 #  Point 1      Spin 1:     0.50000000     0.00000000     0.00000000       0.01234568
-#   Band    Energy [eV]     Occupation   Unfold_Weight
-       1   -68.23384237     2.00000000     0.00000000
+#   Band      Energy [eV]     Occupation   Unfold_Weight
+       1     -68.23384237     2.00000000     0.00000000
       ...
 ```
 
