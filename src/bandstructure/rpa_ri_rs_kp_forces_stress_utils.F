@@ -33,8 +33,7 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
    USE ri_rs_api,                       ONLY: &
         G_ll_minus_k_from_conjugate_G_ll_k, X_ll_fft_batch_bytes, X_ll_fft_create, &
         X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, X_ll_k_to_cells, &
-        accumulate_exchange_phi_z, add_exchange_singular_correction_orbital_energy_derivative, &
-        add_exchange_singular_weight, add_hermitian_columns_to_real, &
+        accumulate_exchange_phi_z, add_exchange_singular_weight, add_hermitian_columns_to_real, &
         add_ll_matrices_times_vectors, budget_after_reserve, columns_per_mpi_batch, complex_bytes, &
         coulomb_interaction_of_ll, coulomb_matrix_from_K_q, &
         exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
@@ -204,7 +203,7 @@ CONTAINS
       LOGICAL, ALLOCATABLE                               :: cell_active(:), needed_k(:)
       REAL(KIND=dp)                                      :: fixed_bytes
       REAL(KIND=dp), ALLOCATABLE :: band_weight_derivatives(:, :), band_weights(:, :), &
-         greens_function_norms(:, :), squared_occupation_derivatives(:, :, :), W_R(:, :, :)
+         greens_function_norms(:, :), W_R(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(ri_matrix_of_q_type), ALLOCATABLE             :: coulomb_q(:)
       TYPE(X_ll_fft_type)                                :: fft_of_q_mesh, fft_work
@@ -378,24 +377,6 @@ CONTAINS
          DEALLOCATE (values_k, W_R)
       END DO
       gwkp_env%k_points_total = 0
-      ! finite temperature: the correction of the 1/q² singularity of E^EXX depends on ε_nk
-      ! through d(f_nk²)/dε_nk = 2 f_nk f'_nk, f' = -f (1 - f)/k_BT
-      ! (slab and wire: in the orbital term of W above)
-      IF (bs_env%temperature > 0.0_dp .AND. .NOT. ALLOCATED(gwkp_env%fitted_grid_charges)) THEN
-         ALLOCATE (squared_occupation_derivatives(n_ao, nkp, bs_env%n_spin))
-         DO ispin = 1, bs_env%n_spin
-            ASSOCIATE (energies => bs_env%eigenval_scf(:, 1:nkp, ispin) - bs_env%e_fermi(ispin))
-               squared_occupation_derivatives(:, :, ispin) = &
-                  -2.0_dp*orbital_occupation(energies, bs_env%temperature)**2* &
-                  orbital_occupation(-energies, bs_env%temperature)/bs_env%temperature
-            END ASSOCIATE
-         END DO
-         CALL add_exchange_singular_correction_orbital_energy_derivative( &
-            bs_env%hmat, bs_env%periodic, bs_env%kpoints_chi_eps_W%xkp(1:3, 1:nkp), para_env, &
-            bs_env%spin_degeneracy, bs_env%eigenval_scf(:, 1:nkp, :), &
-            squared_occupation_derivatives, theta, theta_energy)
-         DEALLOCATE (squared_occupation_derivatives)
-      END IF
       IF (ALLOCATED(gwkp_env%dE_c_d_fitted_density)) THEN
          CALL add_density_f_one_minus_f_derivative(bs_env, gwkp_env, J_psi, band_weights, &
                                                    band_weight_derivatives, mo_coeff, theta, &

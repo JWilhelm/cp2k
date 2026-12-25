@@ -30,8 +30,7 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               dbcsr_fm_copy_plan_type
    USE gw_ri_rs_kp_types,               ONLY: gwkp_type,&
                                               rpa_forces_stress_type
-   USE gw_ri_rs_kp_utils,               ONLY: exchange_of_steep_functions_for_forces,&
-                                              sum_of_squared_occupations
+   USE gw_ri_rs_kp_utils,               ONLY: exchange_of_steep_functions_for_forces
    USE input_constants,                 ONLY: do_method_gapw
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
@@ -120,7 +119,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'add_rpa_ri_rs_forces_and_stress'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: minus_xc_mo(:, :, :, :)
-      INTEGER                                            :: handle
+      INTEGER                                            :: handle, nelectron_total
       LOGICAL                                            :: z_vector_converged
       REAL(KIND=dp)                                      :: e_exx_steep, singular_weight, &
                                                             virial_steep(3, 3)
@@ -135,7 +134,8 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       ALLOCATE (fs)
-      singular_weight = sum_of_squared_occupations(bs_env)
+      CALL get_qs_env(qs_env, nelectron_total=nelectron_total)
+      singular_weight = REAL(nelectron_total, dp)
 
       ! 0. Slab or wire: weight W of the 1/|q| or ln|q| term of E^EXX and its derivative with
       !    respect to the fitted charges q_l of the grid points

@@ -9,9 +9,8 @@
 !> \brief Exact exchange of RI-RS with k-points: Coulomb interaction V_ll'(R) of (r_l, r_l'), the
 !>        exchange energy -s/2 Σ_R Σ_ll' V_ll'(R) D_ll'(R)² with the density matrix D_ll'(R) on the
 !>        RI-RS grid, its correction for the q → 0 singularity of the Coulomb interaction, and the
-!>        derivatives of this energy with respect to the orbitals, the orbital energies, the fit
-!>        coefficients Z_lP(q), the RI Coulomb matrix and the strain. Designed for general use
-!>        (currently used by RI_RS_RPA).
+!>        derivatives of this energy with respect to the orbitals, the fit coefficients Z_lP(q), the
+!>        RI Coulomb matrix and the strain. Designed for general use (currently used by RI_RS_RPA).
 !> \author Jan Wilhelm
 ! **************************************************************************************************
 MODULE ri_rs_kp_exchange_energy
@@ -52,7 +51,6 @@ MODULE ri_rs_kp_exchange_energy
 
    PUBLIC :: accumulate_exchange_phi_z, finish_exchange_derivatives, &
              add_exchange_singular_weight, add_exchange_energy_singular_correction, &
-             add_exchange_singular_correction_orbital_energy_derivative, &
              compute_exchange_energy_ri_rs, coulomb_interaction_of_ll, &
              ll_fft_and_coulomb_matrices, exchange_energy_and_derivative_from_Phi_PQ, &
              exchange_operator_times_orbitals, exchange_singular_correction_virial, &
@@ -81,7 +79,8 @@ CONTAINS
 !> \param occupations_follow_eigenvalues k points for which D_ll'(-k) = D_ll'(k)* may be used
 !>        (G_ll_minus_k_from_conjugate_G_ll_k), indexed (k)
 !> \param spin_degeneracy s
-!> \param squared_occupation_sum (s/N_k) Σ_σ,nk f_nk², the number of electrons at T = 0
+!> \param n_electron number of electrons N_e, the weight of the 1/q² term of E^EXX + E_c^RPA
+!>        (add_exchange_energy_singular_correction)
 !> \param e_exx E^EXX
 !> \param grid_charges slab: charges q_l = Σ_P Z_lP(0) [M(0)⁻¹ c]_P of the RI-fitted densities of
 !>        the grid points (c_P charges of the RI functions). V_ll'(q) → 2π q_l q_l'*/(A|q|) for
@@ -90,12 +89,12 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE compute_exchange_energy_ri_rs(ri_rs_kp, orbitals, occupations, eigenvalues, &
                                             occupations_follow_eigenvalues, spin_degeneracy, &
-                                            squared_occupation_sum, e_exx, grid_charges)
+                                            n_electron, e_exx, grid_charges)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       COMPLEX(KIND=dp), INTENT(IN)                       :: orbitals(:, :, :, :)
       REAL(KIND=dp), INTENT(IN)                          :: occupations(:, :, :), eigenvalues(:, :)
       LOGICAL, INTENT(IN) :: occupations_follow_eigenvalues(:)
-      REAL(KIND=dp), INTENT(IN)                          :: spin_degeneracy, squared_occupation_sum
+      REAL(KIND=dp), INTENT(IN)                          :: spin_degeneracy, n_electron
       REAL(KIND=dp), INTENT(OUT)                         :: e_exx
       COMPLEX(KIND=dp), INTENT(IN), OPTIONAL             :: grid_charges(:)
 
@@ -128,7 +127,7 @@ CONTAINS
       CALL X_ll_fft_release(plan)
       DEALLOCATE (D_k, D_R, V_R)
 
-      singular_weight = squared_occupation_sum
+      singular_weight = n_electron
       IF (PRESENT(grid_charges)) THEN
          singular_weight = 0.0_dp
          ! k points of this rank, MOD(k-1,P)
@@ -142,7 +141,7 @@ CONTAINS
          END DO
          CALL para_env%sum(singular_weight)
          IF (ri_rs_kp%ri_rs%unit_nr > 0) WRITE (ri_rs_kp%ri_rs%unit_nr, '(T2,A,T55,2F13.6)') &
-            'RI-RS-RPA| Electrons, weight W of the q -> 0 term:', squared_occupation_sum, singular_weight
+            'RI-RS-RPA| Electrons, weight W of the q -> 0 term:', n_electron, singular_weight
       END IF
       CALL add_exchange_energy_singular_correction(ri_rs_kp%ri_rs%cell%hmat, &
                                                    ri_rs_kp%ri_rs%cell%perd, &
@@ -304,6 +303,10 @@ CONTAINS
 !>
 !>        a' = -(N_e/2)(4π/Ω) in 3D, -(N_e/2)(2π/A) in 2D and -N_e/L in 1D (cell volume Ω, layer
 !>        area A, wire period L; slab and wire: the weight W of the fitted charges instead of N_e).
+!>        At an electronic temperature the pairs n = m give E^EXX the weight (s/N_k) Σ_nk f_nk²
+!>        instead of N_e. RPA has the same 1/q² singularity in the term Tr[χ(q,iω=0) v(q)] of
+!>        E_c^RPA, with the weight (s/N_k) Σ_nk f_nk (1 - f_nk) of the pairs n = m of χ. Both
+!>        weights together are again (s/N_k) Σ_nk f_nk = N_e, which RPA uses here for both terms.
 !>        The q-mesh sum misses a' [⟨F⟩_BZ - 1/N_q Σ_{q≠0} F(q)] and, in 3D with q = 0 on the mesh,
 !>        a' [α - Σ_{G≠0} F_G(0)]/N_q, the finite limit of a' F(q) - a'/q² at q = 0. In 2D no term
 !>        is added at q = 0: S leaves out only k = 0, and V(0) of a slab is finite and kept as it
@@ -314,16 +317,16 @@ CONTAINS
 !> \param hmat cell vectors a_i as columns
 !> \param periodic periodic directions of the cell
 !> \param qpoints q points of the mesh in units of b_i, indexed (i, q)
-!> \param squared_occupation_sum (s/N_k) Σ_σ,nk f_nk², N_e at T = 0; slab: the weight of the 1/|q|
-!>        term from the charges of the fitted densities (compute_exchange_energy_ri_rs)
+!> \param singular_weight RPA: N_e; slab and wire: the weight W from the charges of the fitted
+!>        densities (compute_exchange_energy_ri_rs); Hartree-Fock: (s/N_k) Σ_σ,nk f_nk²
 !> \param unit_nr output unit
 !> \param e_exx E^EXX per unit cell from the sum over the q mesh; the correction is added
 ! **************************************************************************************************
    SUBROUTINE add_exchange_energy_singular_correction(hmat, periodic, qpoints, &
-                                                      squared_occupation_sum, unit_nr, e_exx)
+                                                      singular_weight, unit_nr, e_exx)
       REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
       INTEGER, INTENT(IN)                                :: periodic(3)
-      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :), squared_occupation_sum
+      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :), singular_weight
       INTEGER, INTENT(IN)                                :: unit_nr
       REAL(KIND=dp), INTENT(INOUT)                       :: e_exx
 
@@ -336,7 +339,7 @@ CONTAINS
 
       CALL exchange_singular_mesh_sum(hmat, periodic, qpoints, coupling, bz_average, alpha, &
                                       mesh_sum, gamma_on_mesh)
-      correction = coupling*squared_occupation_sum*(bz_average - mesh_sum/REAL(SIZE(qpoints, 2), dp))
+      correction = coupling*singular_weight*(bz_average - mesh_sum/REAL(SIZE(qpoints, 2), dp))
 
       IF (unit_nr > 0) THEN
          WRITE (unit_nr, '(T2,A,T55,F26.10)') &
@@ -491,23 +494,23 @@ CONTAINS
 !> \brief Adds -dC/dε (CP2K convention of pv_virial) of the correction C of the q → 0 singularity of
 !>        E^EXX from add_exchange_energy_singular_correction,
 !>
-!>          C = N_e c [⟨F⟩_BZ - S/N_q],   N_e = (s/N_k) Σ_σ,nk f_nk²,
+!>          C = N_e c [⟨F⟩_BZ - S/N_q],
 !>
-!>        with c, ⟨F⟩_BZ ∝ Ω/√α (A/√α in 2D) and S of exchange_singular_mesh_sum. Under the strain,
-!>        c ∝ 1/Ω -> c (1 - tr ε) (in 2D, the trace over the periodic directions).
+!>        with the number of electrons N_e and c, ⟨F⟩_BZ ∝ Ω/√α (A/√α in 2D), S of
+!>        exchange_singular_mesh_sum. Under the strain, c ∝ 1/Ω -> c (1 - tr ε) (in 2D, the trace
+!>        over the periodic directions).
 !>
 !> \param hmat cell vectors a_i as columns
 !> \param periodic periodic directions of the cell
 !> \param qpoints q points of the mesh in units of b_i, indexed (i, q)
-!> \param squared_occupation_sum (s/N_k) Σ_σ,nk f_nk², N_e at T = 0; slab and wire: the weight W of
-!>        add_exchange_singular_weight
+!> \param singular_weight RPA: N_e; slab and wire: the weight W of add_exchange_singular_weight;
+!>        Hartree-Fock: (s/N_k) Σ_σ,nk f_nk²
 !> \param virial virial in the convention of pv_virial (Hartree), indexed (i, j); -dC/dε_ij is added
 ! **************************************************************************************************
-   SUBROUTINE exchange_singular_correction_virial(hmat, periodic, qpoints, squared_occupation_sum, &
-                                                  virial)
+   SUBROUTINE exchange_singular_correction_virial(hmat, periodic, qpoints, singular_weight, virial)
       REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
       INTEGER, INTENT(IN)                                :: periodic(3)
-      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :), squared_occupation_sum
+      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :), singular_weight
       REAL(KIND=dp), INTENT(INOUT)                       :: virial(3, 3)
 
       INTEGER                                            :: i, n_q
@@ -519,7 +522,7 @@ CONTAINS
       n_q = SIZE(qpoints, 2)
       CALL exchange_singular_mesh_sum(hmat, periodic, qpoints, coupling, bz_average, alpha, &
                                       mesh_sum, gamma_on_mesh, d_alpha, d_mesh_sum)
-      a_singular = coupling*squared_occupation_sum
+      a_singular = coupling*singular_weight
 
       ! -dC/dε_ij = δ_ij (C - a ⟨F⟩_BZ) - a [-⟨F⟩_BZ/(2α) dα/dε_ij - dS/dε_ij/N_q]
       !           = -δ_ij a S/N_q - a [-⟨F⟩_BZ/(2α) dα/dε_ij - dS/dε_ij/N_q]
@@ -531,68 +534,6 @@ CONTAINS
                                                               d_mesh_sum/REAL(n_q, dp))
 
    END SUBROUTINE exchange_singular_correction_virial
-
-! **************************************************************************************************
-!> \brief Electronic temperature k_B T: adds the derivative of the correction C of the 1/q²
-!>        singularity of E^EXX (add_exchange_energy_singular_correction) with respect to the
-!>        orbital energies ε_nk at fixed chemical potential,
-!>
-!>          dC/dε_nk = c [⟨F⟩_BZ - S/N_q] (s/N_k) d(f_nk²)/dε_nk
-!>
-!>        with c, ⟨F⟩_BZ and S of exchange_singular_mesh_sum, to the diagonals of two matrices in
-!>        the basis of the orbitals,
-!>
-!>          Θ_nn(k) += dC/dε_nk,   Θ̃_nn(k) += ε_nk dC/dε_nk.
-!>
-!>        At T = 0, C does not depend on the orbital energies.
-!> \param hmat cell vectors a_i as columns
-!> \param periodic periodic directions of the cell
-!> \param qpoints q points of the mesh in units of b_i, indexed (i, q)
-!> \param para_env ranks that own the k points, MOD(k-1,P)
-!> \param spin_degeneracy s
-!> \param eigenvalues ε_nk, indexed (n, k, spin)
-!> \param squared_occupation_derivatives d(f_nk²)/dε_nk, indexed (n, k, spin)
-!> \param dE_d_orbital_energies Θ_pq(k), derivative of the energy with respect to ε_nk on the
-!>        diagonal, indexed (p, q, (k-1)/P+1, spin)
-!> \param dE_d_orbital_energies_times_energies Θ̃_pq(k), same layout
-! **************************************************************************************************
-   SUBROUTINE add_exchange_singular_correction_orbital_energy_derivative( &
-      hmat, periodic, qpoints, para_env, spin_degeneracy, eigenvalues, &
-      squared_occupation_derivatives, dE_d_orbital_energies, dE_d_orbital_energies_times_energies)
-      REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
-      INTEGER, INTENT(IN)                                :: periodic(3)
-      REAL(KIND=dp), INTENT(IN)                          :: qpoints(:, :)
-      TYPE(mp_para_env_type), INTENT(IN)                 :: para_env
-      REAL(KIND=dp), INTENT(IN) :: spin_degeneracy, eigenvalues(:, :, :), &
-         squared_occupation_derivatives(:, :, :)
-      COMPLEX(KIND=dp), INTENT(INOUT) :: dE_d_orbital_energies(:, :, :, :), &
-         dE_d_orbital_energies_times_energies(:, :, :, :)
-
-      INTEGER                                            :: ikp, ikp_local, ispin, n, n_q
-      LOGICAL                                            :: gamma_on_mesh
-      REAL(KIND=dp)                                      :: alpha, bz_average, coupling, derivative, &
-                                                            mesh_sum, prefactor
-
-      n_q = SIZE(qpoints, 2)
-      CALL exchange_singular_mesh_sum(hmat, periodic, qpoints, coupling, bz_average, alpha, &
-                                      mesh_sum, gamma_on_mesh)
-      ! c [⟨F⟩_BZ - S/N_q] (s/N_k)
-      prefactor = coupling*(bz_average - mesh_sum/REAL(n_q, dp))*spin_degeneracy/REAL(n_q, dp)
-      DO ispin = 1, SIZE(eigenvalues, 3)
-         DO ikp = para_env%mepos + 1, n_q, para_env%num_pe
-            ikp_local = (ikp - 1)/para_env%num_pe + 1
-            DO n = 1, SIZE(eigenvalues, 1)
-               derivative = prefactor*squared_occupation_derivatives(n, ikp, ispin)
-               dE_d_orbital_energies(n, n, ikp_local, ispin) = &
-                  dE_d_orbital_energies(n, n, ikp_local, ispin) + derivative
-               dE_d_orbital_energies_times_energies(n, n, ikp_local, ispin) = &
-                  dE_d_orbital_energies_times_energies(n, n, ikp_local, ispin) + &
-                  eigenvalues(n, ikp, ispin)*derivative
-            END DO
-         END DO
-      END DO
-
-   END SUBROUTINE add_exchange_singular_correction_orbital_energy_derivative
 
 ! **************************************************************************************************
 !> \brief Exchange operator of one spin times the orbitals on the grid, for the (r_l, r_l') of

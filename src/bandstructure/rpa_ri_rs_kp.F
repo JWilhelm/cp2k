@@ -14,10 +14,14 @@ MODULE rpa_ri_rs_kp
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_log_handling,                 ONLY: cp_to_string
    USE gw_ri_rs_kp_types,               ONLY: gwkp_type
-   USE gw_ri_rs_kp_utils,               ONLY: &
-        band_weights_follow_eigenvalues, band_weights_of_greens_function, &
-        collect_band_bloch_orbitals, compute_Sigma_x, compute_W0, compute_chi, prepare_ri_rs, &
-        release_gw_work, sum_of_squared_occupations
+   USE gw_ri_rs_kp_utils,               ONLY: band_weights_follow_eigenvalues,&
+                                              band_weights_of_greens_function,&
+                                              collect_band_bloch_orbitals,&
+                                              compute_Sigma_x,&
+                                              compute_W0,&
+                                              compute_chi,&
+                                              prepare_ri_rs,&
+                                              release_gw_work
    USE gw_utils,                        ONLY: create_and_init_bs_env_for_gw,&
                                               de_init_bs_env
    USE hfx_exx,                         ONLY: remove_exc_energy
@@ -179,7 +183,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'rpa_calc_ri_rs_kp'
 
-      INTEGER                                            :: handle, ikp, ispin, nkp
+      INTEGER                                            :: handle, ikp, ispin, nelectron_total, nkp
       REAL(KIND=dp)                                      :: singular_weight
       REAL(KIND=dp), ALLOCATABLE                         :: occupations(:, :, :)
       TYPE(gwkp_type), POINTER                           :: gwkp_env
@@ -205,6 +209,7 @@ CONTAINS
       CALL compute_W0(qs_env, bs_env, gwkp_env)
 
       nkp = bs_env%nkp_scf_desymm
+      CALL get_qs_env(qs_env, nelectron_total=nelectron_total)
       IF (calc_forces) THEN
          ! forces and stress of E^EXX + E_c^RPA - E^xc; the derivative dE^EXX/dZ_lP(q) gives
          ! E^EXX = (1/N_k) Σ_q Σ_PQ V_PQ(q) Φ_QP(q), to which the correction of the 1/q²
@@ -212,7 +217,7 @@ CONTAINS
          CALL add_rpa_ri_rs_forces_and_stress(qs_env, bs_env, gwkp_env)
          e_exx = gwkp_env%e_exx_from_exchange_adjoint
          IF (.NOT. ALLOCATED(bs_env%valence_aos)) THEN
-            singular_weight = sum_of_squared_occupations(bs_env)
+            singular_weight = REAL(nelectron_total, dp)
             IF (ALLOCATED(gwkp_env%fitted_grid_charges)) singular_weight = gwkp_env%exchange_singular_weight
             CALL add_exchange_energy_singular_correction(bs_env%hmat, bs_env%periodic, &
                                                          bs_env%kpoints_chi_eps_W%xkp(1:3, 1:nkp), &
@@ -247,8 +252,8 @@ CONTAINS
                                                gwkp_env%eigenvalues_G(:, :, 1), &
                                                band_weights_follow_eigenvalues(bs_env), &
                                                bs_env%spin_degeneracy, &
-                                               sum_of_squared_occupations(bs_env), &
-                                               e_exx, gwkp_env%fitted_grid_charges)
+                                               REAL(nelectron_total, dp), e_exx, &
+                                               gwkp_env%fitted_grid_charges)
          END IF
          DEALLOCATE (occupations)
       END IF
