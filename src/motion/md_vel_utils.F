@@ -176,7 +176,6 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: ecom
 
       INTEGER                                            :: i
-      LOGICAL, DIMENSION(3)                              :: momentum_is_conserved
       REAL(KIND=dp)                                      :: denom, mass
       TYPE(atomic_kind_type), POINTER                    :: atomic_kind
 
@@ -196,20 +195,27 @@ CONTAINS
          END IF
       END DO
       vcom = vcom/denom
-      IF (PRESENT(ecom)) THEN
-         momentum_is_conserved(1) = .NOT. ANY(is_fixed == use_perd_x .OR. &
-                                              is_fixed == use_perd_xy .OR. &
-                                              is_fixed == use_perd_xz .OR. is_fixed == use_perd_xyz)
-         momentum_is_conserved(2) = .NOT. ANY(is_fixed == use_perd_y .OR. &
-                                              is_fixed == use_perd_xy .OR. &
-                                              is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
-         momentum_is_conserved(3) = .NOT. ANY(is_fixed == use_perd_z .OR. &
-                                              is_fixed == use_perd_xz .OR. &
-                                              is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
-         ecom = 0.5_dp*denom*SUM(vcom*vcom, MASK=momentum_is_conserved)
-      END IF
+      IF (PRESENT(ecom)) ecom = 0.5_dp*denom*SUM(vcom*vcom, MASK=momentum_is_conserved(is_fixed))
 
    END SUBROUTINE compute_vcom
+
+! **************************************************************************************************
+!> \brief The total momentum along x, y, z is conserved if no atom is fixed along this direction
+!> \param is_fixed ...
+!> \return ...
+! **************************************************************************************************
+   PURE FUNCTION momentum_is_conserved(is_fixed) RESULT(is_conserved)
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: is_fixed
+      LOGICAL, DIMENSION(3)                              :: is_conserved
+
+      is_conserved(1) = .NOT. ANY(is_fixed == use_perd_x .OR. is_fixed == use_perd_xy .OR. &
+                                  is_fixed == use_perd_xz .OR. is_fixed == use_perd_xyz)
+      is_conserved(2) = .NOT. ANY(is_fixed == use_perd_y .OR. is_fixed == use_perd_xy .OR. &
+                                  is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
+      is_conserved(3) = .NOT. ANY(is_fixed == use_perd_z .OR. is_fixed == use_perd_xz .OR. &
+                                  is_fixed == use_perd_yz .OR. is_fixed == use_perd_xyz)
+
+   END FUNCTION momentum_is_conserved
 
 ! **************************************************************************************************
 !> \brief Copy atom velocities into core and shell velocities
@@ -391,7 +397,7 @@ CONTAINS
    END SUBROUTINE rescale_vel_region
 
 ! **************************************************************************************************
-!> \brief subtract center of mass velocity
+!> \brief subtract center of mass velocity along the directions with conserved momentum
 !>      *** is only used by initialize_velocities below ***
 !> \param part ...
 !> \param is_fixed ...
@@ -406,27 +412,11 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: vcom
 
       INTEGER                                            :: i
+      REAL(KIND=dp), DIMENSION(3)                        :: vcom_conserved
 
+      vcom_conserved = MERGE(vcom, 0.0_dp, momentum_is_conserved(is_fixed))
       DO i = 1, SIZE(part)
-         SELECT CASE (is_fixed(i))
-         CASE (use_perd_x)
-            part(i)%v(2) = part(i)%v(2) - vcom(2)
-            part(i)%v(3) = part(i)%v(3) - vcom(3)
-         CASE (use_perd_y)
-            part(i)%v(1) = part(i)%v(1) - vcom(1)
-            part(i)%v(3) = part(i)%v(3) - vcom(3)
-         CASE (use_perd_z)
-            part(i)%v(1) = part(i)%v(1) - vcom(1)
-            part(i)%v(2) = part(i)%v(2) - vcom(2)
-         CASE (use_perd_xy)
-            part(i)%v(3) = part(i)%v(3) - vcom(3)
-         CASE (use_perd_xz)
-            part(i)%v(2) = part(i)%v(2) - vcom(2)
-         CASE (use_perd_yz)
-            part(i)%v(1) = part(i)%v(1) - vcom(1)
-         CASE (use_perd_none)
-            part(i)%v(:) = part(i)%v(:) - vcom(:)
-         END SELECT
+         part(i)%v(:) = part(i)%v(:) - vcom_conserved(:)
       END DO
    END SUBROUTINE subtract_vcom
 
@@ -1347,21 +1337,23 @@ CONTAINS
       TYPE(md_environment_type), POINTER                 :: md_env
       INTEGER, DIMENSION(:), INTENT(INOUT)               :: is_fixed
 
-      LOGICAL                                            :: only_one_atom_moves
       REAL(KIND=dp)                                      :: ekin
       REAL(KIND=dp), DIMENSION(3)                        :: rcom, vang, vcom
       TYPE(cell_type), POINTER                           :: cell
 
       NULLIFY (cell)
 
-      ! Subtract the vcom, but not if this is the velocity of the only atom that moves
-      only_one_atom_moves = ANY(is_fixed == use_perd_xyz) .AND. COUNT(is_fixed /= use_perd_xyz) == 1
+      ! Subtract the vcom
       CALL compute_vcom(part, is_fixed, vcom)
-      IF (.NOT. only_one_atom_moves) CALL subtract_vcom(part, is_fixed, vcom)
+      CALL subtract_vcom(part, is_fixed, vcom)
       ! If requested and the system is not periodic, subtract the angular velocity
       CALL force_env_get(force_env, cell=cell)
       IF (SUM(cell%perd(1:3)) == 0 .AND. simpar%angvel_zero) THEN
          CALL compute_rcom(part, is_fixed, rcom)
+         ! With a single fixed atom, the angular momentum about this atom is conserved
+         IF (COUNT(is_fixed /= use_perd_none) == 1 .AND. ANY(is_fixed == use_perd_xyz)) THEN
+            rcom(:) = part(FINDLOC(is_fixed, use_perd_xyz, DIM=1))%r(:)
+         END IF
          CALL compute_vang(part, is_fixed, rcom, vang)
          CALL subtract_vang(part, is_fixed, rcom, vang)
       END IF
