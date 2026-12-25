@@ -88,6 +88,7 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               compute_chi_z_adjoint,&
                                               compute_rpa_theta,&
                                               exchange_singular_weight_and_charge_derivative,&
+                                              forces_stress_from_valence_projection,&
                                               metric_coulomb_adjoint
    USE virial_types,                    ONLY: virial_type
 #include "../base/base_uses.f90"
@@ -177,7 +178,7 @@ CONTAINS
       !    AO values on the grid
       !
       CALL compute_rpa_theta(bs_env, gwkp_env, fs%one_body_mo, fs%theta, fs%theta_energy, fs%xi, &
-                             fs%projection_overlap)
+                             fs%projection_gradient)
       CALL get_qs_env(qs_env, kpoints=kpoints)
       CALL add_minus_xc_operator_at_scf_occupations(bs_env, scf_electronic_temperature(qs_env), &
                                                     kpoints%kp_env(1)%mos(1)%mu, minus_xc_mo, &
@@ -211,6 +212,14 @@ CONTAINS
             bs_env%hmat, bs_env%periodic, bs_env%kpoints_chi_eps_W%xkp(1:3, 1:PRODUCT(bs_env%nkp_grid_chi_eps_W_orig)), &
             singular_weight, fs%virial)
       END IF
+
+      ! 7b. Core functions: E_c^RPA depends on the orbitals fitted by the diffuse parts v_μ of the
+      !     AO functions, C̃(k) = [Sᵛᵛ(k)]⁺ Sᵛᵠ(k) C(k); forces and stress from ∂Sᵛᵛ(k) and ∂Sᵛᵠ(k)
+      !
+      IF (ALLOCATED(bs_env%valence_aos)) THEN
+         CALL forces_stress_from_valence_projection(qs_env, bs_env, fs%projection_gradient, &
+                                                    fs%dE_dR, fs%virial)
+      END IF
       CALL add_forces_and_stress_to_qs_env(qs_env, bs_env, fs%dE_dR + dE_dR_steep, fs%virial + virial_steep)
 
       ! 8. Unrelaxed density matrices in the basis of the SCF orbitals ψ_pk of the k points of the
@@ -228,7 +237,7 @@ CONTAINS
       CALL unrelaxed_density_matrices(qs_env, bs_env, kpoints, fs%mo_coeff, &
                                       fs%theta, fs%theta_energy, unrelaxed, &
                                       unrelaxed_energy_weighted, unrelaxed_ao, &
-                                      unrelaxed_energy_weighted_ao, fs%projection_overlap)
+                                      unrelaxed_energy_weighted_ao)
       DEALLOCATE (fs)
       CALL orbital_basis_matrices_create(qs_env, kpoints, response)
       CALL orbital_basis_matrices_create(qs_env, kpoints, response_energy_weighted)
@@ -348,6 +357,12 @@ CONTAINS
                       "The SCF band gap on the k mesh is below 0.1 eV: RI_RS_RPA forces and "// &
                       "stress are numerically unstable for such small gaps.")
       END IF
+      IF (bs_env%n_mo_retained < bs_env%n_ao) THEN
+         CALL cp_warn(__LOCATION__, &
+                      "Nearly linearly dependent combinations of basis functions were removed. "// &
+                      "RI_RS_RPA forces and stress are then not exact: they do not contain the "// &
+                      "change of the removed combinations with the geometry.")
+      END IF
 
    END SUBROUTINE abort_if_rpa_forces_not_implemented
 
@@ -407,18 +422,13 @@ CONTAINS
 !> \param unrelaxed P⁰_pq(k), indexed (k point of the k-point group, spin), created here
 !> \param unrelaxed_energy_weighted W⁰_pq(k), same indices, created here
 !> \param unrelaxed_ao N_k [C(k) Θ(k) C(k)ᴴ]_μν, same indices, created here
-!> \param unrelaxed_energy_weighted_ao N_k [C(k) Θ̃(k) C(k)ᴴ - Ω(k) - Ω(k)ᴴ]_μν (Ω = 0 without core
-!>        functions), same indices, created here
-!> \param projection_overlap core functions: Ω(k) + Ω(k)ᴴ with dE_c = Σ_k Tr[dS (Ω + Ωᴴ)] (AO basis,
-!>        layout of theta), subtracted from C Θ̃ Cᴴ, in W⁰ as
-!>        -(N_k/s) [S C^SCF]ᴴ (Ω + Ωᴴ) S C^SCF
+!> \param unrelaxed_energy_weighted_ao N_k [C(k) Θ̃(k) C(k)ᴴ]_μν, same indices, created here
 ! **************************************************************************************************
    SUBROUTINE unrelaxed_density_matrices(qs_env, bs_env, kpoints, coefficients, &
                                          theta, theta_energy, unrelaxed, &
                                          unrelaxed_energy_weighted, &
                                          unrelaxed_ao, &
-                                         unrelaxed_energy_weighted_ao, &
-                                         projection_overlap)
+                                         unrelaxed_energy_weighted_ao)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -429,14 +439,13 @@ CONTAINS
          INTENT(OUT)                                     :: unrelaxed, unrelaxed_energy_weighted, &
                                                             unrelaxed_ao, &
                                                             unrelaxed_energy_weighted_ao
-      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: projection_overlap(:, :, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'unrelaxed_density_matrices'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: matrices_k(:, :, :), overlap(:, :)
       INTEGER                                            :: handle, ikp_local, ikp_mesh, ikp_scf, &
                                                             ikp_theta, ispin, jkp_mesh, n_ao, &
-                                                            n_matrices, nkp_scf, owner
+                                                            nkp_scf, owner
       INTEGER, ALLOCATABLE                               :: minus_k(:)
       INTEGER, DIMENSION(2)                              :: kp_range
       REAL(KIND=dp)                                      :: n_k_times_weight, scale, shift(3)
@@ -453,8 +462,7 @@ CONTAINS
       CALL orbital_basis_matrices_create(qs_env, kpoints, unrelaxed_ao)
       CALL orbital_basis_matrices_create(qs_env, kpoints, unrelaxed_energy_weighted_ao)
       scale = REAL(bs_env%nkp_scf_desymm, dp)/bs_env%spin_degeneracy
-      n_matrices = MERGE(6, 5, ALLOCATED(projection_overlap))
-      ALLOCATE (matrices_k(n_ao, n_ao, n_matrices), overlap(n_ao, n_ao), &
+      ALLOCATE (matrices_k(n_ao, n_ao, 5), overlap(n_ao, n_ao), &
                 minus_k(bs_env%nkp_scf_desymm))
       CALL indices_of_minus_q(bs_env%kpoints_DOS%xkp(:, 1:bs_env%nkp_scf_desymm), minus_k)
       DO ikp_scf = 1, nkp_scf
@@ -482,8 +490,7 @@ CONTAINS
          ikp_theta = MIN(ikp_mesh, minus_k(ikp_mesh))
          ! cp_cfm_get_submatrix is collective; the rank of bs_env that owns the mesh k point sends
          ! matrices_k to all ranks: 1: C(k), 2: (N_k/s) Θ(k), 3: (N_k/s) Θ̃(k),
-         ! 4: (N_k/s) C Θ Cᴴ, 5: (N_k/s) [C Θ̃ Cᴴ - Ω - Ωᴴ] and, with core functions,
-         ! 6: (N_k/s) [Ω(k) + Ω(k)ᴴ]
+         ! 4: (N_k/s) C Θ Cᴴ, 5: (N_k/s) C Θ̃ Cᴴ
          CALL cp_cfm_get_submatrix(bs_env%cfm_s_kp(ikp_mesh), overlap)
          owner = MODULO(ikp_theta - 1, bs_env%para_env%num_pe)
          DO ispin = 1, bs_env%n_spin
@@ -496,10 +503,6 @@ CONTAINS
                                          matrices_k(:, :, 4))
                CALL similarity_transform(matrices_k(:, :, 1), .FALSE., matrices_k(:, :, 3), &
                                          matrices_k(:, :, 5))
-               IF (n_matrices == 6) THEN
-                  matrices_k(:, :, 6) = scale*projection_overlap(:, :, ikp_local, ispin)
-                  matrices_k(:, :, 5) = matrices_k(:, :, 5) - matrices_k(:, :, 6)
-               END IF
                IF (ikp_theta /= ikp_mesh) matrices_k(:, :, :) = CONJG(matrices_k)
             END IF
             CALL bs_env%para_env%bcast(matrices_k, owner)
@@ -524,14 +527,10 @@ CONTAINS
                CALL parallel_gemm('C', 'N', n_ao, n_ao, n_ao, z_one, matrix, s_times_c_scf, &
                                   z_zero, orbital_overlap)
                CALL cp_cfm_release(matrix)
-               CALL add_matrix_in_scf_orbitals(z_one, matrices_k(:, :, 2), orbital_overlap, &
+               CALL add_matrix_in_scf_orbitals(matrices_k(:, :, 2), orbital_overlap, &
                                                unrelaxed(ikp_local, ispin))
-               CALL add_matrix_in_scf_orbitals(z_one, matrices_k(:, :, 3), orbital_overlap, &
+               CALL add_matrix_in_scf_orbitals(matrices_k(:, :, 3), orbital_overlap, &
                                                unrelaxed_energy_weighted(ikp_local, ispin))
-               IF (n_matrices == 6) THEN
-                  CALL add_matrix_in_scf_orbitals(-z_one, matrices_k(:, :, 6), s_times_c_scf, &
-                                                  unrelaxed_energy_weighted(ikp_local, ispin))
-               END IF
                CALL cp_cfm_release(orbital_overlap)
                CALL cp_cfm_release(s_times_c_scf)
             END ASSOCIATE
@@ -543,7 +542,6 @@ CONTAINS
          END DO
       END DO
       DEALLOCATE (matrices_k, overlap, minus_k, theta, theta_energy)
-      IF (ALLOCATED(projection_overlap)) DEALLOCATE (projection_overlap)
 
       CALL timestop(handle)
 
@@ -552,15 +550,14 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Adds a density matrix D(k), transformed to the SCF orbitals ψ_pk, to P(k),
 !>
-!>          P_pq(k) = P_pq(k) + a Σ_mn V*_mp(k) D_mn(k) V_nq(k)
+!>          P_pq(k) = P_pq(k) + Σ_mn V*_mp(k) D_mn(k) V_nq(k)
 !>
-!> \param factor a
-!> \param density_matrix D_mn(k) in the orbitals of bs_env or in the AOs, on all ranks
-!> \param transformation V_np(k): overlap of these orbitals or AOs with the SCF orbitals
+!> \param density_matrix D_mn(k) in the orbitals of bs_env, on all ranks
+!> \param transformation V_np(k): overlap of these orbitals with the SCF orbitals
 !> \param in_scf_orbitals P_pq(k)
 ! **************************************************************************************************
-   SUBROUTINE add_matrix_in_scf_orbitals(factor, density_matrix, transformation, in_scf_orbitals)
-      COMPLEX(KIND=dp), INTENT(IN)                       :: factor, density_matrix(:, :)
+   SUBROUTINE add_matrix_in_scf_orbitals(density_matrix, transformation, in_scf_orbitals)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: density_matrix(:, :)
       TYPE(cp_cfm_type), INTENT(IN)                      :: transformation
       TYPE(cp_cfm_type), INTENT(INOUT)                   :: in_scf_orbitals
 
@@ -573,7 +570,7 @@ CONTAINS
       CALL cp_cfm_set_submatrix(matrix, density_matrix)
       CALL parallel_gemm('N', 'N', n_ao, n_ao, n_ao, z_one, matrix, transformation, z_zero, &
                          matrix_times_transformation)
-      CALL parallel_gemm('C', 'N', n_ao, n_ao, n_ao, factor, transformation, &
+      CALL parallel_gemm('C', 'N', n_ao, n_ao, n_ao, z_one, transformation, &
                          matrix_times_transformation, z_one, in_scf_orbitals)
       CALL cp_cfm_release(matrix)
       CALL cp_cfm_release(matrix_times_transformation)

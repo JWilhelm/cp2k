@@ -12,6 +12,10 @@
 MODULE ri_rs_api
    USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid,&
                                                    min_screening_exponent
+   USE ri_rs_diffuse_and_steep_basis_sets,   ONLY: eps_pseudo_inverse,&
+                                                   has_steep_primitives,&
+                                                   read_separating_exponents,&
+                                                   split_ao_functions_into_diffuse_and_steep_parts
    USE ri_rs_first_geometry_restart,         ONLY: auto_ri_basis_from_first_geometry,&
                                                    discard_auto_ri_basis_of_first_geometry,&
                                                    grid_and_auto_ri_from_first_geometry,&
@@ -41,10 +45,10 @@ MODULE ri_rs_api
         X_ll_at_q_from_shortest_images, X_ll_at_shortest_images_only, X_ll_fft_batch_bytes, &
         X_ll_fft_create, X_ll_fft_execute, X_ll_k_to_cells, add_hermitian_columns_to_real, &
         add_ll_matrices_times_vectors, columns_per_mpi_batch, eps_equal_image_length, &
-        find_shortest_images, hermitian_columns_from_real, image_weights_of_ll, ll_batch_cols, &
-        ll_images_at_k_points, ll_images_batch, ll_indices, mesh_points_in_exchange_order, &
-        project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, ri_columns_per_batch, &
-        supercell_lattice_vectors, unpack_ll_columns
+        hermitian_columns_from_real, image_weights_of_ll, ll_batch_cols, ll_images_at_k_points, &
+        ll_images_batch, ll_indices, mesh_points_in_exchange_order, project_X_ll_to_ri_basis, &
+        project_ri_matrix_to_X_ll, ri_columns_per_batch, supercell_images_of_cell, &
+        unpack_ll_columns
    USE ri_rs_kp_compute_Z_lP,                ONLY: charge_column_prefactor
    USE ri_rs_kp_compute_d_lP_numeric,        ONLY: write_ri_rs_progress
    USE ri_rs_kp_exchange_energy,             ONLY: &
@@ -75,10 +79,17 @@ MODULE ri_rs_api
                                                    index_of_cell_of_k_mesh,&
                                                    indices_of_minus_q,&
                                                    ri_rs_kp_create
+   USE ri_rs_kp_steep_exchange,              ONLY: add_sigma_x_of_steep_functions,&
+                                                   compensation_potential_adjoint,&
+                                                   coulomb_of_ri_functions_and_compensation_gaussians,&
+                                                   coulomb_potential_at_grid_points,&
+                                                   exchange_grid_blocks_and_columns,&
+                                                   zero_K_factor_of_second_moment
    USE ri_rs_kp_types,                       ONLY: X_ll_fft_release,&
                                                    X_ll_fft_type,&
                                                    ri_matrix_of_q_type,&
-                                                   ri_rs_kp_release
+                                                   ri_rs_kp_release,&
+                                                   steep_exchange_type
    USE ri_rs_memory_budget,                  ONLY: budget_after_reserve,&
                                                    bytes_per_GB,&
                                                    complex_bytes,&
@@ -115,6 +126,10 @@ MODULE ri_rs_api
    ! AO values on the RI-RS grid
    PUBLIC :: evaluate_ao_basis_on_grid, min_screening_exponent
 
+   ! diffuse and steep parts of the AO functions of all-electron basis sets
+   PUBLIC :: eps_pseudo_inverse, has_steep_primitives, read_separating_exponents, &
+             split_ao_functions_into_diffuse_and_steep_parts
+
    ! RI-RS grid
    PUBLIC :: rs_ao_ratio_of_kind
 
@@ -147,8 +162,11 @@ MODULE ri_rs_api
    PUBLIC :: ri_matrix_of_q_type, ri_rs_kp_release, X_ll_fft_type
 
    ! set-up of the RI-RS data of a k-point calculation: grid, Z_lP(q), ±q, cells of a k mesh
-   PUBLIC :: cells_of_k_mesh, eps_kpoint, full_k_mesh_of_scf, index_of_cell_of_k_mesh, indices_of_minus_q, &
-             ri_rs_kp_create
+   PUBLIC :: cells_of_k_mesh, eps_kpoint, full_k_mesh_of_scf, index_of_cell_of_k_mesh, &
+             indices_of_minus_q, ri_rs_kp_create
+
+   ! shortest images R + N L of a cell R in the supercell of the k mesh
+   PUBLIC :: eps_equal_image_length, supercell_images_of_cell
 
    ! progress line of long loops
    PUBLIC :: write_ri_rs_progress
@@ -165,7 +183,6 @@ MODULE ri_rs_api
 
    ! matrices X_ll'(k) and X_ll'(R) on (r_l, r_l'): FFT, projection on the RI basis
    PUBLIC :: add_hermitian_columns_to_real, add_ll_matrices_times_vectors, columns_per_mpi_batch, &
-             eps_equal_image_length, find_shortest_images, supercell_lattice_vectors, &
              hermitian_columns_from_real, image_weights_of_ll, ll_batch_cols, &
              X_ll_at_q_from_shortest_images, X_ll_at_shortest_images_only, ll_images_at_k_points, &
              ll_images_batch, ll_indices, mesh_points_in_exchange_order, &
@@ -183,6 +200,12 @@ MODULE ri_rs_api
              exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
              exchange_singular_correction_virial, exchange_singular_mesh_sum, &
              finish_exchange_derivatives
+
+   ! exchange of the pair densities with a steep AO function (all-electron basis sets)
+   PUBLIC :: add_sigma_x_of_steep_functions, compensation_potential_adjoint, &
+             coulomb_of_ri_functions_and_compensation_gaussians, &
+             coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
+             steep_exchange_type, zero_K_factor_of_second_moment
 
    ! forces and stress from the derivatives of an energy
    PUBLIC :: forces_stress_from_ao_values, forces_stress_from_fit_coefficients, &

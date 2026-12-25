@@ -80,10 +80,12 @@ CONTAINS
 !> \param basis_set_AO AO basis sets of the kinds, allocated here
 !> \param basis_set_RI RI basis sets of the kinds, allocated here
 !> \param ri_rs RI-RS settings; cell, atoms, basis sets, ranks and output unit on exit
+!> \param basis_set_AO_valence all-electron basis sets: diffuse parts of the AOs, which ri_rs gets
+!>        in place of basis_set_AO
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_rs_basis_and_parallel_environment(qs_env, ao_basis_type, ri_metric, eps_filter, &
                                                        basis_specific_rs_ao_ratio, basis_set_AO, &
-                                                       basis_set_RI, ri_rs)
+                                                       basis_set_RI, ri_rs, basis_set_AO_valence)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       CHARACTER(LEN=*), INTENT(IN)                       :: ao_basis_type
       TYPE(coulomb_operator_type), INTENT(IN)            :: ri_metric
@@ -91,8 +93,11 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: basis_specific_rs_ao_ratio
       TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_AO, basis_set_RI
       TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
+      TYPE(gto_basis_set_p_type), DIMENSION(:), &
+         INTENT(IN), OPTIONAL, TARGET                    :: basis_set_AO_valence
 
       INTEGER                                            :: ikind, nkind, unit_nr
+      TYPE(gto_basis_set_p_type), DIMENSION(:), POINTER  :: basis_set_on_grid
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(qs_kind_type), DIMENSION(:), POINTER          :: qs_kind_set
 
@@ -111,7 +116,9 @@ CONTAINS
          ! radii of the RI functions for the screening of the RI integrals
          CALL init_interaction_radii_orb_basis(basis_set_RI(ikind)%gto_basis_set, eps_filter)
       END DO
-      CALL ri_rs_set_basis_and_parallel_environment(ri_rs, para_env, unit_nr, basis_set_AO, &
+      basis_set_on_grid => basis_set_AO
+      IF (PRESENT(basis_set_AO_valence)) basis_set_on_grid => basis_set_AO_valence
+      CALL ri_rs_set_basis_and_parallel_environment(ri_rs, para_env, unit_nr, basis_set_on_grid, &
                                                     basis_set_RI, ri_metric, &
                                                     basis_specific_rs_ao_ratio)
 

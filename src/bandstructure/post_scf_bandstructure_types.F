@@ -49,7 +49,8 @@ MODULE post_scf_bandstructure_types
    USE physcon,                         ONLY: evolt
    USE qs_tensors_types,                ONLY: neighbor_list_3c_type
    USE ri_rs_kp_types,                  ONLY: ri_rs_kp_release,&
-                                              ri_rs_kp_type
+                                              ri_rs_kp_type,&
+                                              steep_exchange_type
    USE ri_rs_types,                     ONLY: ri_rs_env,&
                                               ri_rs_release
    USE time_frequency_grids,            ONLY: time_frequency_grid_release,&
@@ -157,6 +158,9 @@ MODULE post_scf_bandstructure_types
 
       ! Fit coefficients and RI matrices of RI-RS with k-points
       TYPE(ri_rs_kp_type), POINTER                    :: ri_rs_kp => NULL()
+
+      ! All-electron GW and RPA with k-points: references for the exchange of the steep functions
+      TYPE(steep_exchange_type)                       :: steep_exchange
 
       ! Eigenvalue self-consistency settings
       INTEGER                                         :: evgw0_n_iter = 1
@@ -456,6 +460,10 @@ MODULE post_scf_bandstructure_types
       ! by
       ! least squares (zero rows for the core functions), used by χ, W and Σᶜ
       TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_coeff_kp_valence
+      ! forces of RPA with steep AO functions, k mesh of the SCF: overlap Sᵛᵛ_μν(k) of the diffuse
+      ! parts v_μ and Sᵛᵠ(k) C(k), the overlap ⟨v_μ|ψ_n(k)⟩ with the orbitals (k, spin)
+      TYPE(cp_cfm_type), DIMENSION(:), ALLOCATABLE      :: cfm_s_valence_kp
+      TYPE(cp_cfm_type), DIMENSION(:, :), ALLOCATABLE   :: cfm_mo_overlap_valence_kp
       TYPE(cp_fm_type), DIMENSION(:), ALLOCATABLE       :: fm_G_S, &
                                                            fm_Sigma_x_R
       TYPE(cp_fm_type), DIMENSION(:, :), ALLOCATABLE    :: fm_chi_R_t, &
@@ -597,6 +605,8 @@ CONTAINS
       CALL safe_cfm_destroy_2d(bs_env%cfm_ks_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp)
       CALL safe_cfm_destroy_2d(bs_env%cfm_mo_coeff_kp_valence)
+      CALL safe_cfm_destroy_1d(bs_env%cfm_s_valence_kp)
+      CALL safe_cfm_destroy_2d(bs_env%cfm_mo_overlap_valence_kp)
 
       CALL ri_rs_release(bs_env%ri_rs)
       CALL ri_rs_kp_release(bs_env%ri_rs_kp)

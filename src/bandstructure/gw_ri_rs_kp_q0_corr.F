@@ -55,6 +55,9 @@ MODULE gw_ri_rs_kp_q0_corr
                                               gwkp_type
    USE input_constants,                 ONLY: do_potential_short,&
                                               do_potential_truncated
+   USE input_section_types,             ONLY: section_vals_get,&
+                                              section_vals_get_subs_vals,&
+                                              section_vals_type
    USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: dp,&
                                               int_8
@@ -99,10 +102,10 @@ MODULE gw_ri_rs_kp_q0_corr
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE ri_rs_api,                       ONLY: &
         X_ll_fft_type, budget_after_reserve, cells_of_k_mesh, charges_of_ri_functions, &
-        complex_bytes, eps_equal_image_length, find_shortest_images, index_of_cell_of_k_mesh, &
-        ll_indices, local_complex_power, mo_coefficients_of_rank, real_bytes, &
-        regularized_inverse_eigenvalues, regularized_metric_inverse, ri_2c_integrals_cells_to_q, &
-        ri_2c_integrals_of_all_cells, rows_of_rank, supercell_lattice_vectors
+        complex_bytes, eps_equal_image_length, index_of_cell_of_k_mesh, ll_indices, &
+        local_complex_power, mo_coefficients_of_rank, real_bytes, regularized_inverse_eigenvalues, &
+        regularized_metric_inverse, ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells, &
+        rows_of_rank, supercell_images_of_cell
    USE util,                            ONLY: sort
 #include "../base/base_uses.f90"
 
@@ -113,7 +116,7 @@ MODULE gw_ri_rs_kp_q0_corr
 
    PUBLIC :: add_gamma_corr_ll, gamma_point_correction, prepare_ri_rs_gamma_correction, &
              gamma_value_from_shell_average, q_mesh_and_gamma_shell_weights, &
-             singular_head_cell_coefficients, ri_metric_head_zero, supercell_images_of_cell
+             singular_head_cell_coefficients, ri_metric_head_zero
 
    INTEGER, PARAMETER :: gamma_reduce_elements = INT(32.0_dp*1024.0_dp**2/complex_bytes)
    ! smallest and largest number of sub-cubes along an edge of a cube of the adaptive k mesh of the
@@ -311,13 +314,14 @@ CONTAINS
       INTEGER                                            :: first_row, handle, i, j_w, n_grid, t
       INTEGER, ALLOCATABLE                               :: metric_cells(:, :)
       INTEGER, DIMENSION(2)                              :: first_empty, last_occupied
-      LOGICAL                                            :: is_slab
+      LOGICAL                                            :: exact_exchange_in_scf, is_slab
       REAL(KIND=dp)                                      :: drude(3, 3), pi_trace_gw_k_mesh, &
                                                             slab_b(3, 2), thomas_fermi_k2, volume
       REAL(KIND=dp), ALLOCATABLE                         :: free_carrier_screening(:), q_mesh(:, :), &
                                                             response_tensor(:, :, :), &
                                                             shell_weights(:)
       TYPE(cp_fm_type), ALLOCATABLE                      :: fm_metric(:)
+      TYPE(section_vals_type), POINTER                   :: hf_section
 
       CALL timeset(routineN, handle)
 
@@ -358,13 +362,18 @@ CONTAINS
 
       ! Γ-correction matrix elements in the actual SCF MO gauge.  q_x cancels analytically against
       ! the 1/q and 1/q² factors, so q_x=1 is used after the limit has been taken.
+      ! Exact exchange of the SCF is known only at the k points of the SCF, so H(k) of the dense k
+      ! mesh of all-electron GW cannot be calculated from its images then.
+      hf_section => section_vals_get_subs_vals(qs_env%input, "DFT%XC%HF")
+      CALL section_vals_get(hf_section, explicit=exact_exchange_in_scf)
       ! All-electron GW: the transition moments need the eigenvectors of H(k); the orbitals
       ! projected onto the valence basis are none (∂H/∂k of the hard functions does not cancel).
       CALL gw_gamma_transition_moments(bs_env, gwkp_env, bs_env%kpoints_G, &
                                        bs_env%cfm_mo_coeff_kp(1:bs_env%kpoints_G%nkp, :), &
                                        gwkp_env%eigenvalues_G, last_occupied(1:bs_env%n_spin), &
                                        first_empty(1:bs_env%n_spin), volume, dipole, &
-                                       intraband_head, thomas_fermi_k2, drude, dense_head)
+                                       intraband_head, thomas_fermi_k2, drude, dense_head, &
+                                       .NOT. exact_exchange_in_scf)
       ! k² in 3D, κ = k²/2 in 2D (volume is the area of a slab), at ω = 0 only
       ALLOCATE (free_carrier_screening(bs_env%num_time_freq_points), SOURCE=0.0_dp)
       WHERE (bs_env%time_frequency_grid%frequency == 0.0_dp) &
@@ -1205,7 +1214,7 @@ CONTAINS
       q_max = SQRT(gaussian_cutoff/alpha)
       ALLOCATE (coefficients(SIZE(cells, 2)), SOURCE=z_zero)
       DO icell = bs_env%para_env%mepos + 1, SIZE(cells, 2), bs_env%para_env%num_pe
-         CALL supercell_images_of_cell(bs_env, mesh%nkp_grid, cells(:, icell), cell_images, &
+         CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, mesh%nkp_grid, cells(:, icell), cell_images, &
                                        cell_image_weight)
          distance = NORM2(cell_images(:, 1))
          IF (is_slab) THEN
@@ -1463,7 +1472,7 @@ CONTAINS
          ALLOCATE (zone_integral%wing_cartesian, SOURCE=model%wing_cartesian)
       ELSE
          DO i_cell = bs_env%para_env%mepos + 1, n_cells, bs_env%para_env%num_pe
-            CALL supercell_images_of_cell(bs_env, bs_env%nkp_grid_chi_eps_W_orig, &
+            CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%nkp_grid_chi_eps_W_orig, &
                                           cells(:, i_cell), &
                                           cell_images, cell_image_weight)
             DO i_cell_image = 1, SIZE(cell_images, 2)
@@ -1712,7 +1721,7 @@ CONTAINS
          !$OMP DO
          DO i_local = 1, n_local
             i_cell = bs_env%para_env%mepos + 1 + (i_local - 1)*bs_env%para_env%num_pe
-            CALL supercell_images_of_cell(bs_env, bs_env%kpoints_sigma_mesh%nkp_grid, &
+            CALL supercell_images_of_cell(bs_env%hmat, bs_env%periodic, bs_env%kpoints_sigma_mesh%nkp_grid, &
                                           cells(:, i_cell), &
                                           cell_images, cell_image_weight)
             phase_of_cell(:, i_local) = z_zero
@@ -1750,45 +1759,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE slab_zone_integral_of_model
-
-! **************************************************************************************************
-!> \brief Cartesian lattice vectors at which the zone integral of the Γ correction is taken for a
-!> cell R of the Born-von Karman supercell of the k mesh. The mesh sum and G(R) are periodic in the
-!> supercell, the zone integral is not. The cell is represented by its shortest images
-!> R + N L, which lie in the Wigner-Seitz supercell; cells on its boundary (always on even meshes)
-!> share their weight equally among all shortest images, so the correction keeps the point
-!> symmetry of the crystal and does not depend on the choice of the cell vectors.
-!> \param bs_env ...
-!> \param nkp_grid size of the k mesh
-!> \param cell integer lattice vector R of the cell
-!> \param cell_images Cartesian R + N L of the images
-!> \param cell_image_weight share of each image in the cell
-! **************************************************************************************************
-   SUBROUTINE supercell_images_of_cell(bs_env, nkp_grid, cell, cell_images, cell_image_weight)
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      INTEGER, INTENT(IN)                                :: nkp_grid(3), cell(3)
-      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_images(:, :)
-      REAL(KIND=dp), INTENT(OUT)                         :: cell_image_weight
-
-      INTEGER                                            :: i_dim
-      INTEGER, ALLOCATABLE                               :: image_cells(:, :)
-      LOGICAL, ALLOCATABLE                               :: is_shortest(:)
-      REAL(KIND=dp)                                      :: inscribed_radius, r(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: image_vectors(:, :)
-
-      r(:) = MATMUL(bs_env%hmat, REAL(cell, dp))
-      CALL supercell_lattice_vectors(nkp_grid, bs_env%hmat, bs_env%periodic, NORM2(r), &
-                                     image_cells, &
-                                     image_vectors, inscribed_radius)
-      ALLOCATE (is_shortest(SIZE(image_vectors, 2)))
-      CALL find_shortest_images(-r, image_vectors, is_shortest)
-      ALLOCATE (cell_images(3, COUNT(is_shortest)))
-      DO i_dim = 1, 3
-         cell_images(i_dim, :) = r(i_dim) + PACK(image_vectors(i_dim, :), is_shortest)
-      END DO
-      cell_image_weight = 1.0_dp/REAL(COUNT(is_shortest), dp)
-      DEALLOCATE (image_cells, image_vectors, is_shortest)
-   END SUBROUTINE supercell_images_of_cell
 
 ! **************************************************************************************************
 !> \brief Transform cached response and solve (I+F^H Z^H B Z F) X = F^H Z^H E.
@@ -2700,10 +2670,12 @@ CONTAINS
 !> \param drude D = s/V Σ_k Σ_n (-∂f_nk/∂ε) v v^T on the adaptive k mesh, zero for slabs and at T = 0
 !> \param dense_head head P_cd(τ) of χ(q → 0) from a dense k mesh, allocated for all-electron GW of 3D
 !>        systems at T = 0 only
+!> \param interpolate_H_k whether H(k) can be calculated at any k point from its images H(R)
 ! **************************************************************************************************
    SUBROUTINE gw_gamma_transition_moments(bs_env, gwkp_env, kpoints, mo_coeff, eigenvalues, &
                                           last_occupied, first_empty, volume, dipole, &
-                                          intraband_head, thomas_fermi_k2, drude, dense_head)
+                                          intraband_head, thomas_fermi_k2, drude, dense_head, &
+                                          interpolate_H_k)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(INOUT)                     :: gwkp_env
       TYPE(kpoint_type), INTENT(IN), POINTER             :: kpoints
@@ -2718,6 +2690,7 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT)                         :: thomas_fermi_k2, drude(3, 3)
       COMPLEX(KIND=dp), ALLOCATABLE, &
          DIMENSION(:, :, :), INTENT(OUT)                 :: dense_head
+      LOGICAL, INTENT(IN)                                :: interpolate_H_k
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'gw_gamma_transition_moments'
 
@@ -2879,8 +2852,8 @@ CONTAINS
          END DO
          thomas_fermi_k2 = fourpi*bs_env%spin_degeneracy*thomas_fermi_k2/volume
       END IF
-      IF (ALLOCATED(bs_env%cfm_mo_coeff_kp_valence) .AND. ALL(periodic == 1) .AND. &
-          bs_env%temperature == 0.0_dp) THEN
+      IF (interpolate_H_k .AND. ALLOCATED(bs_env%cfm_mo_coeff_kp_valence) .AND. &
+          ALL(periodic == 1) .AND. bs_env%temperature == 0.0_dp) THEN
          CALL dense_k_mesh_chi_head(bs_env, s_cols, h_cols, d_cols, index_to_cell, cell_cartesian, &
                                     n_ao, dense_head)
       END IF

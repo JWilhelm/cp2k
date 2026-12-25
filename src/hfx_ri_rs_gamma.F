@@ -568,6 +568,10 @@ CONTAINS
       CALL grid_and_auto_ri_from_first_geometry(first_geometry, ri_rs_hfx%ri_rs, &
                                                 ri_rs_hfx%auto_ri, restart_file_name, &
                                                 forces_in_this_geometry, particle_set, para_env)
+      CALL section_vals_val_get(ri_rs_section, "SEPARATE_CORE_VALENCE_BASIS", explicit=explicit)
+      IF (explicit) CALL cp_abort(__LOCATION__, &
+                                  "DFT%XC%HF%RI_RS%SEPARATE_CORE_VALENCE_BASIS is implemented "// &
+                                  "only with DFT%KPOINTS; remove it")
 
       CALL section_vals_val_get(ri_rs_section, "EPS_FILTER", r_val=ri_rs_hfx%ri_rs%eps_filter)
       CALL section_vals_val_get(ri_rs_section, "REGULARIZATION_RI", &
