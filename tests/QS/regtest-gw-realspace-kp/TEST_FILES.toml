@@ -88,9 +88,9 @@
 ]
 # k mesh of one point: the Γ-point model enters with its regular part at q = 0
 "24_RIRS_G0W0_PBE_periodic_H2_k1.inp"                 = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.952},
-  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 25.036},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 35.988}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.958},
+  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 25.043},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 36.001}
 ]
 # All-electron LiH with the Li 1s band as frozen core (GW%FROZEN_CORE_BELOW_VBM): the steep Li function is a core
 # function (GW%SEPARATE_CORE_VALENCE_BASIS); its exchange terms are integrated on the atom, not on the RI-RS grid; the

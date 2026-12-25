@@ -100,7 +100,7 @@ CONTAINS
       ri_rs_kp%n_q_chi_W = ri_rs_kp%n_q
       IF (PRESENT(q_only_coulomb)) ri_rs_kp%n_q = ri_rs_kp%n_q + SIZE(q_only_coulomb, 2)
       IF (ri_rs_kp%n_q > nkp) THEN
-         CPASSERT(.NOT. PRESENT(qpoints))
+         CPASSERT(ASSOCIATED(ri_rs_kp%qpoints, kpoints))
          NULLIFY (ri_rs_kp%qpoints)
          CALL kpoint_create(ri_rs_kp%qpoints)
          ri_rs_kp%owns_qpoints = .TRUE.

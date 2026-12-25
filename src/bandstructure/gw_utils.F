@@ -175,6 +175,7 @@ MODULE gw_utils
                                               distribution_3d_type,&
                                               neighbor_list_3c_type
    USE ri_rs_api,                       ONLY: build_3c_integral_block,&
+                                              full_k_mesh_of_scf,&
                                               local_complex_power,&
                                               min_screening_exponent,&
                                               read_ri_rs_input,&
@@ -1947,6 +1948,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'setup_kpoints_chi_eps_W'
 
+      TYPE(kpoint_type), POINTER                         :: gamma_centred_mesh
+
       INTEGER                                            :: handle, i_dim, nkp, nkp_extra, nkp_orig, &
                                                             u
       INTEGER, DIMENSION(3)                              :: nkp_grid, nkp_grid_extra, periodic
@@ -2033,7 +2036,13 @@ CONTAINS
       ALLOCATE (kpoints_chi_eps_W%xkp(3, nkp), kpoints_chi_eps_W%wkp(nkp))
 
       IF (bs_env%gw_implementation == ri_rs_kp) THEN
-         kpoints_chi_eps_W%xkp = bs_env%kpoints_scf_desymm%xkp(1:3, :)
+         IF (bs_env%do_ri_rs_rpa) THEN
+            CALL full_k_mesh_of_scf(bs_env%kpoints_scf_desymm, gamma_centred_mesh, gamma_centred=.TRUE.)
+            kpoints_chi_eps_W%xkp = gamma_centred_mesh%xkp
+            CALL kpoint_release(gamma_centred_mesh)
+         ELSE
+            kpoints_chi_eps_W%xkp = bs_env%kpoints_scf_desymm%xkp(1:3, :)
+         END IF
       ELSE
          CALL compute_xkp(kpoints_chi_eps_W%xkp, 1, nkp_orig, nkp_grid)
          CALL compute_xkp(kpoints_chi_eps_W%xkp, nkp_orig + 1, nkp, nkp_grid_extra)

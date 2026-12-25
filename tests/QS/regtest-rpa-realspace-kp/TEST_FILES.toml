@@ -1,4 +1,4 @@
-# RI-RS RPA total energy with k-points: even mesh without and odd mesh with q = 0.
+# RI-RS RPA total energy with k-points: even and odd mesh.
 # E^EXX on even meshes needs at least 4 k points per direction.
 "01_RIRS_RPA_PBE_periodic_H2.inp"                     = [
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8336026745},
@@ -13,7 +13,7 @@
 # All-electron GAPW with a tabulated RI-RS grid, analytic d_lP, and an AO set with l_min = 1.
 "03_RIRS_RPA_PBE_periodic_H2_all_electron.inp"        = [
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.6503690208},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0661220195}
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0668990805}
 ]
 # AUTO_RI with a requested RI size that cuts the threefold degenerate p multiplet of He on a
 # cubic site: the whole multiplet is kept (4 instead of 3 RI functions), which changes E_c.
@@ -51,7 +51,7 @@
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8339332567},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0471283543}
 ]
-# Slab (PERIODIC XY, hexagonal cell) on an even mesh, where q = 0 is not a mesh point; odd meshes and the wire are in
+# Slab (PERIODIC XY, hexagonal cell) on an even mesh; odd meshes and the wire are in
 # regtest-rpa-realspace-kp-forces.
 "10_RIRS_RPA_PBE_slab_H2_even_k.inp"                  = [
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.831965872},
@@ -68,5 +68,11 @@
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8334282598},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.047081601},
   {matcher = "M011", tol = 1e-5, ref = -0.9379024172}
+]
+# all-electron LiH on an even mesh without the Γ-point: same energies as with forces
+# (regtest-rpa-realspace-kp-forces, 11)
+"12_RIRS_RPA_PBE_LiH_all_electron_even_k.inp"         = [
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3981025302},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590617473}
 ]
 #EOF
