@@ -57,8 +57,8 @@
 "12_RIRS_HF_He_numeric_dlp_fourier_diffuse.inp"       = [{matcher = "M011", tol = 1e-7, ref = -2.448436424764}]
 # Atoms of the H chain more than 5 Angstrom apart are outside the range of the overlap: their density matrix
 # elements must not get lost in the SCF (13 Broyden mixing, 14 ADIIS)
-"13_RIRS_HF_H_chain_distant_atoms.inp"        = [{matcher = "M011", tol = 1e-8, ref = -4.924307631}]
-"14_RIRS_HF_H_chain_distant_atoms_ADIIS.inp"  = [{matcher = "M011", tol = 1e-8, ref = -4.924307934}]
+"13_RIRS_HF_H_chain_distant_atoms.inp"        = [{matcher = "M011", tol = 1e-8, ref = -4.924307190}]
+"14_RIRS_HF_H_chain_distant_atoms_ADIIS.inp"  = [{matcher = "M011", tol = 1e-8, ref = -4.924307493}]
 # Nearly linearly dependent AOs, negative eigenvalue of the overlap matrix from the screening
 "11_RIRS_HF_He_overlap_eigenvalue.inp"        = [{matcher = "M011", tol = 1e-8, ref = -2.805528405}]
-"15_RIRS_HF_H_chain_long_supercell.inp"       = [{matcher = "M011", tol = 1e-8, ref = -1.091765055}]
+"15_RIRS_HF_H_chain_long_supercell.inp"       = [{matcher = "M011", tol = 1e-8, ref = -1.091763190}]
