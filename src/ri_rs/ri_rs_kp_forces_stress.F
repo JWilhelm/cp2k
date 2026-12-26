@@ -51,9 +51,11 @@ MODULE ri_rs_kp_forces_stress
    USE ri_rs_kp_compute_d_lP_numeric,        ONLY: compute_d_lP_cutoffs,&
                                                    d_lP_integration_accuracy,&
                                                    write_ri_rs_progress
-   USE ri_rs_kp_forces_stress_fft,           ONLY: forces_stress_from_d_lP_fft
+   USE ri_rs_kp_forces_stress_fft,           ONLY: add_virial,&
+                                                   forces_stress_from_d_lP_fft
    USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
-   USE ri_rs_kp_orbitals_on_grid,            ONLY: ao_image_values_on_grid
+   USE ri_rs_kp_orbitals_on_grid,            ONLY: ao_image_values_on_grid,&
+                                                   image_position
    USE ri_rs_kp_types,                       ONLY: analytic_pair_type,&
                                                    pair_slot_type,&
                                                    ri_rs_kp_type,&
@@ -600,26 +602,6 @@ CONTAINS
    END SUBROUTINE two_centre_derivative_of_atom_pair
 
 ! **************************************************************************************************
-!> \brief virial -= term ⊗ separation: -dE/dε of a force term along the relative position of its
-!>        centres.
-!> \param virial -dE/dε, indexed (Cartesian direction of the term, Cartesian direction of the
-!>        separation)
-!> \param term dE/dR of the first centre, its negative acting on the second centre
-!> \param separation position of the first centre minus the position of the second centre [bohr]
-! **************************************************************************************************
-   PURE SUBROUTINE add_virial(virial, term, separation)
-      REAL(KIND=dp), INTENT(INOUT)                       :: virial(3, 3)
-      REAL(KIND=dp), INTENT(IN)                          :: term(3), separation(3)
-
-      INTEGER                                            :: i
-
-      DO i = 1, 3
-         virial(:, i) = virial(:, i) - term(:)*separation(i)
-      END DO
-
-   END SUBROUTINE add_virial
-
-! **************************************************************************************************
 !> \brief Position of the atom a grid point moves with under strain, r_l minus its fixed offset.
 !> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
 !> \param l index of the RI-RS grid point
@@ -633,23 +615,6 @@ CONTAINS
       position(:) = ri_rs_kp%ri_rs%grid_points(:, l) - ri_rs_kp%ri_rs%grid_point_offset(:, l)
 
    END FUNCTION grid_atom_position
-
-! **************************************************************************************************
-!> \brief Position of atom a in image cell R, as in ao_image_values_on_grid and the integral blocks.
-!> \param ri_rs_kp RI-RS k-point data: basis sets, cell, k mesh, RI-RS grid (ri_rs) and para_env
-!> \param a index of the atom
-!> \param cell integer cell vector R
-!> \return position of the atom wrapped into the cell plus the lattice vector of R [bohr]
-! **************************************************************************************************
-   FUNCTION image_position(ri_rs_kp, a, cell) RESULT(position)
-      TYPE(ri_rs_kp_type), INTENT(IN)                    :: ri_rs_kp
-      INTEGER, INTENT(IN)                                :: a, cell(3)
-      REAL(KIND=dp)                                      :: position(3)
-
-      position(:) = pbc(ri_rs_kp%ri_rs%particle_set(a)%r, ri_rs_kp%ri_rs%cell) + &
-                    MATMUL(ri_rs_kp%ri_rs%cell%hmat, REAL(cell, dp))
-
-   END FUNCTION image_position
 
 ! **************************************************************************************************
 !> \brief lattice(:, :, c) = Re Σ_q w_q values(q)* p(q, T_c), summed over all ranks, with the

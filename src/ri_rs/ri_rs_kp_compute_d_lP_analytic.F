@@ -70,7 +70,8 @@ MODULE ri_rs_kp_compute_d_lP_analytic
                                               three_centre_integrals_of_atom_triple,&
                                               three_centre_workspace_create,&
                                               three_centre_workspace_release
-   USE ri_rs_types,                     ONLY: rows_of_rank,&
+   USE ri_rs_types,                     ONLY: ri_rs_ao_radius,&
+                                              rows_of_rank,&
                                               three_centre_context_type,&
                                               three_centre_workspace_type
    USE spglib_f08,                      ONLY: spg_get_major_version
@@ -159,20 +160,18 @@ CONTAINS
 !> \param grid_points ...
 !> \param cells_R_d_lP Integer cell vectors T of d_lP^T, indexed (3,T).
 !> \param d_lP_R d_lP indexed by local point l, RI function P and stored translation slot of map.
-!> \param qpoints Must hold the single point q = 0.
 !> \param charge_lq Q_l at q = 0.
 !> \param map Translation storage: signed slot s(T) slot(T) of every cell T and the separate Γ-point sum.
 !> \param map_of_quadrature Translation storage of d_lP on the uniform grid, for the estimate of its time.
 !> \param budget_GB Per-rank budget after the RI-RS reserve, negative if unknown.
 !> \param computed False if AUTO selects the uniform grid.
 ! **************************************************************************************************
-   SUBROUTINE compute_d_lP_R_analytic(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, qpoints, &
+   SUBROUTINE compute_d_lP_R_analytic(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, &
                                       charge_lq, map, map_of_quadrature, budget_GB, computed)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       REAL(dp), INTENT(IN)                               :: grid_points(:, :)
       INTEGER, INTENT(IN)                                :: cells_R_d_lP(:, :)
       REAL(dp), ALLOCATABLE, INTENT(OUT)                 :: d_lP_R(:, :, :)
-      REAL(dp), INTENT(IN)                               :: qpoints(:, :)
       COMPLEX(dp), ALLOCATABLE, INTENT(OUT)              :: charge_lq(:, :)
       TYPE(ri_rs_translation_map_type), INTENT(IN)       :: map, map_of_quadrature
       REAL(dp), INTENT(IN)                               :: budget_GB
@@ -232,8 +231,6 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       start_time = m_walltime()
-      CPASSERT(SIZE(qpoints, 2) == 1)
-      CPASSERT(ALL(qpoints == 0.0_dp))
       n_l = ri_rs_kp%ri_rs%n_grid_points
       n_RI = ri_rs_kp%n_RI
       n_T = SIZE(cells_R_d_lP, 2)
@@ -2204,8 +2201,7 @@ CONTAINS
       ! AO cutoff sphere of every atom; CUTOFF_RADIUS_RL_AO replaces the automatic radius
       ALLOCATE (ao_radius(ri_rs_kp%ri_rs%n_atom), position(3, ri_rs_kp%ri_rs%n_atom))
       DO a = 1, ri_rs_kp%ri_rs%n_atom
-         ao_radius(a) = ri_rs_kp%ri_rs%radius_ao_per_atom(a)
-         IF (ri_rs_kp%ri_rs%cutoff_radius_ri_ao > 0.0_dp) ao_radius(a) = ri_rs_kp%ri_rs%cutoff_radius_ri_ao
+         ao_radius(a) = ri_rs_ao_radius(ri_rs_kp%ri_rs, a)
          position(:, a) = pbc(ri_rs_kp%ri_rs%particle_set(a)%r, ri_rs_kp%ri_rs%cell)
       END DO
 
