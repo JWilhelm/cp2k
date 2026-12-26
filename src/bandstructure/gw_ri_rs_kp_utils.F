@@ -76,12 +76,13 @@ MODULE gw_ri_rs_kp_utils
         compute_K_q_from_metric_and_coulomb, compute_metric_inverse_at_q_zero, &
         coulomb_matrix_from_K_q, coulomb_of_ri_functions_and_compensation_gaussians, &
         coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
-        hermitian_columns_from_real, image_weights_of_ll, index_of_cell_of_k_mesh, library_bytes, &
-        ll_batch_cols, ll_images_at_k_points, ll_images_batch, mesh_points_in_exchange_order, &
-        mo_coefficients_of_rank, neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, &
-        project_ri_matrix_to_X_ll, real_bytes, regularized_inverse_eigenvalues, &
-        ri_columns_per_batch, ri_matrix_of_q_type, ri_rs_kp_create, ri_rs_kp_release, &
-        similarity_transform, unpack_ll_columns, write_ri_rs_progress
+        hermitian_columns_from_real, index_of_cell_of_k_mesh, library_bytes, ll_batch_cols, &
+        ll_images_at_k_points, ll_images_batch, max_number_of_nearest_cells, &
+        mesh_points_in_exchange_order, mo_coefficients_of_rank, neutralise_fitted_ll_charge, &
+        project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, real_bytes, &
+        regularized_inverse_eigenvalues, ri_columns_per_batch, ri_matrix_of_q_type, &
+        ri_rs_kp_create, ri_rs_kp_release, similarity_transform, unpack_ll_columns, &
+        write_ri_rs_progress
 
 !$ USE omp_lib, ONLY: omp_get_max_threads, omp_get_thread_num
 #include "../base/base_uses.f90"
@@ -550,7 +551,8 @@ CONTAINS
       n_offmesh = COUNT(gwkp_env%sigma_projection%mesh_index == 0)
       ! G and Σ on the mesh of kpoints_sigma_mesh
       n_k_sigma = bs_env%kpoints_sigma_mesh%nkp
-      n_images = PRODUCT(bs_env%kpoints_sigma_mesh%nkp_grid + 2)
+      n_images = 0
+      IF (n_offmesh > 0) n_images = max_number_of_nearest_cells(bs_env%hmat, bs_env%periodic, bs_env%kpoints_sigma_mesh%nkp_grid)
       CALL mp_mem_avail_per_rank_GB(bs_env%para_env, available_GB)
       CALL bs_env%para_env%min(available_GB)
       input_bytes = complex_bytes*REAL(SIZE(bs_env%ri_rs_kp%Z_lP_q, KIND=int_8), dp) + &
@@ -949,7 +951,7 @@ CONTAINS
                                  .FALSE., needed_q, forward_on_q_mesh=.TRUE.)
          ELSE
             CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, chi_env, fft_stencil_work, &
-                                 .FALSE., needed_q, k_mesh=bs_env%kpoints_G)
+                                 .FALSE., needed_q, k_mesh=bs_env%kpoints_G, nearest_cells=.TRUE.)
          END IF
          CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_stencil_work, bs_env%gwkp_env%eigenvalues_G(:, :, 1), &
                                                  band_weights_follow_eigenvalues(bs_env))
@@ -1541,11 +1543,12 @@ CONTAINS
       DO i_batch = 1, n_ll_batches
          CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, bs_env%para_env, &
                               fft_V, .FALSE., index_of_minus_q=bs_env%ri_rs_kp%index_of_minus_q, &
-                              inverse_on_q_mesh=.TRUE.)
+                              inverse_on_q_mesh=.TRUE., nearest_cells=.NOT. bs_env%do_ri_rs_rpa)
          fft_G => fft_V
          IF (refined_mesh) THEN
             CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, bs_env%para_env, &
-                                 fft_refined, .FALSE., k_mesh=bs_env%kpoints_sigma_mesh)
+                                 fft_refined, .FALSE., k_mesh=bs_env%kpoints_sigma_mesh, &
+                                 nearest_cells=.NOT. bs_env%do_ri_rs_rpa)
             fft_G => fft_refined
          END IF
          ALLOCATE (V_grid_k(fft_V%n_ll, 1, bs_env%nkp_scf_desymm))
@@ -1765,11 +1768,13 @@ CONTAINS
       DO i_batch = 1, n_ll_batches
          CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, gwkp_env%group_env, &
                               fft_W, .TRUE., &
-                              index_of_minus_q=bs_env%ri_rs_kp%index_of_minus_q(:bs_env%ri_rs_kp%n_q_chi_W))
+                              index_of_minus_q=bs_env%ri_rs_kp%index_of_minus_q(:bs_env%ri_rs_kp%n_q_chi_W), &
+                              nearest_cells=.TRUE.)
          fft_G => fft_W
          IF (refined_mesh) THEN
             CALL X_ll_fft_create(bs_env%ri_rs_kp, i_batch, n_ll_batches, gwkp_env%group_env, &
-                                 fft_refined, .TRUE., k_mesh=bs_env%kpoints_sigma_mesh)
+                                 fft_refined, .TRUE., k_mesh=bs_env%kpoints_sigma_mesh, &
+                                 nearest_cells=.TRUE.)
             fft_G => fft_refined
          END IF
          CALL G_ll_minus_k_from_conjugate_G_ll_k(fft_G, bs_env%gwkp_env%eigenvalues_G(:, :, 1), &
@@ -2358,11 +2363,6 @@ CONTAINS
          END DO
       END DO
       !$OMP END PARALLEL DO
-      ! The image geometry is common to Σx and every Σc time slice.
-      IF (ANY(plan%mesh_index == 0)) THEN
-         CALL image_weights_of_ll(bs_env%ri_rs_kp, env, plan%first_image, plan%last_image, &
-                                  plan%image_weights, k_mesh=bs_env%kpoints_sigma_mesh)
-      END IF
       CALL timestop(handle)
    END SUBROUTINE prepare_sigma_projection
 
@@ -2579,21 +2579,16 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Σ_ll′(k) = Σ_R exp(2πik·R) Σ_ll′(R) at the band k points of one projection round.
-!> Native k points are copied from the mesh transform. Elsewhere every (r_l, r_l') sums its images
-!> R = s+c around the lattice shift s nearest to H⁻¹(r_l-r_l′), weighted by image_weight in
-!> each direction; on the native mesh this is the (r_l, r_l')-centered lattice FFT. The two images
-!> on the supercell boundary share (1+cos(2πk₀N))/2 for the mesh offset k₀: on a Γ-centered mesh
-!> they are equivalent, on a half-shifted mesh G and W are antiperiodic there and the images
-!> cancel. All (r_l, r_l') share the phases exp(2πik·c), so batches of (r_l, r_l') are summed by two
-!> real GEMMs.
+!> k points of the mesh are copied from the mesh transform. Elsewhere every (r_l, r_l') uses
+!> Σ_ll′(R) at the cells R with the shortest distance |r_l - r_l' - R| (ll_images_at_k_points).
 !> \param bs_env ...
 !> \param sigma_mesh ...
 !> \param sigma_R ...
 !> \param k_targets band k points in send-buffer order
-!> \param plan cached native indices, image range, and off-mesh phases
+!> \param plan mesh index of the band k points
 !> \param fft lattice images of the (l,l') of this ranks
 !> \param sigma_k ...
-!> \param apply_cutoff use the W distance cutoff on the same centered images as the native FFT
+!> \param apply_cutoff leave out images beyond the cutoff radius of W
 ! **************************************************************************************************
    SUBROUTINE band_self_energy(bs_env, sigma_mesh, sigma_R, k_targets, plan, fft, sigma_k, apply_cutoff)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
@@ -2629,10 +2624,9 @@ CONTAINS
       IF (apply_cutoff .AND. bs_env%ri_rs%cutoff_radius_v_w > 0.0_dp) THEN
          cutoff_squared = bs_env%ri_rs%cutoff_radius_v_w**2
       END IF
-      CALL ll_images_at_k_points(fft, sigma_R, bs_env%kpoints_sigma_mesh%nkp_grid, &
-                                 plan%first_image, plan%last_image, plan%image_weights, &
+      CALL ll_images_at_k_points(fft, sigma_R, bs_env%hmat, bs_env%periodic, &
                                  bs_env%kpoints_DOS%xkp(:, k_targets(offmesh_col(1:n_off))), &
-                                 sigma_k, offmesh_col(1:n_off), bs_env%hmat, cutoff_squared)
+                                 sigma_k, offmesh_col(1:n_off), cutoff_squared)
       DEALLOCATE (offmesh_col)
    END SUBROUTINE band_self_energy
 
@@ -3026,8 +3020,8 @@ CONTAINS
       INTEGER                                            :: n_batches
 
       INTEGER                                            :: k_batch, max_batches, n_batch_cols, &
-                                                            n_cells, n_grid, n_k, n_threads, &
-                                                            previous_batches
+                                                            n_cells, n_grid, n_images, n_k, &
+                                                            n_offmesh, n_threads, previous_batches
       INTEGER(KIND=int_8)                                :: n_ll_in_batch, n_ll_total
       REAL(KIND=dp)                                      :: available_GB, budget, ll_bytes, peak, &
                                                             previous_peak, stage_budget
@@ -3039,6 +3033,9 @@ CONTAINS
       n_k = bs_env%kpoints_sigma_mesh%nkp
       n_cells = PRODUCT(bs_env%kpoints_sigma_mesh%nkp_grid)
       n_ll_total = INT(n_grid, int_8)*(n_grid + 1)/2
+      n_offmesh = COUNT(gwkp_env%sigma_projection%mesh_index == 0)
+      n_images = 0
+      IF (n_offmesh > 0) n_images = max_number_of_nearest_cells(bs_env%hmat, bs_env%periodic, bs_env%kpoints_sigma_mesh%nkp_grid)
       ! Per (l,l') of this rank: G(k), V(q) or W(q), the FFT input, W(R) or V(R), Σ(R), stencil
       ! weights and lattice images; W(q) also at the points next to the Γ-point
       ll_bytes = complex_bytes*REAL(n_k + bs_env%ri_rs_kp%n_q, dp) + real_bytes* &
@@ -3066,9 +3063,8 @@ CONTAINS
               complex_bytes*REAL(n_batch_cols, dp)*REAL(bs_env%n_RI, dp)*REAL(MIN(SIZE(bs_env%ri_rs_kp%Z_lP_q, 3), k_batch), dp) + &
                 projection_workspace_bytes(n_grid, n_ll_in_batch, env%num_pe, bs_env%nkp_bs_and_DOS, &
                                            SUM(gwkp_env%sigma_projection%counts), &
-                                           COUNT(gwkp_env%sigma_projection%mesh_index == 0), &
-                                           PRODUCT(bs_env%kpoints_sigma_mesh%nkp_grid + 2), &
-                                           bs_env%n_ao, n_threads) + &
+                                           n_offmesh, &
+                                           n_images, bs_env%n_ao, n_threads) + &
                 complex_bytes*REAL(n_threads, dp)*REAL(n_grid, dp)*REAL(bs_env%n_ao + column_block_cols, dp) + &
                 complex_bytes*REAL(bs_env%n_RI, dp)*REAL(MAX(bs_env%n_RI, 64*n_threads), dp) + &
                 REAL(X_ll_fft_batch_bytes, dp) + library_bytes

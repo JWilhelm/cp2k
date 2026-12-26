@@ -99,7 +99,7 @@
 "25_RIRS_G0W0_PBE_LiH_all_electron_frozen_core.inp"   = [
   {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.910},
   {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.918},
-  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.047}
+  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.038}
 ]
 
 # Closed-shell H2Se on a 3x3x3 mesh. The thirteen pairs of opposite k-points share scalar
