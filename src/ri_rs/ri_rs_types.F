@@ -218,8 +218,10 @@ MODULE ri_rs_types
    END TYPE ao_values_of_grid_block_type
 
 ! **************************************************************************************************
-!> \brief Interaction W_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q for all grid points, columns l' distributed over
-!>        the ranks in blocks of points_per_block, and ϕ_μ(r_l) of every block of grid points l
+!> \brief Interaction W_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q of the grid points, columns l' distributed over
+!>        the ranks in blocks of points_per_block, and ϕ_μ(r_l) of every block of grid points l;
+!>        in a column block J only the row blocks J, ..., J + n_blocks/2 (cyclic) are used, the
+!>        others may be not set
 ! **************************************************************************************************
    TYPE interaction_on_grid_type
       INTEGER                                            :: points_per_block = 0

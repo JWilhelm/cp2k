@@ -859,9 +859,9 @@ CONTAINS
    END FUNCTION madelung_constant_3d
 
 ! **************************************************************************************************
-!> \brief W_l'l = Σ_PQ Z_l'P Ṽ_PQ Z_lQ with Ṽ = M⁺ V M⁺ for all grid points and ϕ_μ(r_l) of every
-!>        block of grid points, if not calculated before for this geometry and if they fit into the
-!>        free memory
+!> \brief Coulomb interaction of the RI-RS points, W_l'l = Σ_PQ Z_l'P Ṽ_PQ Z_lQ with Ṽ = M⁺ V M⁺
+!>        (blocks needed by density_matrix_times_interaction_times_ao_values), and ϕ_μ(r_l) of every
+!>        block of grid points, if not calculated before for this geometry and if they fit into memory
 !> \param ri_rs Z_lP and ϕ_μ(r_l)
 !> \param matrix_M_inverse M⁺
 !> \param matrix_VM V M⁺
@@ -876,8 +876,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'interaction_on_grid_points'
 
-      INTEGER                                            :: first, handle, I, mu, n, n_ao, n_grid, &
-                                                            n_RI, n_slab
+      INTEGER                                            :: col_range(2, 2), first, first_col, &
+                                                            handle, I, i_range, mu, n, n_ao, &
+                                                            n_blocks, n_col, n_grid, n_RI, n_slab
       REAL(KIND=dp)                                      :: free_GB, needed_bytes
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: phi
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env, blacs_env_columns
@@ -921,6 +922,7 @@ CONTAINS
 
       ! 2. W_l'l = Σ_P Z_l'P (Z Ṽ)_lP, slabs of rows l', with complete columns l on every rank
       interaction%points_per_block = n
+      n_blocks = (n_grid - 1)/n + 1
       CALL cp_blacs_env_create(blacs_env_columns, para_env, grid_2d=[1, para_env%num_pe])
       CALL cp_fm_struct_create(columns_struct, context=blacs_env_columns, nrow_global=n_grid, &
                                ncol_global=n_grid, ncol_block=n, square_blocks=.FALSE., &
@@ -931,9 +933,21 @@ CONTAINS
       CALL cp_fm_create(fm_slab, slab_struct)
       DO first = 1, n_grid, n_slab
          n = MIN(n_slab, n_grid - first + 1)
-         CALL parallel_gemm("N", "T", n, n_grid, n_RI, 1.0_dp, fm_Z, fm_ZV, 0.0_dp, fm_slab, &
-                            a_first_row=first)
-         CALL cp_fm_to_fm_submat_general(fm_slab, interaction%W, n, n_grid, 1, 1, first, 1, blacs_env)
+         ! density_matrix_times_interaction_times_ao_values uses in a column block J only the
+         ! row blocks J, ..., J + n_blocks/2 (block 1 follows the last block), so a slab of rows
+         ! needs its own columns and the n_blocks/2 blocks before them
+         first_col = first - n_blocks/2*interaction%points_per_block
+         col_range(:, 1) = [MAX(1, first_col), first + n - 1]
+         col_range(:, 2) = [MAX(first + n, first_col + n_blocks*interaction%points_per_block), n_grid]
+         DO i_range = 1, 2
+            first_col = col_range(1, i_range)
+            n_col = col_range(2, i_range) - first_col + 1
+            IF (n_col < 1) CYCLE
+            CALL parallel_gemm("N", "T", n, n_col, n_RI, 1.0_dp, fm_Z, fm_ZV, 0.0_dp, fm_slab, &
+                               a_first_row=first, b_first_row=first_col, c_first_col=first_col)
+            CALL cp_fm_to_fm_submat_general(fm_slab, interaction%W, n, n_col, 1, first_col, first, &
+                                            first_col, blacs_env)
+         END DO
       END DO
       CALL cp_fm_release(fm_slab)
       CALL cp_fm_release(fm_Z)
@@ -941,14 +955,15 @@ CONTAINS
 
       ! 3. ϕ_μ(r_l) of the atomic orbitals μ that are not zero in a block I of grid points l
       CALL create_fm_from_dbcsr(ri_rs%mat_phi_mu_l, blacs_env, interaction%fm_phi)
-      ALLOCATE (interaction%ao_values((n_grid - 1)/interaction%points_per_block + 1))
-      DO I = 1, SIZE(interaction%ao_values)
+      ALLOCATE (interaction%ao_values(n_blocks))
+      DO I = 1, n_blocks
          first = (I - 1)*interaction%points_per_block + 1
          n = MIN(interaction%points_per_block, n_grid - first + 1)
          ALLOCATE (phi(n, n_ao))
          CALL cp_fm_get_submatrix(interaction%fm_phi, phi, start_row=first, n_rows=n)
-         interaction%ao_values(I)%ao = PACK([(mu, mu=1, n_ao)], MAXVAL(ABS(phi), DIM=1) > 0.0_dp)
-         interaction%ao_values(I)%phi = TRANSPOSE(phi(:, interaction%ao_values(I)%ao))
+         ALLOCATE (interaction%ao_values(I)%ao, &
+                   SOURCE=PACK([(mu, mu=1, n_ao)], MAXVAL(ABS(phi), DIM=1) > 0.0_dp))
+         ALLOCATE (interaction%ao_values(I)%phi, SOURCE=TRANSPOSE(phi(:, interaction%ao_values(I)%ao)))
          DEALLOCATE (phi)
       END DO
       CALL cp_fm_struct_release(slab_struct)

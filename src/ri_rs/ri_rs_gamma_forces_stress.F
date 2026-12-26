@@ -74,9 +74,11 @@ MODULE ri_rs_gamma_forces_stress
    USE ri_rs_kp_compute_d_lP_numeric,   ONLY: write_ri_rs_progress
    USE ri_rs_kp_forces_stress,          ONLY: two_centre_derivative_of_atom_pair
    USE ri_rs_memory_budget,             ONLY: real_bytes
-   USE ri_rs_setup,                     ONLY: assign_global_fit_atoms,&
+   USE ri_rs_setup,                     ONLY: ao_norms_on_grid_points,&
+                                              assign_global_fit_atoms,&
                                               build_phi_on_sphere,&
-                                              d_lp_row_threshold,&
+                                              grid_points_of_atom_pair,&
+                                              grid_points_per_chunk,&
                                               ranks_of_largest_fit,&
                                               ri_sizes_of_atoms
    USE ri_rs_three_centre_integrals,    ONLY: add_three_centre_derivatives_times_density,&
@@ -98,8 +100,8 @@ MODULE ri_rs_gamma_forces_stress
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_gamma_forces_stress'
 
-   ! Grid points l of one matrix product with the three-centre integrals of a pair of atoms
-   INTEGER, PARAMETER, PRIVATE :: grid_points_per_chunk = 1024
+   ! Matrices of the size (points of the sphere) x (AO + RI functions of one atom) in the fit
+   REAL(KIND=dp), PARAMETER, PRIVATE :: matrices_per_sphere = 3.0_dp
    ! Largest number of elements (l, l') on one rank of a matrix with two grid indices, 160 MB
    REAL(KIND=dp), PARAMETER, PRIVATE :: grid_matrix_elements = 2.0E7_dp
 
@@ -187,14 +189,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_two_centre_integrals'
 
-      INTEGER                                            :: a, b, first_P, handle, ix, iy, iz, &
-                                                            l_max, last_P, n_atom, n_RI
+      INTEGER                                            :: a, b, first_P, first_row, handle, ix, &
+                                                            iy, iz, l_max, last_P, last_row, &
+                                                            n_atom, n_b, n_RI, row
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_RI, sizes_RI
       INTEGER, DIMENSION(3)                              :: n_hi, n_lo
-      LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: my_atom
       REAL(KIND=dp)                                      :: dr_ab, ra(3), radius, rb(3), &
                                                             rb_image(3), term(3)
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: G_ab, G_block, G_rows, U_a, U_b
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: G_ab, G_block, G_rows, U_a, U_b, U_G
       TYPE(coulomb_integral_context_type)                :: context
       TYPE(cp_fm_type)                                   :: G_copy
       TYPE(gto_basis_set_type), POINTER                  :: basis_a, basis_b
@@ -203,7 +205,7 @@ CONTAINS
 
       n_atom = ri_rs%n_atom
       CALL ri_sizes_of_atoms(ri_rs, auto_ri, sizes_RI)
-      ALLOCATE (first_RI(n_atom), my_atom(n_atom))
+      ALLOCATE (first_RI(n_atom))
       first_RI(:) = [(SUM(sizes_RI(1:a - 1)) + 1, a=1, n_atom)]
       l_max = 0
       DO a = 1, n_atom
@@ -211,20 +213,20 @@ CONTAINS
          l_max = MAX(l_max, MAXVAL(basis_a%lmax))
       END DO
       CALL r12_fundamentals_init(2*l_max + 1, v_operator, ri_rs%para_env)
-      ! rows P of G_PQ of the atoms whose first RI basis function belongs to this rank
+      ! This rank calculates the pairs of atoms (a, b) with first_P <= row of the pair <= last_P (row:
+      ! see below) and needs all rows P of G_PQ of these atoms a
       n_RI = SUM(sizes_RI)
       CALL rows_of_rank(n_RI, ri_rs%para_env%mepos, ri_rs%para_env%num_pe, first_P, last_P)
-      my_atom(:) = sizes_RI > 0 .AND. first_RI >= first_P .AND. first_RI <= last_P
-      first_P = MINVAL(first_RI, MASK=my_atom)
-      last_P = MAXVAL(first_RI + sizes_RI - 1, MASK=my_atom)
-      IF (.NOT. ANY(my_atom)) THEN
-         first_P = 1
-         last_P = 0
+      first_row = first_P
+      last_row = last_P
+      IF (first_P <= last_P) THEN
+         first_row = MAXVAL(first_RI, MASK=first_RI <= first_P)
+         last_row = MINVAL(first_RI + sizes_RI - 1, MASK=first_RI + sizes_RI - 1 >= last_P)
       END IF
       ! cp_fm_to_array releases its matrix
       CALL cp_fm_create(G_copy, G%matrix_struct)
       CALL cp_fm_to_fm(G, G_copy)
-      CALL cp_fm_to_array(G_rows, first_P, last_P, 1, n_RI, G_copy)
+      CALL cp_fm_to_array(G_rows, first_row, last_row, 1, n_RI, G_copy)
       ! range of the interaction, as in the screening of the integrals
       dr_ab = HUGE(1.0_dp)
       IF (v_operator%potential_type /= do_potential_coulomb) THEN
@@ -232,29 +234,35 @@ CONTAINS
       END IF
 
 !$OMP PARALLEL DEFAULT(NONE) REDUCTION(+:dE_dR, virial) &
-!$OMP    SHARED(n_atom, my_atom, ri_rs, auto_ri, first_RI, first_P, sizes_RI, G_rows, dr_ab, v_operator, prefactor, l_max) &
-!$OMP    PRIVATE(A, b, basis_a, basis_b, G_ab, G_block, U_a, U_b, ra, rb, radius, n_lo, n_hi, &
+!$OMP    SHARED(n_atom, ri_rs, auto_ri, first_RI, first_P, last_P, first_row, sizes_RI, G_rows, &
+!$OMP           dr_ab, v_operator, prefactor, l_max) &
+!$OMP    PRIVATE(A, b, n_b, row, basis_a, basis_b, G_ab, G_block, U_a, U_b, U_G, ra, rb, radius, n_lo, n_hi, &
 !$OMP            ix, iy, iz, rb_image, term, context)
       context = coulomb_integral_context_type()
       CALL coulomb_integral_init(context, max_am_2c=l_max, derivative_order=1, library=library_libint)
 !$OMP DO SCHEDULE(DYNAMIC) COLLAPSE(2)
       DO a = 1, n_atom
       DO b = 1, n_atom
-         IF (.NOT. my_atom(a) .OR. sizes_RI(b) == 0) CYCLE
+         IF (sizes_RI(a) == 0 .OR. sizes_RI(b) == 0) CYCLE
          ! one of the equal pairs (a, b) and (b, a), about n_atom/2 atoms b for every atom a
-         IF (2*MODULO(b - a, n_atom) > n_atom) CYCLE
-         IF (2*MODULO(b - a, n_atom) == n_atom .AND. a > b) CYCLE
+         n_b = MODULO(b - a, n_atom)
+         IF (2*n_b > n_atom .OR. (2*n_b == n_atom .AND. a > b)) CYCLE
+         ! the pairs of an atom a are divided evenly over its rows P, so over the ranks that own them
+         row = first_RI(a) + n_b*sizes_RI(a)/(n_atom/2 + 1)
+         IF (row < first_P .OR. row > last_P) CYCLE
          basis_a => ri_rs%basis_set_RI(ri_rs%particle_set(a)%atomic_kind%kind_number)%gto_basis_set
          basis_b => ri_rs%basis_set_RI(ri_rs%particle_set(b)%atomic_kind%kind_number)%gto_basis_set
          ALLOCATE (G_block(sizes_RI(a), sizes_RI(b)))
-         G_block(:, :) = G_rows(first_RI(a) - first_P + 1:first_RI(a) - first_P + sizes_RI(a), &
+         G_block(:, :) = G_rows(first_RI(a) - first_row + 1:first_RI(a) - first_row + sizes_RI(a), &
                                 first_RI(b):first_RI(b) + sizes_RI(b) - 1)
          IF (auto_ri%enabled) THEN
             CALL auto_ri_contraction_of_atom(auto_ri, a, U_a)
             CALL auto_ri_contraction_of_atom(auto_ri, b, U_b)
             ALLOCATE (G_ab(SIZE(U_a, 1), SIZE(U_b, 1)))
-            G_ab(:, :) = MATMUL(U_a, MATMUL(G_block, TRANSPOSE(U_b)))
-            DEALLOCATE (G_block)
+            ALLOCATE (U_G(SIZE(U_a, 1), sizes_RI(b)))
+            U_G(:, :) = MATMUL(U_a, G_block)
+            G_ab(:, :) = MATMUL(U_G, TRANSPOSE(U_b))
+            DEALLOCATE (G_block, U_G)
          ELSE
             CALL MOVE_ALLOC(G_block, G_ab)
          END IF
@@ -322,8 +330,6 @@ CONTAINS
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_fit_coefficients_gamma'
-      ! matrices of the size (points of the sphere) x (AO + RI functions of one atom) in the fit
-      REAL(KIND=dp), PARAMETER                           :: matrices_per_sphere = 3.0_dp
 
       INTEGER :: atom, first, first_P, handle, i_my, i_thread, last, last_P, n_atom, n_rows, &
          next_progress, rank_in_group, ranks_in_group, ranks_per_fit
@@ -701,11 +707,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_three_centre_integrals'
 
-      INTEGER :: atom_j, atom_k, chunk, first, first_j, first_k, handle, i, i_pair, i_thread, j, &
-         k, l, max_ao, max_pair, mu, n, n_ao_atoms, n_common, n_j, n_jk, n_k, n_kept, n_l, n_p, &
-         n_pairs, n_RI, nu
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: n_rows_of_atom, rows
-      INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: pairs, rows_of_atom
+      INTEGER :: atom_j, atom_k, chunk, first, first_j, first_k, handle, i, i_thread, j, k, l, &
+         max_ao, max_pair, mu, n, n_ao_atoms, n_j, n_jk, n_k, n_kept, n_l, n_p, n_RI, nu
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: rows
       LOGICAL                                            :: contracted, in_range
       REAL(KIND=dp)                                      :: largest_integral2, pair_factor
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: scale2
@@ -729,43 +733,14 @@ CONTAINS
       max_ao = MAXVAL(ao_col_start(2:n_ao_atoms + 1) - ao_col_start(1:n_ao_atoms))
       max_pair = max_ao**2
       chunk = MIN(grid_points_per_chunk, MAX(1, n_l))
-      ! (μν|P) = (νμ|P): the pairs of atoms j <= k, twice for j < k
-      ALLOCATE (pairs(2, n_ao_atoms*(n_ao_atoms + 1)/2))
-      n_pairs = 0
-      DO j = 1, n_ao_atoms
-         IF (MOD(ao_atoms(j) - 1, ranks_in_group) /= rank_in_group) CYCLE
-         DO k = j, n_ao_atoms
-            n_pairs = n_pairs + 1
-            pairs(:, n_pairs) = [j, k]
-         END DO
-      END DO
-      ! Σ_{μ of atom j} ϕ_μ(r_l)², the grid points l where it is not zero, and [Σ_μ ϕ_μ(r_l)²]² of
-      ! compute_d_lp
-      ALLOCATE (norm2_of_atom(n_l, n_ao_atoms), scale2(n_l), rows_of_atom(n_l, n_ao_atoms), &
-                n_rows_of_atom(n_ao_atoms))
-!$OMP PARALLEL DO DEFAULT(NONE) PRIVATE(j, l, mu) &
-!$OMP    SHARED(n_ao_atoms, n_l, norm2_of_atom, phi, ao_col_start, n_rows_of_atom, rows_of_atom)
-      DO j = 1, n_ao_atoms
-         norm2_of_atom(:, j) = 0.0_dp
-         DO mu = ao_col_start(j), ao_col_start(j + 1) - 1
-            norm2_of_atom(:, j) = norm2_of_atom(:, j) + phi(:, mu)**2
-         END DO
-         n_rows_of_atom(j) = 0
-         DO l = 1, n_l
-            IF (norm2_of_atom(l, j) <= 0.0_dp) CYCLE
-            n_rows_of_atom(j) = n_rows_of_atom(j) + 1
-            rows_of_atom(n_rows_of_atom(j), j) = l
-         END DO
-      END DO
-!$OMP END PARALLEL DO
-      scale2(:) = SUM(norm2_of_atom, DIM=2)**2
+      CALL ao_norms_on_grid_points(phi, ao_col_start, norm2_of_atom, scale2)
 
 !$OMP PARALLEL DEFAULT(NONE) REDUCTION(+:dE_dR, virial) &
 !$OMP    SHARED(context, value_ws, derivative_ws, lock_of_atom, atom_P, phi, ao_atoms, ao_col_start, &
-!$OMP           B, U_Pp, contracted, n_l, n_RI, n_p, n_pairs, pairs, max_ao, max_pair, chunk, dE_dphi, &
-!$OMP           norm2_of_atom, rows_of_atom, n_rows_of_atom, scale2) &
-!$OMP    PRIVATE(i, i_pair, i_thread, j, k, l, mu, nu, n, first, atom_j, atom_k, first_j, first_k, &
-!$OMP            n_j, n_k, n_jk, n_common, n_kept, rows, in_range, largest_integral2, pair_factor, &
+!$OMP           B, U_Pp, contracted, n_l, n_RI, n_p, max_ao, max_pair, chunk, dE_dphi, &
+!$OMP           norm2_of_atom, scale2, n_ao_atoms, rank_in_group, ranks_in_group) &
+!$OMP    PRIVATE(i, i_thread, j, k, l, mu, nu, n, first, atom_j, atom_k, first_j, first_k, &
+!$OMP            n_j, n_k, n_jk, n_kept, rows, in_range, largest_integral2, pair_factor, &
 !$OMP            B_chunk, BI, dE_dphi_j, dE_dphi_k, density_p, integrals_p, phi_j, phi_k, phi_phi, &
 !$OMP            density, integrals, density_buffer, density_p_buffer, integral_buffer, &
 !$OMP            integral_p_buffer)
@@ -775,114 +750,103 @@ CONTAINS
                 dE_dphi_k(max_ao, n_l), integral_buffer(max_pair*n_RI), &
                 density_buffer(max_pair*n_RI))
       IF (contracted) ALLOCATE (integral_p_buffer(max_pair*n_p), density_p_buffer(max_pair*n_p))
-!$OMP DO SCHEDULE(DYNAMIC)
-      DO i_pair = 1, n_pairs
-         j = pairs(1, i_pair)
-         k = pairs(2, i_pair)
-         ! the grid points l with ϕ_μ(r_l) of both atoms
-         n_common = 0
-         DO i = 1, n_rows_of_atom(j)
-            l = rows_of_atom(i, j)
-            IF (norm2_of_atom(l, k) <= 0.0_dp) CYCLE
-            n_common = n_common + 1
-            rows(n_common) = l
-         END DO
-         IF (n_common == 0) CYCLE
+      ! (μν|P) = (νμ|P): the pairs of atoms j <= k, twice for j < k
+!$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC)
+      DO j = 1, n_ao_atoms
+         DO k = 1, n_ao_atoms
+            IF (k < j .OR. MOD(ao_atoms(j) - 1, ranks_in_group) /= rank_in_group) CYCLE
+            ! no grid point with ϕ_μ(r_l) of both atoms
+            IF (ALL(norm2_of_atom(:, j)*norm2_of_atom(:, k) <= 0.0_dp)) CYCLE
 
-         atom_j = ao_atoms(j)
-         atom_k = ao_atoms(k)
-         first_j = ao_col_start(j) - 1
-         first_k = ao_col_start(k) - 1
-         n_j = ao_col_start(j + 1) - ao_col_start(j)
-         n_k = ao_col_start(k + 1) - ao_col_start(k)
-         n_jk = n_j*n_k
-         pair_factor = MERGE(1.0_dp, 2.0_dp, j == k)
+            atom_j = ao_atoms(j)
+            atom_k = ao_atoms(k)
+            first_j = ao_col_start(j) - 1
+            first_k = ao_col_start(k) - 1
+            n_j = ao_col_start(j + 1) - ao_col_start(j)
+            n_k = ao_col_start(k + 1) - ao_col_start(k)
+            n_jk = n_j*n_k
+            pair_factor = MERGE(1.0_dp, 2.0_dp, j == k)
 
-         ! (μν|m|p) = Σ_P (μν|m|P) U_Pp
-         integrals(1:n_j, 1:n_k, 1:n_RI) => integral_buffer
-         density(1:n_j, 1:n_k, 1:n_RI) => density_buffer
-         integrals(:, :, :) = 0.0_dp
-         CALL three_centre_integrals_of_atom_triple_images(integrals, context, value_ws(i_thread), &
-                                                           atom_j, atom_k, atom_P, in_range)
-         IF (.NOT. in_range) CYCLE
-         IF (contracted) THEN
-            integrals_p(1:n_jk, 1:n_p) => integral_p_buffer
-            density_p(1:n_jk, 1:n_p) => density_p_buffer
-            CALL dgemm("N", "N", n_jk, n_p, n_RI, 1.0_dp, integrals, n_jk, U_Pp, n_RI, 0.0_dp, &
-                       integrals_p, n_jk)
-         ELSE
-            integrals_p(1:n_jk, 1:n_p) => integral_buffer
-            density_p(1:n_jk, 1:n_p) => density_buffer
-         END IF
+            ! (μν|m|p) = Σ_P (μν|m|P) U_Pp
+            integrals(1:n_j, 1:n_k, 1:n_RI) => integral_buffer
+            density(1:n_j, 1:n_k, 1:n_RI) => density_buffer
+            integrals(:, :, :) = 0.0_dp
+            CALL three_centre_integrals_of_atom_triple_images(integrals, context, value_ws(i_thread), &
+                                                              atom_j, atom_k, atom_P, in_range)
+            IF (.NOT. in_range) CYCLE
+            IF (contracted) THEN
+               integrals_p(1:n_jk, 1:n_p) => integral_p_buffer
+               density_p(1:n_jk, 1:n_p) => density_p_buffer
+               CALL dgemm("N", "N", n_jk, n_p, n_RI, 1.0_dp, integrals, n_jk, U_Pp, n_RI, 0.0_dp, &
+                          integrals_p, n_jk)
+            ELSE
+               integrals_p(1:n_jk, 1:n_p) => integral_buffer
+               density_p(1:n_jk, 1:n_p) => density_buffer
+            END IF
 
-         ! the grid points l that compute_d_lp keeps for this pair of atoms
-         largest_integral2 = 0.0_dp
-         DO i = 1, n_p
-            largest_integral2 = MAX(largest_integral2, pair_factor**2*SUM(integrals_p(:, i)**2))
-         END DO
-         n_kept = 0
-         DO i = 1, n_common
-            l = rows(i)
-            IF (largest_integral2*norm2_of_atom(l, j)*norm2_of_atom(l, k) <= &
-                d_lp_row_threshold**2*scale2(l)) CYCLE
-            n_kept = n_kept + 1
-            rows(n_kept) = l
-         END DO
-         IF (n_kept == 0) CYCLE
-
-         ! N_μνp = Σ_l B_lp ϕ_μ(r_l) ϕ_ν(r_l) and Σ_ν ϕ_ν(r_l) Σ_p (μν|m|p) B_lp
-         density_p(:, :) = 0.0_dp
-         DO first = 1, n_kept, chunk
-            n = MIN(chunk, n_kept - first + 1)
-            DO mu = 1, n_j
-               phi_j(mu, 1:n) = phi(rows(first:first + n - 1), first_j + mu)
-            END DO
-            DO nu = 1, n_k
-               phi_k(nu, 1:n) = phi(rows(first:first + n - 1), first_k + nu)
-            END DO
+            ! the grid points l that compute_d_lp keeps for this pair of atoms
+            largest_integral2 = 0.0_dp
             DO i = 1, n_p
-               B_chunk(i, 1:n) = B(rows(first:first + n - 1), i)
+               largest_integral2 = MAX(largest_integral2, pair_factor**2*SUM(integrals_p(:, i)**2))
             END DO
-            DO l = 1, n
-               DO nu = 1, n_k
-                  phi_phi((nu - 1)*n_j + 1:nu*n_j, l) = phi_j(1:n_j, l)*phi_k(nu, l)
-               END DO
-            END DO
-            CALL dgemm("N", "T", n_jk, n_p, n, pair_factor, phi_phi, max_pair, B_chunk, n_p, &
-                       1.0_dp, density_p, n_jk)
-            CALL dgemm("N", "N", n_jk, n, n_p, pair_factor, integrals_p, n_jk, B_chunk, n_p, &
-                       0.0_dp, BI, max_pair)
-            DO l = 1, n
-               dE_dphi_j(1:n_j, first + l - 1) = 0.0_dp
-               DO nu = 1, n_k
-                  i = (nu - 1)*n_j
-                  dE_dphi_j(1:n_j, first + l - 1) = dE_dphi_j(1:n_j, first + l - 1) + &
-                                                    BI(i + 1:i + n_j, l)*phi_k(nu, l)
-                  dE_dphi_k(nu, first + l - 1) = DOT_PRODUCT(BI(i + 1:i + n_j, l), phi_j(1:n_j, l))
-               END DO
-            END DO
-         END DO
-         CALL omp_set_lock(lock_of_atom(atom_j))
-         DO mu = 1, n_j
-            dE_dphi(rows(1:n_kept), first_j + mu) = dE_dphi(rows(1:n_kept), first_j + mu) + &
-                                                    dE_dphi_j(mu, 1:n_kept)
-         END DO
-         CALL omp_unset_lock(lock_of_atom(atom_j))
-         CALL omp_set_lock(lock_of_atom(atom_k))
-         DO nu = 1, n_k
-            dE_dphi(rows(1:n_kept), first_k + nu) = dE_dphi(rows(1:n_kept), first_k + nu) + &
-                                                    dE_dphi_k(nu, 1:n_kept)
-         END DO
-         CALL omp_unset_lock(lock_of_atom(atom_k))
+            CALL grid_points_of_atom_pair(largest_integral2, norm2_of_atom(:, j), norm2_of_atom(:, k), &
+                                          scale2, rows, n_kept)
+            IF (n_kept == 0) CYCLE
 
-         ! N_μνP = Σ_p N_μνp U_Pp
-         IF (contracted) THEN
-            CALL dgemm("N", "T", n_jk, n_RI, n_p, 1.0_dp, density_p, n_jk, U_Pp, n_RI, 0.0_dp, &
-                       density, n_jk)
-         END IF
-         CALL add_three_centre_derivatives_times_density(density, context, derivative_ws(i_thread), &
-                                                         value_ws(i_thread), atom_j, atom_k, &
-                                                         atom_P, dE_dR, virial)
+            ! N_μνp = Σ_l B_lp ϕ_μ(r_l) ϕ_ν(r_l) and Σ_ν ϕ_ν(r_l) Σ_p (μν|m|p) B_lp
+            density_p(:, :) = 0.0_dp
+            DO first = 1, n_kept, chunk
+               n = MIN(chunk, n_kept - first + 1)
+               DO mu = 1, n_j
+                  phi_j(mu, 1:n) = phi(rows(first:first + n - 1), first_j + mu)
+               END DO
+               DO nu = 1, n_k
+                  phi_k(nu, 1:n) = phi(rows(first:first + n - 1), first_k + nu)
+               END DO
+               DO i = 1, n_p
+                  B_chunk(i, 1:n) = B(rows(first:first + n - 1), i)
+               END DO
+               DO l = 1, n
+                  DO nu = 1, n_k
+                     phi_phi((nu - 1)*n_j + 1:nu*n_j, l) = phi_j(1:n_j, l)*phi_k(nu, l)
+                  END DO
+               END DO
+               CALL dgemm("N", "T", n_jk, n_p, n, pair_factor, phi_phi, max_pair, B_chunk, n_p, &
+                          1.0_dp, density_p, n_jk)
+               CALL dgemm("N", "N", n_jk, n, n_p, pair_factor, integrals_p, n_jk, B_chunk, n_p, &
+                          0.0_dp, BI, max_pair)
+               DO l = 1, n
+                  dE_dphi_j(1:n_j, first + l - 1) = 0.0_dp
+                  DO nu = 1, n_k
+                     i = (nu - 1)*n_j
+                     dE_dphi_j(1:n_j, first + l - 1) = dE_dphi_j(1:n_j, first + l - 1) + &
+                                                       BI(i + 1:i + n_j, l)*phi_k(nu, l)
+                     dE_dphi_k(nu, first + l - 1) = DOT_PRODUCT(BI(i + 1:i + n_j, l), phi_j(1:n_j, l))
+                  END DO
+               END DO
+            END DO
+            CALL omp_set_lock(lock_of_atom(atom_j))
+            DO mu = 1, n_j
+               dE_dphi(rows(1:n_kept), first_j + mu) = dE_dphi(rows(1:n_kept), first_j + mu) + &
+                                                       dE_dphi_j(mu, 1:n_kept)
+            END DO
+            CALL omp_unset_lock(lock_of_atom(atom_j))
+            CALL omp_set_lock(lock_of_atom(atom_k))
+            DO nu = 1, n_k
+               dE_dphi(rows(1:n_kept), first_k + nu) = dE_dphi(rows(1:n_kept), first_k + nu) + &
+                                                       dE_dphi_k(nu, 1:n_kept)
+            END DO
+            CALL omp_unset_lock(lock_of_atom(atom_k))
+
+            ! N_μνP = Σ_p N_μνp U_Pp
+            IF (contracted) THEN
+               CALL dgemm("N", "T", n_jk, n_RI, n_p, 1.0_dp, density_p, n_jk, U_Pp, n_RI, 0.0_dp, &
+                          density, n_jk)
+            END IF
+            CALL add_three_centre_derivatives_times_density(density, context, derivative_ws(i_thread), &
+                                                            value_ws(i_thread), atom_j, atom_k, &
+                                                            atom_P, dE_dR, virial)
+         END DO
       END DO
 !$OMP END DO
       DEALLOCATE (rows, B_chunk, phi_j, phi_k, phi_phi, BI, dE_dphi_j, dE_dphi_k, integral_buffer, &
