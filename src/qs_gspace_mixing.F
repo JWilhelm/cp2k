@@ -13,6 +13,7 @@ MODULE qs_gspace_mixing
                                               Kerker1981,&
                                               cite_reference
    USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: z_zero
    USE mathlib,                         ONLY: invert_matrix
@@ -32,7 +33,8 @@ MODULE qs_gspace_mixing
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_ks_types,                     ONLY: qs_ks_env_type
-   USE qs_mixing_utils,                 ONLY: mixing_density
+   USE qs_mixing_utils,                 ONLY: copy_density_matrix,&
+                                              mixing_density
    USE qs_rho_atom_types,               ONLY: rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
@@ -77,11 +79,12 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'gspace_mixing'
 
       COMPLEX(KIND=dp)                                   :: tmp
-      INTEGER                                            :: handle, iatom, ig, ispin, natom, ng, &
-                                                            nspin
+      INTEGER                                            :: handle, iatom, ig, ispin, natom, naux, &
+                                                            ng, nspin
       LOGICAL                                            :: complete_upf_density, gapw
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_r
       TYPE(cp_1d_z_p_type), ALLOCATABLE                  :: density(:)
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rho_ao_kp
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
@@ -95,11 +98,11 @@ CONTAINS
                  dft_control%qs_control%semi_empirical)) THEN
 
          CPASSERT(ASSOCIATED(mixing_store))
-         NULLIFY (rho_atom, rho_g, rho_r, tot_rho_r)
-         CALL qs_rho_get(rho, rho_g=rho_g, rho_r=rho_r, tot_rho_r=tot_rho_r)
+         NULLIFY (rho_ao_kp, rho_atom, rho_g, rho_r, tot_rho_r)
+         CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp, rho_g=rho_g, rho_r=rho_r, tot_rho_r=tot_rho_r)
 
          nspin = SIZE(rho_g, 1)
-         CALL mixing_density(mixing_store, rho_g, density, auxiliary)
+         CALL mixing_density(mixing_store, rho_ao_kp, rho_g, density, auxiliary)
          ng = SIZE(density(1)%cc)
          CPASSERT(ng == SIZE(mixing_store%rhoin(1)%cc))
          gapw = dft_control%qs_control%gapw
@@ -181,15 +184,18 @@ CONTAINS
             END DO
          END IF
 
-         IF (mixing_store%naux > 0) THEN
-            IF (ALLOCATED(mixing_store%aux_buffer)) THEN
-               ng = SIZE(rho_g(1)%array)
-               DO ispin = 1, nspin
-                  rho_g(ispin)%array = density(ispin)%cc(:ng)
-                  auxiliary(:, ispin) = REAL(density(ispin)%cc(ng + 1:), dp)*rho_g(ispin)%pw_grid%vol
-               END DO
-            END IF
-            CALL para_env%bcast(auxiliary, 0)
+         IF (ALLOCATED(mixing_store%aux_buffer)) THEN
+            ng = SIZE(rho_g(1)%array)
+            naux = SIZE(density(1)%cc) - ng - mixing_store%n_density_matrix
+            DO ispin = 1, nspin
+               rho_g(ispin)%array = density(ispin)%cc(:ng)
+               IF (naux > 0) auxiliary(:, ispin) = REAL(density(ispin)%cc(ng + 1:ng + naux), dp)* &
+                                                   rho_g(ispin)%pw_grid%vol
+            END DO
+         END IF
+         IF (mixing_store%naux > 0) CALL para_env%bcast(auxiliary, 0)
+         IF (mixing_store%mix_density_matrix) THEN
+            CALL copy_density_matrix(mixing_store, rho_ao_kp, rho_g(1)%pw_grid%vol, density, to_matrix=.TRUE.)
          END IF
          ! A skipped update already has a consistent real-space density.
          IF (iter_count + 1 <= mixing_store%nskip_mixing) THEN

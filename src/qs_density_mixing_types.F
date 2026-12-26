@@ -63,6 +63,10 @@ MODULE qs_density_mixing_types
    TYPE mixing_storage_type
       ! Replicated density coordinates are appended on world rank zero only.
       INTEGER                                           :: naux = 0
+      ! The density matrix is mixed together with the density on the grid. Then n_density_matrix
+      ! complex numbers per spin hold the matrix elements of this rank.
+      LOGICAL                                           :: mix_density_matrix = .FALSE.
+      INTEGER                                           :: n_density_matrix = 0
       COMPLEX(KIND=dp), ALLOCATABLE                     :: aux_buffer(:, :)
       ! Rank-local coordinates and consecutive residuals for complete Bloch densities.
       COMPLEX(dp), ALLOCATABLE                         :: vector_input(:, :), vector_residual(:, :)
@@ -271,6 +275,8 @@ CONTAINS
       CALL mixing_vector_history_release(mixing_store)
       IF (ALLOCATED(mixing_store%broyden_gram)) DEALLOCATE (mixing_store%broyden_gram)
       mixing_store%naux = 0
+      mixing_store%mix_density_matrix = .FALSE.
+      mixing_store%n_density_matrix = 0
 
       IF (ASSOCIATED(mixing_store%kerker_factor)) THEN
          DEALLOCATE (mixing_store%kerker_factor)
@@ -576,7 +582,9 @@ CONTAINS
                           description="Mixing method to be applied. For complete Bloch densities, "// &
                           "the Broyden methods mix the distributed complex density matrices "// &
                           "using their k-point weights. With USPP or PAW in GAPW and GAPW_XC at Gamma, "// &
-                          "both methods mix the real density matrix. Kerker screening applies only to grid mixing.", &
+                          "both methods mix the real density matrix. Kerker screening applies only to grid mixing. "// &
+                          "With Hartree-Fock exchange computed from the density matrix, the methods on the grid "// &
+                          "mix the density matrix with the same coefficients.", &
                           repeats=.FALSE., &
                           usage="METHOD KERKER_MIXING", &
                           default_i_val=default_mix, &
@@ -869,8 +877,8 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="GMIX_P", &
-                          description="Activate the mixing of the density matrix, using the same"// &
-                          " mixing coefficient applied for the g-space mixing.", &
+                          description="With GAPW, mix the density around the atoms with the same coefficients "// &
+                          "as the density on the grid. Without effect in GPW.", &
                           repeats=.FALSE., &
                           lone_keyword_l_val=.TRUE., &
                           default_l_val=.FALSE., &
