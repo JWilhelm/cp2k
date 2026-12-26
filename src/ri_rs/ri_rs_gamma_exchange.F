@@ -11,6 +11,7 @@
 ! **************************************************************************************************
 MODULE ri_rs_gamma_exchange
    USE auto_ri_types,                        ONLY: auto_ri_contract_ri_matrix,&
+                                                   auto_ri_contract_ri_vector,&
                                                    auto_ri_type
    USE cell_types,                           ONLY: cell_type
    USE cp_array_utils,                       ONLY: cp_2d_r_p_type
@@ -29,6 +30,7 @@ MODULE ri_rs_gamma_exchange
                                                    cp_fm_struct_type
    USE cp_fm_types,                          ONLY: cp_fm_create,&
                                                    cp_fm_get_info,&
+                                                   cp_fm_get_submatrix,&
                                                    cp_fm_release,&
                                                    cp_fm_set_all,&
                                                    cp_fm_to_fm,&
@@ -245,7 +247,7 @@ CONTAINS
 !> \param ri_rs cell, atoms, RI basis and ranks
 !> \param auto_ri AUTO_RI contraction
 !> \param potential interaction v
-!> \param gamma_V Γ_PQ = ∂E/∂V_PQ, complete on every rank
+!> \param gamma_V Γ_PQ = ∂E/∂V_PQ
 !> \param dE_dm E' = ∂E/∂m
 !> \param dE_dR dE/dR_A, the part of this rank is added
 !> \param virial -dE/dε_ij, the part of this rank is added
@@ -256,7 +258,7 @@ CONTAINS
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
       TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
+      TYPE(cp_fm_type), INTENT(IN)                       :: gamma_V
       REAL(KIND=dp), INTENT(IN)                          :: dE_dm
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
@@ -318,10 +320,11 @@ CONTAINS
       END IF
 
       ! V_PQ holds -κ c_P c_Q and m holds -κ, dκ/dε_ij = -κ δ_ij (2D: of the periodic plane)
-      IF (kappa /= 0.0_dp .AND. ri_rs%para_env%is_source()) THEN
+      IF (kappa /= 0.0_dp) THEN
          CALL projector_on_periodic_directions(cell, strain_projector)
-         virial(:, :) = virial - kappa*strain_projector* &
-                        (dE_dm + sum_over_ri_charges(qs_env, auto_ri, gamma_V))
+         ! the part of this rank of the sum
+         virial(:, :) = virial - kappa*strain_projector*sum_over_ri_charges(qs_env, auto_ri, gamma_V)
+         IF (ri_rs%para_env%is_source()) virial(:, :) = virial - kappa*strain_projector*dE_dm
       END IF
 
       CALL timestop(handle)
@@ -412,21 +415,24 @@ CONTAINS
       TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
       TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       REAL(KIND=dp), INTENT(IN)                          :: eta, factor
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
+      TYPE(cp_fm_type), INTENT(IN)                       :: gamma_V
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)  :: gamma_k
+      INTEGER                                            :: n_RI
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: gamma_all
       TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: contraction
       TYPE(kpoint_type), POINTER                         :: gamma_point
 
       NULLIFY (gamma_point)
       CALL kpoint_create(gamma_point)
       gamma_point%nkp = 1
-      ALLOCATE (gamma_point%xkp(3, 1), gamma_point%wkp(1))
-      gamma_point%xkp(:, :) = 0.0_dp
-      gamma_point%wkp(:) = 1.0_dp
-      ALLOCATE (gamma_k(SIZE(gamma_V, 1), SIZE(gamma_V, 2), 1))
-      gamma_k(:, :, 1) = CMPLX(factor*gamma_V, 0.0_dp, KIND=dp)
+      ALLOCATE (gamma_point%xkp(3, 1), SOURCE=0.0_dp)
+      n_RI = gamma_V%matrix_struct%nrow_global
+      ALLOCATE (gamma_all(n_RI, n_RI), gamma_k(n_RI, n_RI, 1))
+      CALL cp_fm_get_submatrix(gamma_V, gamma_all)
+      gamma_k(:, :, 1) = CMPLX(factor*gamma_all, 0.0_dp, KIND=dp)
+      DEALLOCATE (gamma_all)
       ! allocated only with AUTO_RI
       CALL atom_contractions(auto_ri, contraction)
       CALL ewald_reciprocal_forces_stress(gamma_k, qs_env, gamma_point, "RI_AUX", eta, [1], &
@@ -467,43 +473,36 @@ CONTAINS
 !> \param qs_env atoms and the RI_AUX basis
 !> \param auto_ri AUTO_RI contraction
 !> \param gamma_V Γ_PQ
-!> \return the sum
+!> \return the sum over the matrix elements of this rank
 ! **************************************************************************************************
    FUNCTION sum_over_ri_charges(qs_env, auto_ri, gamma_V) RESULT(charge_sum)
       TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: gamma_V
+      TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
+      TYPE(cp_fm_type), INTENT(IN)                       :: gamma_V
       REAL(KIND=dp)                                      :: charge_sum
 
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: charge_cplx
-      INTEGER                                            :: atom, first, first_ref, n, n_ref
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: charge, charge_ref
-      TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: contraction
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: charge_ref
+      INTEGER                                            :: i_col, n, ncol_local, nrow_local
+      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: charge
 
-      n = SIZE(gamma_V, 1)
-      n_ref = n
-      IF (auto_ri%enabled) n_ref = SUM(auto_ri%sizes_ref_RI)
-      ALLOCATE (charge_cplx(n_ref), charge_ref(n_ref))
-      CALL charges_of_ri_functions(qs_env, charge_cplx)
-      charge_ref(:) = REAL(charge_cplx, dp)
+      CALL cp_fm_get_info(gamma_V, nrow_global=n, nrow_local=nrow_local, ncol_local=ncol_local, &
+                          row_indices=row_indices, col_indices=col_indices)
+      ALLOCATE (charge(n))
       IF (auto_ri%enabled) THEN
-         ! c_p = Σ_P c_P U_Pp
-         CALL atom_contractions(auto_ri, contraction)
-         ALLOCATE (charge(n))
-         first = 0
-         first_ref = 0
-         DO atom = 1, SIZE(contraction)
-            ASSOCIATE (U_Pp => contraction(atom)%array)
-               charge(first + 1:first + SIZE(U_Pp, 2)) = &
-                  MATMUL(charge_ref(first_ref + 1:first_ref + SIZE(U_Pp, 1)), U_Pp)
-               first = first + SIZE(U_Pp, 2)
-               first_ref = first_ref + SIZE(U_Pp, 1)
-            END ASSOCIATE
-         END DO
+         ALLOCATE (charge_ref(SUM(auto_ri%sizes_ref_RI)))
+         CALL charges_of_ri_functions(qs_env, charge_ref)
+         CALL auto_ri_contract_ri_vector(auto_ri, REAL(charge_ref, dp), charge)
       ELSE
-         CALL MOVE_ALLOC(charge_ref, charge)
+         ALLOCATE (charge_ref(n))
+         CALL charges_of_ri_functions(qs_env, charge_ref)
+         charge(:) = REAL(charge_ref, dp)
       END IF
-      charge_sum = DOT_PRODUCT(charge, MATMUL(gamma_V, charge))
+      charge_sum = 0.0_dp
+      DO i_col = 1, ncol_local
+         charge_sum = charge_sum + charge(col_indices(i_col))* &
+                      DOT_PRODUCT(charge(row_indices(1:nrow_local)), gamma_V%local_data(1:nrow_local, i_col))
+      END DO
 
    END FUNCTION sum_over_ri_charges
 

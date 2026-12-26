@@ -18,8 +18,7 @@ MODULE ri_rs_api
                                                    store_auto_ri_basis_of_first_geometry,&
                                                    store_grid_and_auto_ri_of_first_geometry
    USE ri_rs_gamma_dbcsr_matrices,           ONLY: choose_grid_block_batches,&
-                                                   dbcsr_to_rows_of_rank,&
-                                                   fm_to_rows_of_rank,&
+                                                   create_fm_from_dbcsr,&
                                                    ri_2c_matrix_gamma
    USE ri_rs_gamma_exchange,                 ONLY: add_madelung_exchange_term,&
                                                    create_ao_matrix_in_phi_layout,&
@@ -27,7 +26,7 @@ MODULE ri_rs_api
                                                    exchange_interaction_in_ri_basis,&
                                                    exchange_matrix_gamma,&
                                                    madelung_constant_3d
-   USE ri_rs_gamma_forces_stress,            ONLY: exchange_energy_derivatives_on_grid,&
+   USE ri_rs_gamma_forces_stress,            ONLY: add_elementwise_product_times_matrix,&
                                                    forces_stress_from_ao_values_gamma,&
                                                    forces_stress_from_fit_coefficients_gamma,&
                                                    forces_stress_from_two_centre_integrals
@@ -121,12 +120,10 @@ MODULE ri_rs_api
              create_ao_matrix_in_phi_layout, exchange_interaction_in_ri_basis, &
              exchange_matrix_gamma, madelung_constant_3d, ri_2c_matrix_gamma
 
-   ! complete rows of the matrices with a grid index on every rank
-   PUBLIC :: dbcsr_to_rows_of_rank, fm_to_rows_of_rank
-
    ! forces and stress of a molecule or of the Γ-point from the derivatives of an energy with
    ! respect to ϕ_μ(r_l), Z_lP and V
-   PUBLIC :: exchange_energy_derivatives_on_grid, exchange_interaction_forces_stress, &
+   PUBLIC :: add_elementwise_product_times_matrix, create_fm_from_dbcsr, &
+             exchange_interaction_forces_stress, &
              forces_stress_from_ao_values_gamma, forces_stress_from_fit_coefficients_gamma, &
              forces_stress_from_two_centre_integrals
 

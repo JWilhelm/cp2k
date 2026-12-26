@@ -74,6 +74,7 @@ MODULE hfx_ri_rs_kp
                                               cp_logger_get_default_io_unit,&
                                               cp_to_string
    USE hfx_ri_rs_common,                ONLY: add_hfx_forces_and_virial_to_fock_4c,&
+                                              ao_basis_overlap,&
                                               auto_ri_rebuild_is_due,&
                                               hfx_ri_rs_basis_and_parallel_environment
    USE hfx_ri_rs_kp_types,              ONLY: band_batch_bytes,&
@@ -888,7 +889,8 @@ CONTAINS
       CALL add_forces_stress_of_singular_term(qs_env, ri_rs_hfx, P_k, hf_fraction*derivative_weight, dE_dR, virial)
 
       ! 9. dE_x/dR_A and the virial are added to the forces and the virial of the Fock matrix
-      CALL add_hfx_forces_and_virial_to_fock_4c(qs_env, dE_dR, virial, use_virial)
+      CALL add_hfx_forces_and_virial_to_fock_4c(qs_env, dE_dR, virial, use_virial, &
+                                                summed_over_ranks=.TRUE.)
 
       CALL timestop(handle)
 
@@ -1081,7 +1083,7 @@ CONTAINS
       IF (ri_rs_hfx%singular_energy_per_occupation == 0.0_dp) RETURN
 
       CALL get_qs_env(qs_env, natom=natom, ks_env=ks_env, dft_control=dft_control)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
+      CALL ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
       para_env => ri_rs_hfx%ri_rs%para_env
       nimages = dft_control%nimages
       nkp = ri_rs_hfx%kpoints%nkp
@@ -1628,7 +1630,7 @@ CONTAINS
          POINTER                                         :: sab_ao
 
       CALL get_qs_env(qs_env, para_env=para_env)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
+      CALL ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
       CALL create_auto_ri_reference_pool(qs_env, TRIM(ao_basis_type), ri_rs_hfx%auto_ri, &
                                          ri_metric, para_env, &
                                          cp_logger_get_default_io_unit(cp_get_default_logger()))
@@ -1667,7 +1669,7 @@ CONTAINS
          POINTER                                         :: sab_ao, sab_images
 
       CALL get_qs_env(qs_env, kpoints=kpoints_scf, dft_control=dft_control)
-      CALL ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
+      CALL ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
       para_env => ri_rs_hfx%ri_rs%para_env
       CALL full_k_mesh_of_scf(kpoints_scf, ri_rs_hfx%kpoints)
       ! q = k - k' runs over the Γ-centred mesh also when the k mesh is shifted
@@ -2216,35 +2218,6 @@ CONTAINS
       DEALLOCATE (angle)
 
    END SUBROUTINE cos_sin_of_k_dot_R
-
-! **************************************************************************************************
-!> \brief AO basis of the HFX, its overlap images S(R) and the neighbour list of S(R): the
-!>        orbital basis, or with ADMM the AUX_FIT basis of the auxiliary density matrix, whose
-!>        neighbour list includes the range of the interaction potential
-!> \param qs_env SCF environment
-!> \param ao_basis_type "ORB" or "AUX_FIT"
-!> \param matrix_s overlap images S(R), indexed (1, image)
-!> \param sab_ao neighbour list of S(R)
-! **************************************************************************************************
-   SUBROUTINE ao_basis_overlap_and_neighbor_list(qs_env, ao_basis_type, matrix_s, sab_ao)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      CHARACTER(LEN=7), INTENT(OUT)                      :: ao_basis_type
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         POINTER                                         :: sab_ao
-
-      TYPE(dft_control_type), POINTER                    :: dft_control
-
-      CALL get_qs_env(qs_env, dft_control=dft_control)
-      IF (dft_control%do_admm) THEN
-         ao_basis_type = "AUX_FIT"
-         CALL get_admm_env(qs_env%admm_env, matrix_s_aux_fit_kp=matrix_s, sab_aux_fit=sab_ao)
-      ELSE
-         ao_basis_type = "ORB"
-         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s, sab_orb=sab_ao)
-      END IF
-
-   END SUBROUTINE ao_basis_overlap_and_neighbor_list
 
 ! **************************************************************************************************
 !> \brief The image blocks X(R) of this rank and their weights in the Born-von Karman supercell. The

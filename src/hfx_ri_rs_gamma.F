@@ -10,7 +10,6 @@
 !>        k-points: molecules and periodic cells at the Γ-point (DFT%XC%HF%RI_RS)
 ! **************************************************************************************************
 MODULE hfx_ri_rs_gamma
-   USE admm_types,                      ONLY: get_admm_env
    USE auto_ri_basis_optimization,      ONLY: auto_ri_basis_of_first_geometry,&
                                               create_auto_ri_reference_pool,&
                                               generate_auto_ri_basis
@@ -19,7 +18,6 @@ MODULE hfx_ri_rs_gamma
    USE auto_ri_types,                   ONLY: read_auto_ri_input
    USE cell_types,                      ONLY: cell_type
    USE cp_blacs_env,                    ONLY: cp_blacs_env_type
-   USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_add, dbcsr_complete_redistribute, dbcsr_copy, dbcsr_create, dbcsr_desymmetrize, &
         dbcsr_filter, dbcsr_get_info, dbcsr_get_occupation, dbcsr_p_type, dbcsr_release, &
@@ -39,7 +37,8 @@ MODULE hfx_ri_rs_gamma
                                               cp_logger_type
    USE cp_output_handling,              ONLY: medium_print_level
    USE gw_utils_fm,                     ONLY: fm_regularized_metric_inverse
-   USE hfx_ri_rs_common,                ONLY: auto_ri_rebuild_is_due,&
+   USE hfx_ri_rs_common,                ONLY: ao_basis_overlap,&
+                                              auto_ri_rebuild_is_due,&
                                               hfx_ri_rs_basis_and_parallel_environment
    USE hfx_ri_rs_gamma_types,           ONLY: hfx_ri_rs_gamma_release,&
                                               hfx_ri_rs_gamma_type
@@ -60,14 +59,13 @@ MODULE hfx_ri_rs_gamma
                                               qs_environment_type
    USE qs_mo_types,                     ONLY: get_mo_set,&
                                               mo_set_type
-   USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE ri_rs_api,                       ONLY: &
         add_madelung_exchange_term, build_ri_rs_grid_and_Z_lP_gamma, bytes_per_GB, &
         choose_grid_block_batches, create_ao_matrix_in_phi_layout, &
-        exchange_interaction_in_ri_basis, exchange_matrix_gamma, &
-        grid_and_auto_ri_from_first_geometry, read_ri_rs_input, ri_2c_matrix_gamma, &
-        ri_rs_first_geometry_type, ri_sizes_of_atoms, set_ri_rs_gamma_ri_metric, &
-        store_grid_and_auto_ri_of_first_geometry
+        discard_auto_ri_basis_of_first_geometry, exchange_interaction_in_ri_basis, &
+        exchange_matrix_gamma, grid_and_auto_ri_from_first_geometry, read_ri_rs_input, &
+        ri_2c_matrix_gamma, ri_rs_first_geometry_type, ri_sizes_of_atoms, &
+        set_ri_rs_gamma_ri_metric, store_grid_and_auto_ri_of_first_geometry
    USE ri_rs_types,                     ONLY: grid_panel_cache_release
 #include "./base/base_uses.f90"
 
@@ -76,7 +74,7 @@ MODULE hfx_ri_rs_gamma
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_ri_rs_gamma'
 
-   PUBLIC :: ao_basis_overlap, hfx_ri_rs_gamma_update_ks, hfx_ri_rs_gamma_release_kept_panels
+   PUBLIC :: hfx_ri_rs_gamma_update_ks, hfx_ri_rs_gamma_release_kept_panels
 
    ! Defaults of TIKHONOV and REGULARIZATION_RI (ε of the smooth inverse of the RI metric)
    REAL(KIND=dp), PARAMETER, PRIVATE :: default_tikhonov = 1.0E-8_dp, &
@@ -145,7 +143,7 @@ CONTAINS
                                  calculate_forces)) THEN
          IF (ri_rs_hfx%ri_rs%unit_nr > 0) WRITE (ri_rs_hfx%ri_rs%unit_nr, '(T2,A,T71,I10)') &
             "AUTO_RI| RI basis built again after Kohn-Sham builds", n_ks_builds
-         first_geometry = ri_rs_first_geometry_type(forces_in_run=first_geometry%forces_in_run)
+         CALL discard_auto_ri_basis_of_first_geometry(first_geometry)
          CALL setup_hfx_ri_rs_gamma(qs_env, ri_rs_hfx, ri_rs_section, first_geometry, rho_ao, &
                                     potential_parameter)
          ri_rs_hfx%n_ks_builds = n_ks_builds
@@ -272,33 +270,6 @@ CONTAINS
       END DO
 
    END SUBROUTINE hfx_ri_rs_gamma_release_kept_panels
-
-! **************************************************************************************************
-!> \brief AO basis ϕ_µ of the RI-RS HFX and its overlap S: AUX_FIT with ADMM, else ORB.
-!> \param qs_env ADMM environment and the overlap of the ORB basis
-!> \param matrix_s overlap S, indexed (1, 1)
-!> \param ao_basis_type "AUX_FIT" or "ORB" (optional)
-!> \param sab_ao neighbour list of the overlap (optional)
-! **************************************************************************************************
-   SUBROUTINE ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
-      CHARACTER(LEN=7), INTENT(OUT), OPTIONAL            :: ao_basis_type
-      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
-         OPTIONAL, POINTER                               :: sab_ao
-
-      TYPE(dft_control_type), POINTER                    :: dft_control
-
-      CALL get_qs_env(qs_env, dft_control=dft_control)
-      IF (dft_control%do_admm) THEN
-         IF (PRESENT(ao_basis_type)) ao_basis_type = "AUX_FIT"
-         CALL get_admm_env(qs_env%admm_env, matrix_s_aux_fit_kp=matrix_s, sab_aux_fit=sab_ao)
-      ELSE
-         IF (PRESENT(ao_basis_type)) ao_basis_type = "ORB"
-         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s, sab_orb=sab_ao)
-      END IF
-
-   END SUBROUTINE ao_basis_overlap
 
 ! **************************************************************************************************
 !> \brief Set-up of the RI-RS HFX without k-points for one geometry: RI basis, M⁺, grid r_l,

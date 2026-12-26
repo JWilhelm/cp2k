@@ -963,8 +963,7 @@ CONTAINS
       para_env => ri_rs%para_env
       natom = ri_rs%n_atom
 
-      ! ϕ_μ(r_l) of all AOs on all grid rows, replicated on every rank (molecular: rows with
-      ! some |ϕ_μ(r_l)| > EPS_FILTER), and the Jacobi scaling d_l
+      ! ϕ_μ(r_l) of all AOs on all grid rows, replicated on every rank, and the Jacobi scaling d_l
       CALL build_phi_on_sphere(ri_rs, eps_filter, ri_rs_grid_points, 1, 0.0_dp, grid_idx, n_rows, &
                                phi, ao_atoms, ao_col_start, periodic_images=periodic_images, &
                                ao_nonzero=ao_nonzero, all_points=.TRUE.)
@@ -2076,7 +2075,7 @@ CONTAINS
 
       DEALLOCATE (sphere_grid)
 
-      IF (.NOT. sum_images .AND. n_local_grid > 0) THEN
+      IF (.NOT. (sum_images .OR. all_rows) .AND. n_local_grid > 0) THEN
          ALLOCATE (w_pt(n_local_grid))
          !$OMP PARALLEL DO DEFAULT(NONE) &
          !$OMP SHARED(n_local_grid, n_ao_used, phi_local, w_pt) &

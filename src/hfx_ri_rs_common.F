@@ -10,9 +10,12 @@
 !>        without k-points (hfx_ri_rs_gamma)
 ! **************************************************************************************************
 MODULE hfx_ri_rs_common
+   USE admm_types,                      ONLY: get_admm_env
    USE atomic_kind_types,               ONLY: atomic_kind_type,&
                                               get_atomic_kind_set
    USE basis_set_types,                 ONLY: gto_basis_set_p_type
+   USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
    USE cp_log_handling,                 ONLY: cp_get_default_logger,&
                                               cp_logger_get_default_io_unit
    USE integral_library_types,          ONLY: coulomb_operator_type
@@ -24,6 +27,7 @@ MODULE hfx_ri_rs_common
    USE qs_integral_utils,               ONLY: basis_set_list_setup
    USE qs_interactions,                 ONLY: init_interaction_radii_orb_basis
    USE qs_kind_types,                   ONLY: qs_kind_type
+   USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_scf_types,                    ONLY: qs_scf_env_type
    USE ri_rs_api,                       ONLY: ri_rs_env,&
                                               ri_rs_set_basis_and_parallel_environment
@@ -37,7 +41,7 @@ MODULE hfx_ri_rs_common
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_ri_rs_common'
 
-   PUBLIC :: add_hfx_forces_and_virial_to_fock_4c, auto_ri_rebuild_is_due, &
+   PUBLIC :: add_hfx_forces_and_virial_to_fock_4c, ao_basis_overlap, auto_ri_rebuild_is_due, &
              hfx_ri_rs_basis_and_parallel_environment
 
 CONTAINS
@@ -127,14 +131,16 @@ CONTAINS
 !>        the Fock matrix, as the four-centre HFX with k-points: the force arrays hold dE/dR_A, and
 !>        the virial of hfx_ks_matrix_kp is -pv_fock_4c
 !> \param qs_env forces, virial and atoms
-!> \param dE_dR dE_x/dR_A, indexed (Cartesian direction, atom), summed over all ranks
+!> \param dE_dR dE_x/dR_A, indexed (Cartesian direction, atom)
 !> \param virial -dE_x/dε (CP2K convention of pv_virial)
 !> \param use_virial the stress tensor is computed
+!> \param summed_over_ranks dE_dR and virial are complete on every rank, else the part of this rank
 ! **************************************************************************************************
-   SUBROUTINE add_hfx_forces_and_virial_to_fock_4c(qs_env, dE_dR, virial, use_virial)
+   SUBROUTINE add_hfx_forces_and_virial_to_fock_4c(qs_env, dE_dR, virial, use_virial, &
+                                                   summed_over_ranks)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       REAL(KIND=dp), INTENT(IN)                          :: dE_dR(:, :), virial(3, 3)
-      LOGICAL, INTENT(IN)                                :: use_virial
+      LOGICAL, INTENT(IN)                                :: use_virial, summed_over_ranks
 
       INTEGER                                            :: iatom, natom
       INTEGER, ALLOCATABLE                               :: atom_of_kind(:), kind_of(:)
@@ -145,7 +151,7 @@ CONTAINS
 
       CALL get_qs_env(qs_env, force=force, virial=cp2k_virial, atomic_kind_set=atomic_kind_set, &
                       natom=natom, para_env=para_env)
-      IF (para_env%mepos /= 0) RETURN
+      IF (summed_over_ranks .AND. para_env%mepos /= 0) RETURN
       CALL get_atomic_kind_set(atomic_kind_set, atom_of_kind=atom_of_kind, kind_of=kind_of)
       DO iatom = 1, natom
          force(kind_of(iatom))%fock_4c(:, atom_of_kind(iatom)) = &
@@ -154,5 +160,32 @@ CONTAINS
       IF (use_virial) cp2k_virial%pv_fock_4c(:, :) = cp2k_virial%pv_fock_4c - virial
 
    END SUBROUTINE add_hfx_forces_and_virial_to_fock_4c
+
+! **************************************************************************************************
+!> \brief AO basis ϕ_µ of the RI-RS HFX and its overlap S: AUX_FIT with ADMM, else ORB.
+!> \param qs_env ADMM environment and the overlap of the ORB basis
+!> \param matrix_s overlap S, indexed (1, image), one image without k-points
+!> \param ao_basis_type "AUX_FIT" or "ORB" (optional)
+!> \param sab_ao neighbour list of the overlap (optional)
+! **************************************************************************************************
+   SUBROUTINE ao_basis_overlap(qs_env, matrix_s, ao_basis_type, sab_ao)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_s
+      CHARACTER(LEN=7), INTENT(OUT), OPTIONAL            :: ao_basis_type
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         OPTIONAL, POINTER                               :: sab_ao
+
+      TYPE(dft_control_type), POINTER                    :: dft_control
+
+      CALL get_qs_env(qs_env, dft_control=dft_control)
+      IF (dft_control%do_admm) THEN
+         IF (PRESENT(ao_basis_type)) ao_basis_type = "AUX_FIT"
+         CALL get_admm_env(qs_env%admm_env, matrix_s_aux_fit_kp=matrix_s, sab_aux_fit=sab_ao)
+      ELSE
+         IF (PRESENT(ao_basis_type)) ao_basis_type = "ORB"
+         CALL get_qs_env(qs_env, matrix_s_kp=matrix_s, sab_orb=sab_ao)
+      END IF
+
+   END SUBROUTINE ao_basis_overlap
 
 END MODULE hfx_ri_rs_common
