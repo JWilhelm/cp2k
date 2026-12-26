@@ -126,4 +126,16 @@
   {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.925},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.506}
 ]
+# G0W0 after an HSE06 SCF whose exchange is computed with HF%RI_RS; HF%RI gives a gap of 34.395 eV
+"28_RIRS_G0W0_HSE06_RI_RS_periodic_H2.inp"           = [
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.408},
+  {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.986},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 34.394}
+]
+# G0W0 after a PBE0 SCF with ADMM and four-centre exchange (neither HF%RI nor HF%RI_RS); HF%RI gives a gap of 34.398 eV
+"29_RIRS_G0W0_PBE0_ADMM_four_centre_periodic_H2.inp" = [
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.406},
+  {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.991},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 34.398}
+]
 #EOF
