@@ -1074,14 +1074,6 @@ CONTAINS
          CALL outer_loop_optimize(scf_env, scf_control)
          CALL outer_loop_update_qs_env(qs_env, scf_env)
          CALL qs_ks_did_change(ks_env, potential_changed=.TRUE.)
-         IF (scf_env%mixing_method > 1) THEN
-            IF (scf_env%mixing_store%mix_density_matrix) THEN
-               ! The next inner loop starts from the density matrix of the last diagonalisation.
-               CALL get_qs_env(qs_env, rho_atom_set=rho_atom)
-               CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                rho_atom=rho_atom, auxiliary=kpoints%hubbard_q)
-            END IF
-         END IF
 
       END DO scf_outer_loop
 

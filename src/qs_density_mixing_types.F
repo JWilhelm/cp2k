@@ -54,20 +54,29 @@ MODULE qs_density_mixing_types
                                  multisecant_mixing_nr = 6, &
                                  new_pulay_mixing_nr = 7
    PUBLIC :: cp_1d_z_p_type, mixing_storage_create, mixing_storage_type, mixing_storage_release, &
-             create_mixing_section, mixing_vector_history_release
+             create_mixing_section, mixing_vector_history_release, density_matrix_blocks_type
 
    TYPE cp_1d_z_p_type
       COMPLEX(dp), DIMENSION(:), POINTER :: cc => NULL()
    END TYPE cp_1d_z_p_type
 
+   ! Blocks of the density matrix P_μν(R) on this MPI rank and their positions in the mixing vector.
+   ! With k-points, blocks that are equal up to their sign have the same position.
+   TYPE density_matrix_blocks_type
+      ! Number of complex numbers per spin in the mixing vector, each holds two matrix elements.
+      INTEGER                                           :: n_complex = 0
+      INTEGER, ALLOCATABLE                              :: row(:), col(:), image(:), position(:)
+      REAL(KIND=dp), ALLOCATABLE                        :: weight(:)
+   END TYPE density_matrix_blocks_type
+
    TYPE mixing_storage_type
       ! Replicated density coordinates are appended on world rank zero only.
       INTEGER                                           :: naux = 0
-      ! The density matrix is mixed together with the density on the grid. Then n_density_matrix
-      ! complex numbers per spin hold the matrix elements of this rank.
-      LOGICAL                                           :: mix_density_matrix = .FALSE.
-      INTEGER                                           :: n_density_matrix = 0
-      COMPLEX(KIND=dp), ALLOCATABLE                     :: aux_buffer(:, :)
+      ! Allocated if the density matrix is mixed together with the density.
+      TYPE(density_matrix_blocks_type), ALLOCATABLE     :: p_blocks
+      ! Mixing vector of each spin: density on the grid, density matrix, auxiliary coordinates.
+      ! Allocated only if it holds more than the density on the grid.
+      COMPLEX(KIND=dp), ALLOCATABLE                     :: mixing_vector(:, :)
       ! Rank-local coordinates and consecutive residuals for complete Bloch densities.
       COMPLEX(dp), ALLOCATABLE                         :: vector_input(:, :), vector_residual(:, :)
       INTEGER                                           :: vector_next = 1, vector_count = 0, vector_iteration = -1
@@ -271,12 +280,11 @@ CONTAINS
 
       INTEGER                                            :: i, j, k
 
-      IF (ALLOCATED(mixing_store%aux_buffer)) DEALLOCATE (mixing_store%aux_buffer)
+      IF (ALLOCATED(mixing_store%mixing_vector)) DEALLOCATE (mixing_store%mixing_vector)
+      IF (ALLOCATED(mixing_store%p_blocks)) DEALLOCATE (mixing_store%p_blocks)
       CALL mixing_vector_history_release(mixing_store)
       IF (ALLOCATED(mixing_store%broyden_gram)) DEALLOCATE (mixing_store%broyden_gram)
       mixing_store%naux = 0
-      mixing_store%mix_density_matrix = .FALSE.
-      mixing_store%n_density_matrix = 0
 
       IF (ASSOCIATED(mixing_store%kerker_factor)) THEN
          DEALLOCATE (mixing_store%kerker_factor)
@@ -877,8 +885,8 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="GMIX_P", &
-                          description="With GAPW, mix the density around the atoms with the same coefficients "// &
-                          "as the density on the grid. Without effect in GPW.", &
+                          description="Activate the mixing of the density matrix, using the same"// &
+                          " mixing coefficient applied for the g-space mixing.", &
                           repeats=.FALSE., &
                           lone_keyword_l_val=.TRUE., &
                           default_l_val=.FALSE., &
