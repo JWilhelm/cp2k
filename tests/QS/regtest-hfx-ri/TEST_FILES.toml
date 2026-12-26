@@ -13,6 +13,11 @@
   {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = -4.53307024e-2},
   {matcher = "M031", tol = 1.0e-7, ref = 1.67521642773e5},
 ]
+"H2-uspp-admm-purified.inp"            = [
+  {matcher = "M011", tol = 1.0e-10, ref = -1.409353818332563},
+  {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = -5.12400492e-2},
+  {matcher = "M031", tol = 1.0e-7, ref = 1.64294063038e5},
+]
 # One auxiliary RI build and two applications of the same frozen ACE operator.
 "H2-uspp-admm-ace.inp"                 = [{matcher = "M011", tol = 1.0e-10, ref = -1.403823703077990}]
 # Require the same stationary energy, force and stress with compressed exchange.
@@ -27,14 +32,14 @@
   {matcher = "M031", tol = 1.0e-7, ref = 1.09399057528e5},
 ]
 "H2-uspp-ri-kpoints.inp"               = [
-  {matcher = "M011", tol = 1.0e-10, ref = -0.179084805847647},
-  {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = 0.522498799},
-  {matcher = "M031", tol = 1.0e-7, ref = 3.16461503681e4},
+  {matcher = "M011", tol = 1.0e-10, ref = -0.223271127949767},
+  {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = 0.423921999},
+  {matcher = "M031", tol = 1.0e-7, ref = 8.31651988450e4},
 ]
 "H2-uspp-ri-short-kpoints.inp"         = [
-  {matcher = "M011", tol = 1.0e-10, ref = -0.179246849095445},
-  {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = 0.522544395},
-  {matcher = "M031", tol = 1.0e-7, ref = 3.15653239735e4},
+  {matcher = "M011", tol = 1.0e-10, ref = -0.223497892598356},
+  {matcher = "Atomic_force_1_z", tol = 1.0e-7, ref = 0.423914998},
+  {matcher = "M031", tol = 1.0e-7, ref = 8.30947199898e4},
 ]
 "H2-uspp-admm-kpoints.inp"             = [
   {matcher = "M011", tol = 1.0e-10, ref = 0.306758700675119},

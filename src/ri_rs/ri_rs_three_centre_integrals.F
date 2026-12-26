@@ -39,6 +39,7 @@ MODULE ri_rs_three_centre_integrals
    USE ri_rs_ao_on_grid,                ONLY: lattice_images_in_range
    USE ri_rs_types,                     ONLY: three_centre_context_type,&
                                               three_centre_workspace_type
+   USE virial_methods,                  ONLY: virial_pair_force
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE
@@ -50,6 +51,10 @@ MODULE ri_rs_three_centre_integrals
    ! Number of primitive integrals (ab|c) contracted in one step (cache size); a single RI set may
    ! have more
    INTEGER, PARAMETER, PRIVATE :: max_primitive_integrals = 500000
+
+   ! Image pairs of two AO atoms are left out if the estimate of (μν|m|P) ϕ_μ(r_l) ϕ_ν(r_l) relative
+   ! to its largest value is smaller
+   REAL(KIND=dp), PARAMETER, PRIVATE :: image_pair_threshold = 1.0E-16_dp
 
    PUBLIC :: add_three_centre_derivatives_times_density, three_centre_integrals_of_atom_triple, &
              three_centre_integrals_of_atom_triple_images, &
@@ -278,7 +283,7 @@ CONTAINS
       img_rk(:, 1) = rk
       img_dist(:, 1) = [djk, dij, dik]
       CALL build_3c_set_triples(int_3c, ctx, ws, atom_j, atom_k, atom_i, ri, img_rj, img_rk, &
-                                img_dist, 1, my_j_offset, my_k_offset, my_i_offset, i_sets)
+                                img_dist, 1, 0.0_dp, my_j_offset, my_k_offset, my_i_offset, i_sets)
 
    END SUBROUTINE three_centre_integrals_of_atom_triple
 
@@ -315,7 +320,7 @@ CONTAINS
 
       CALL build_3c_set_triples(int_3c, ctx, ws, atom_j, atom_k, atom_i, ri, &
                                 ws%img_rj(:, 1:ws%n_img), ws%img_rk(:, 1:ws%n_img), &
-                                ws%img_dist(:, 1:ws%n_img), ws%n_img, 0, 0, 0)
+                                ws%img_dist(:, 1:ws%n_img), ws%n_img, ws%djk_min, 0, 0, 0)
 
    END SUBROUTINE three_centre_integrals_of_atom_triple_images
 
@@ -337,8 +342,8 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3), INTENT(OUT)           :: ri
 
       INTEGER                                            :: i_R, i_S, n_R, n_S
-      REAL(KIND=dp)                                      :: djk, kind_radius_i, kind_radius_j, &
-                                                            kind_radius_k, radius_jk
+      REAL(KIND=dp)                                      :: a, b, c, djk, kind_radius_i, &
+                                                            kind_radius_j, kind_radius_k, radius_jk
 
       kind_radius_i = ctx%basis_i(ctx%kind_of(atom_i))%gto_basis_set%kind_radius
       kind_radius_j = ctx%basis_j(ctx%kind_of(atom_j))%gto_basis_set%kind_radius
@@ -362,10 +367,22 @@ CONTAINS
       ! The pairs (R, S) that also pass |R_k + S − R_j − R| ≤ r_j + r_k + dr_jk, R outer, S inner
       radius_jk = kind_radius_j + kind_radius_k + ctx%dr_jk
       ws%n_img = 0
+      IF (n_R == 0 .OR. n_S == 0) RETURN
+      ws%djk_min = NORM2(pbc(ctx%particle_set(atom_j)%r, ctx%particle_set(atom_k)%r, ctx%cell))
+      DO i_R = 1, n_R
+         DO i_S = 1, n_S
+            ws%djk_min = MIN(ws%djk_min, NORM2(ws%r_k(:, i_S) - ws%r_j(:, i_R)))
+         END DO
+      END DO
+      a = smallest_exponent(ctx%basis_j(ctx%kind_of(atom_j))%gto_basis_set)
+      b = smallest_exponent(ctx%basis_k(ctx%kind_of(atom_k))%gto_basis_set)
+      c = smallest_exponent(ctx%basis_i(ctx%kind_of(atom_i))%gto_basis_set)
       DO i_R = 1, n_R
          DO i_S = 1, n_S
             djk = NORM2(ws%r_k(:, i_S) - ws%r_j(:, i_R))
             IF (radius_jk < djk) CYCLE
+            IF (image_pair_is_negligible(ctx, a, b, c, ws%r_j(:, i_R), ws%r_k(:, i_S), ri, djk, &
+                                         ws%djk_min)) CYCLE
             ws%n_img = ws%n_img + 1
             ws%img_rj(:, ws%n_img) = ws%r_j(:, i_R)
             ws%img_rk(:, ws%n_img) = ws%r_k(:, i_S)
@@ -374,6 +391,62 @@ CONTAINS
       END DO
 
    END SUBROUTINE image_pairs_of_atom_triple
+
+! **************************************************************************************************
+!> \brief Smallest exponent of the Gaussians of a basis set
+!> \param basis basis set of an atom
+!> \return smallest exponent
+! **************************************************************************************************
+   PURE FUNCTION smallest_exponent(basis) RESULT(exponent)
+      TYPE(gto_basis_set_type), INTENT(IN)               :: basis
+      REAL(KIND=dp)                                      :: exponent
+
+      INTEGER                                            :: iset
+
+      exponent = HUGE(1.0_dp)
+      DO iset = 1, basis%nset
+         exponent = MIN(exponent, MINVAL(basis%zet(1:basis%npgf(iset), iset)))
+      END DO
+
+   END FUNCTION smallest_exponent
+
+! **************************************************************************************************
+!> \brief Whether the integrals (μν|m|P) of an image pair of the AO atoms j and k can be left out.
+!>        With the smallest exponents a, b, c of the Gaussians of μ, ν and P, their size and the
+!>        size of the products ϕ_μ(r_l) ϕ_ν(r_l), with which they are multiplied, are at most about
+!>
+!>          exp[-ab/(a+b) |R_jk|² - θ |R_P - (a R_j + b R_k)/(a+b)|²]   and   exp[-ab/(a+b) d²],
+!>          1/θ = 1/(a+b) + 1/c + 1/ω²
+!>
+!>        with the shortest distance d of the images of j and k and the RI metric m = erfc(ω r)/r
+!>        (θ = 0 for another metric).
+!> \param ctx shared context from three_centre_context_create
+!> \param a smallest exponent of μ
+!> \param b smallest exponent of ν
+!> \param c smallest exponent of P
+!> \param rj position of the image of atom j
+!> \param rk position of the image of atom k
+!> \param ri position of the RI atom
+!> \param djk distance of the two images
+!> \param djk_min shortest distance of the images of j and k
+!> \return .TRUE. if the product of the two estimates is below the threshold
+! **************************************************************************************************
+   PURE FUNCTION image_pair_is_negligible(ctx, a, b, c, rj, rk, ri, djk, djk_min) RESULT(negligible)
+      TYPE(three_centre_context_type), INTENT(IN)        :: ctx
+      REAL(KIND=dp), INTENT(IN)                          :: a, b, c, rj(3), rk(3), ri(3), djk, &
+                                                            djk_min
+      LOGICAL                                            :: negligible
+
+      REAL(KIND=dp)                                      :: exponent
+
+      exponent = a*b/(a + b)*(djk**2 + djk_min**2)
+      IF (ctx%op_ij == do_potential_short) THEN
+         exponent = exponent + NORM2(ri - (a*rj + b*rk)/(a + b))**2/ &
+                    (1.0_dp/(a + b) + 1.0_dp/c + 1.0_dp/ctx%potential_parameter%omega**2)
+      END IF
+      negligible = exponent > -LOG(image_pair_threshold)
+
+   END FUNCTION image_pair_is_negligible
 
 ! **************************************************************************************************
 !> \brief Lattice images r_0 + h n of an atom within a radius of the RI atom, n in x-y-z loop order
@@ -442,13 +515,15 @@ CONTAINS
 !> \param img_rk positions of the AO atom k per image
 !> \param img_dist distances |r_k - r_j|, |r_j - r_i|, |r_k - r_i| per image
 !> \param n_img number of images
+!> \param djk_min shortest distance of all images of j and k; 0 if the integrals are not multiplied
+!>        with ϕ_μ(r_l) ϕ_ν(r_l) (image_pair_is_negligible)
 !> \param j_offset block offset in int_3c dim 1
 !> \param k_offset block offset in int_3c dim 2
 !> \param i_offset block offset in int_3c dim 3
 !> \param i_sets only the RI sets i_sets(1), ..., i_sets(2) of atom_i (default all sets)
 ! **************************************************************************************************
    SUBROUTINE build_3c_set_triples(int_3c, ctx, ws, atom_j, atom_k, atom_i, ri, img_rj, img_rk, &
-                                   img_dist, n_img, j_offset, k_offset, i_offset, i_sets)
+                                   img_dist, n_img, djk_min, j_offset, k_offset, i_offset, i_sets)
 
       REAL(KIND=dp), DIMENSION(:, :, :)                  :: int_3c
       TYPE(three_centre_context_type), INTENT(IN)        :: ctx
@@ -456,7 +531,9 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: atom_j, atom_k, atom_i
       REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: ri
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: img_rj, img_rk, img_dist
-      INTEGER, INTENT(IN)                                :: n_img, j_offset, k_offset, i_offset
+      INTEGER, INTENT(IN)                                :: n_img
+      REAL(KIND=dp), INTENT(IN)                          :: djk_min
+      INTEGER, INTENT(IN)                                :: j_offset, k_offset, i_offset
       INTEGER, DIMENSION(2), INTENT(IN), OPTIONAL        :: i_sets
 
       INTEGER                                            :: first_iset, i_set, img, iset, jset, &
@@ -465,7 +542,8 @@ CONTAINS
                                                             sgfi, sgfj, sgfk
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: first_c, n_c_of_set, sets
       LOGICAL                                            :: first_image
-      REAL(KIND=dp)                                      :: dij, dik, djk
+      REAL(KIND=dp)                                      :: a, b, dij, dik, djk
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: c
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: I_bc_mu, I_c_munu
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: I_munuP
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :), &
@@ -490,11 +568,18 @@ CONTAINS
                                                 ncoset(basis_i%lmin(iset) - 1))
       END DO
 
+      ! smallest exponents of the sets
+      ALLOCATE (c(basis_i%nset))
+      DO iset = 1, basis_i%nset
+         c(iset) = MINVAL(basis_i%zet(1:basis_i%npgf(iset), iset))
+      END DO
       DO jset = 1, basis_j%nset
+         a = MINVAL(basis_j%zet(1:basis_j%npgf(jset), jset))
          ncoj = basis_j%npgf(jset)*(ncoset(basis_j%lmax(jset)) - ncoset(basis_j%lmin(jset) - 1))
          sgfj = basis_j%first_sgf(1, jset)
          nj = basis_j%nsgf_set(jset)
          DO kset = 1, basis_k%nset
+            b = MINVAL(basis_k%zet(1:basis_k%npgf(kset), kset))
             ncok = basis_k%npgf(kset)*(ncoset(basis_k%lmax(kset)) - ncoset(basis_k%lmin(kset) - 1))
             sgfk = basis_k%first_sgf(1, kset)
             nk = basis_k%nsgf_set(kset)
@@ -519,6 +604,8 @@ CONTAINS
                   IF (basis_j%set_radius(jset) + basis_i%set_radius(iset) + ctx%dr_ij < dij) CYCLE
                   IF (basis_j%set_radius(jset) + basis_k%set_radius(kset) + ctx%dr_jk < djk) CYCLE
                   IF (basis_k%set_radius(kset) + basis_i%set_radius(iset) + ctx%dr_ik < dik) CYCLE
+                  IF (image_pair_is_negligible(ctx, a, b, c(iset), img_rj(:, img), img_rk(:, img), &
+                                               ri, djk, djk_min)) CYCLE
                   IF (.NOT. ALLOCATED(I_abc)) THEN
                      ALLOCATE (I_abc(ncoj, ncok, n_c_max), I_image(ncoj, ncok, MAXVAL(n_c_of_set)))
                   END IF
@@ -907,7 +994,8 @@ CONTAINS
                                                             jset, kset, last_i, last_j, last_k, &
                                                             ncoi, ncoj, ncok, ni, nj, nk, P
       LOGICAL                                            :: transformed
-      REAL(KIND=dp)                                      :: dij, dik, djk, rmin_i, rmin_j, rmin_k
+      REAL(KIND=dp)                                      :: a, b, c, dij, dik, djk, rmin_i, rmin_j, &
+                                                            rmin_k
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: N_abc, N_abP, N_anuP
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :, :)  :: derivatives
       REAL(KIND=dp), DIMENSION(3)                        :: ri
@@ -925,12 +1013,14 @@ CONTAINS
          ni = basis_i%nsgf_set(iset)
          last_i = first_i + ni - 1
          rmin_i = MINVAL(basis_i%pgf_radius(1:basis_i%npgf(iset), iset))
+         c = MINVAL(basis_i%zet(1:basis_i%npgf(iset), iset))
          DO jset = 1, basis_j%nset
             ncoj = basis_j%npgf(jset)*(ncoset(basis_j%lmax(jset)) - ncoset(basis_j%lmin(jset) - 1))
             first_j = basis_j%first_sgf(1, jset)
             nj = basis_j%nsgf_set(jset)
             last_j = first_j + nj - 1
             rmin_j = MINVAL(basis_j%pgf_radius(1:basis_j%npgf(jset), jset))
+            a = MINVAL(basis_j%zet(1:basis_j%npgf(jset), jset))
             DO kset = 1, basis_k%nset
                ncok = basis_k%npgf(kset)* &
                       (ncoset(basis_k%lmax(kset)) - ncoset(basis_k%lmin(kset) - 1))
@@ -938,6 +1028,7 @@ CONTAINS
                nk = basis_k%nsgf_set(kset)
                last_k = first_k + nk - 1
                rmin_k = MINVAL(basis_k%pgf_radius(1:basis_k%npgf(kset), kset))
+               b = MINVAL(basis_k%zet(1:basis_k%npgf(kset), kset))
 
                transformed = .FALSE.
                DO img = 1, image_ws%n_img
@@ -947,6 +1038,9 @@ CONTAINS
                   IF (basis_j%set_radius(jset) + basis_i%set_radius(iset) + ctx%dr_ij < dij) CYCLE
                   IF (basis_j%set_radius(jset) + basis_k%set_radius(kset) + ctx%dr_jk < djk) CYCLE
                   IF (basis_k%set_radius(kset) + basis_i%set_radius(iset) + ctx%dr_ik < dik) CYCLE
+                  IF (image_pair_is_negligible(ctx, a, b, c, image_ws%img_rj(:, img), &
+                                               image_ws%img_rk(:, img), ri, djk, &
+                                               image_ws%djk_min)) CYCLE
                   IF (.NOT. transformed) THEN
                      ALLOCATE (N_anuP(ncoj, nk, ni), N_abP(ncoj, ncok, ni), &
                                N_abc(ncoj, ncok, ncoi), derivatives(ncoj, ncok, ncoi, 6))
@@ -985,10 +1079,8 @@ CONTAINS
                   dE_dR(:, atom_j) = dE_dR(:, atom_j) + term(1:3)
                   dE_dR(:, atom_k) = dE_dR(:, atom_k) + term(4:6)
                   dE_dR(:, atom_i) = dE_dR(:, atom_i) - term(1:3) - term(4:6)
-                  DO i = 1, 3
-                     virial(:, i) = virial(:, i) - term(1:3)*(image_ws%img_rj(i, img) - ri(i)) &
-                                    - term(4:6)*(image_ws%img_rk(i, img) - ri(i))
-                  END DO
+                  CALL virial_pair_force(virial, -1.0_dp, term(1:3), image_ws%img_rj(:, img) - ri)
+                  CALL virial_pair_force(virial, -1.0_dp, term(4:6), image_ws%img_rk(:, img) - ri)
                END DO
                IF (transformed) DEALLOCATE (N_anuP, N_abP, N_abc, derivatives)
             END DO

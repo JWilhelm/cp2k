@@ -13,8 +13,7 @@ MODULE ri_rs_types
    USE basis_set_types,                 ONLY: gto_basis_set_p_type
    USE cell_types,                      ONLY: cell_type
    USE coulomb_integral_interface,      ONLY: coulomb_integral_context_type
-   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type,&
-                                              dbcsr_release,&
+   USE cp_dbcsr_api,                    ONLY: dbcsr_release,&
                                               dbcsr_type
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
@@ -32,8 +31,8 @@ MODULE ri_rs_types
    PUBLIC :: ri_rs_env, ri_rs_grid_opt_type, ri_rs_atomic_grid_type, ri_rs_release, &
              ri_rs_ao_radius, ri_rs_first_geometry_type, three_centre_context_type, &
              three_centre_workspace_type, rows_of_rank, atom_ao_block_type, &
-             ri_rs_set_basis_and_parallel_environment, grid_panel_cache_type, &
-             grid_panel_cache_release
+             ri_rs_set_basis_and_parallel_environment, interaction_on_grid_release, &
+             interaction_on_grid_type
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_types'
 
@@ -204,26 +203,30 @@ MODULE ri_rs_types
       TYPE(coulomb_integral_context_type)                :: integrals = coulomb_integral_context_type()
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: cpp_buffer, ccp_buffer
       ! images r_j, r_k of the AO atoms j, k near the RI atom i (distances d_ij, d_ik) and the image
-      ! n_img pairs img_rj, img_rk with img_dist = (|r_k − r_j|, |r_j − r_i|, |r_k − r_i|)
+      ! n_img pairs img_rj, img_rk with img_dist = (|r_k − r_j|, |r_j − r_i|, |r_k − r_i|),
+      ! and the shortest distance djk_min of all images of j and k
       INTEGER                                            :: n_img = 0
+      REAL(KIND=dp)                                      :: djk_min = 0.0_dp
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: d_ij, d_ik
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: img_dist, img_rj, img_rk, r_j, r_k
    END TYPE three_centre_workspace_type
 
+   ! ϕ_μ(r_l) of a block of grid points l for the AOs μ that are not zero at all of them
+   TYPE ao_values_of_grid_block_type
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: ao
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: phi ! (μ, l)
+   END TYPE ao_values_of_grid_block_type
+
 ! **************************************************************************************************
-!> \brief Grid panels B_p = L_B,p M_B L_Bᵀ of contract_grid_block_batches kept between its calls;
-!>        a kept B_p is used only while it holds every block of the current A panels.
+!> \brief Interaction W_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q for all grid points, columns l' distributed over
+!>        the ranks in blocks of points_per_block, and ϕ_μ(r_l) of every block of grid points l
 ! **************************************************************************************************
-   TYPE grid_panel_cache_type
-      ! kept B_p (unassociated: rebuilt in every call) and their memory, largest rank, bytes
-      TYPE(dbcsr_p_type), ALLOCATABLE, DIMENSION(:)      :: panel
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: panel_bytes
-      ! budget of the kept panels per rank and its use (sum of the per-panel largest ranks), bytes
-      REAL(KIND=dp)                                      :: budget_bytes = 0.0_dp, &
-                                                            kept_bytes = 0.0_dp
-      ! budget per rank (bytes) of the panel plan for keeping all panels; zero: the free-memory rule
-      REAL(KIND=dp)                                      :: planned_budget_bytes = 0.0_dp
-   END TYPE grid_panel_cache_type
+   TYPE interaction_on_grid_type
+      INTEGER                                            :: points_per_block = 0
+      TYPE(cp_fm_type)                                   :: W = cp_fm_type(), fm_phi = cp_fm_type()
+      TYPE(ao_values_of_grid_block_type), ALLOCATABLE, &
+         DIMENSION(:)                                    :: ao_values
+   END TYPE interaction_on_grid_type
 
    ! AO values on the grid points of one atom that are active in the Cholesky selection
    TYPE atom_ao_block_type
@@ -301,26 +304,18 @@ CONTAINS
    END SUBROUTINE ri_rs_release
 
 ! **************************************************************************************************
-!> \brief Releases the kept grid panels; the cache is empty on return
-!> \param cache the cache
+!> \brief Releases the interaction W_ll' of the grid points
+!> \param interaction W_ll' and ϕ_μ(r_l)
 ! **************************************************************************************************
-   SUBROUTINE grid_panel_cache_release(cache)
-      TYPE(grid_panel_cache_type), INTENT(INOUT)         :: cache
+   SUBROUTINE interaction_on_grid_release(interaction)
+      TYPE(interaction_on_grid_type), INTENT(INOUT)      :: interaction
 
-      INTEGER                                            :: ipan
+      IF (.NOT. ALLOCATED(interaction%ao_values)) RETURN
+      CALL cp_fm_release(interaction%W)
+      CALL cp_fm_release(interaction%fm_phi)
+      DEALLOCATE (interaction%ao_values)
 
-      IF (ALLOCATED(cache%panel)) THEN
-         DO ipan = 1, SIZE(cache%panel)
-            IF (ASSOCIATED(cache%panel(ipan)%matrix)) THEN
-               CALL dbcsr_release(cache%panel(ipan)%matrix)
-               DEALLOCATE (cache%panel(ipan)%matrix)
-            END IF
-         END DO
-         DEALLOCATE (cache%panel)
-      END IF
-      IF (ALLOCATED(cache%panel_bytes)) DEALLOCATE (cache%panel_bytes)
-
-   END SUBROUTINE grid_panel_cache_release
+   END SUBROUTINE interaction_on_grid_release
 
 ! **************************************************************************************************
 !> \brief Contiguous rows first, ..., last of 1, ..., n owned by one rank of a block distribution;

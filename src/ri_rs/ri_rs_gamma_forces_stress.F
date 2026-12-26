@@ -35,10 +35,9 @@ MODULE ri_rs_gamma_forces_stress
                                               cp_blacs_env_release,&
                                               cp_blacs_env_type
    USE cp_fm_basic_linalg,              ONLY: cp_fm_row_scale,&
-                                              cp_fm_scale_and_add
+                                              cp_fm_schur_product
    USE cp_fm_cholesky,                  ONLY: cp_fm_cholesky_solve
-   USE cp_fm_redistribution,            ONLY: cp_array_to_fm,&
-                                              cp_fm_to_array
+   USE cp_fm_redistribution,            ONLY: cp_fm_to_array
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
@@ -64,6 +63,7 @@ MODULE ri_rs_gamma_forces_stress
                                               omp_lock_kind,&
                                               omp_set_lock,&
                                               omp_unset_lock
+   USE parallel_gemm_api,               ONLY: parallel_gemm
    USE r12_fundamentals,                ONLY: r12_fundamentals_init
    USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid,&
                                               lattice_images_in_range
@@ -109,138 +109,58 @@ MODULE ri_rs_gamma_forces_stress
 CONTAINS
 
 ! **************************************************************************************************
-!> \brief R_lm += α Σ_l' (Σ_i A_li B_l'i) (Σ_n C_ln E_l'n) E_l'm for matrices with rows l of the RI-RS
-!>        grid. Every rank computes its rows l; the rows l' of one rank after the other are sent to
-!>        all ranks. Several times faster than parallel_gemm without COSMA, which works with small
-!>        blocks.
+!> \brief R_lm += α Σ_l' S_ll' T_ll' E_l'm for matrices with rows l of the RI-RS grid,
+!>
+!>          S_ll' = Σ_i A_li B_l'i,   T_ll' = Σ_n C_ln E_l'n,
+!>
+!>        for one batch of rows l after the other (S_ll' of all rows may not fit into the memory)
 !> \param alpha α
 !> \param A A_li
-!> \param B B_l'i
-!> \param E E_l'm
+!> \param B B_li
+!> \param E E_lm
 !> \param R R_lm
-!> \param C C_ln; without C, the first sum is squared
-!> \param add_transpose also R_l'm += α Σ_l (Σ_i A_li B_l'i) (Σ_n C_ln E_l'n) E_lm
+!> \param C C_ln; without C, T_ll' = S_ll'
+!> \param symmetrize S_ll' = Σ_i (A_li B_l'i + B_li A_l'i)
 ! **************************************************************************************************
-   SUBROUTINE add_elementwise_product_times_matrix(alpha, A, B, E, R, C, add_transpose)
+   SUBROUTINE add_elementwise_product_times_matrix(alpha, A, B, E, R, C, symmetrize)
       REAL(KIND=dp), INTENT(IN)                          :: alpha
       TYPE(cp_fm_type), INTENT(IN)                       :: A, B, E, R
       TYPE(cp_fm_type), INTENT(IN), OPTIONAL             :: C
-      LOGICAL, INTENT(IN), OPTIONAL                      :: add_transpose
+      LOGICAL, INTENT(IN), OPTIONAL                      :: symmetrize
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'add_elementwise_product_times_matrix'
 
-      INTEGER                                            :: batch_size, first, first_l, handle, &
-                                                            last, last_l, n, n_l, n_rows, rank, &
-                                                            rank_first, rank_last
-      LOGICAL                                            :: transpose_too
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: A_rows, AB, B_batch, B_rows, C_rows, CE, &
-                                                            E_batch, E_rows, R_batch, R_rows
-      TYPE(cp_fm_type)                                   :: R_change
-      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER                                            :: first, handle, n, n_i, n_l, n_m, n_rows
+      TYPE(cp_fm_type)                                   :: S, T
 
       CALL timeset(routineN, handle)
 
-      transpose_too = .FALSE.
-      IF (PRESENT(add_transpose)) transpose_too = add_transpose
-      para_env => A%matrix_struct%para_env
-      n_l = A%matrix_struct%nrow_global
-      CALL rows_of_rank(n_l, para_env%mepos, para_env%num_pe, first_l, last_l, n_rows)
-      CALL copy_fm_to_array(A, first_l, last_l, 1, A%matrix_struct%ncol_global, A_rows)
-      CALL copy_fm_to_array(B, first_l, last_l, 1, B%matrix_struct%ncol_global, B_rows)
-      CALL copy_fm_to_array(E, first_l, last_l, 1, E%matrix_struct%ncol_global, E_rows)
-      IF (PRESENT(C)) CALL copy_fm_to_array(C, first_l, last_l, 1, C%matrix_struct%ncol_global, C_rows)
-      ALLOCATE (R_rows(n_rows, SIZE(E_rows, 2)), SOURCE=0.0_dp)
-
-      batch_size = MAX(1, INT(grid_matrix_elements/(REAL(n_l, dp)/para_env%num_pe + 1.0_dp)))
-      DO rank = 0, para_env%num_pe - 1
-         CALL rows_of_rank(n_l, rank, para_env%num_pe, rank_first, rank_last)
-         DO first = rank_first, rank_last, batch_size
-            last = MIN(first + batch_size - 1, rank_last)
-            n = last - first + 1
-            CALL bcast_rows(B_rows, first - first_l + 1, n, rank, para_env, B_batch)
-            CALL bcast_rows(E_rows, first - first_l + 1, n, rank, para_env, E_batch)
-            ALLOCATE (AB(n_rows, n))
-            CALL dgemm("N", "T", n_rows, n, SIZE(A_rows, 2), 1.0_dp, A_rows, MAX(1, n_rows), &
-                       B_batch, n, 0.0_dp, AB, MAX(1, n_rows))
-            IF (PRESENT(C)) THEN
-               ALLOCATE (CE(n_rows, n))
-               CALL dgemm("N", "T", n_rows, n, SIZE(C_rows, 2), 1.0_dp, C_rows, MAX(1, n_rows), &
-                          E_batch, n, 0.0_dp, CE, MAX(1, n_rows))
-               AB(:, :) = AB*CE
-               DEALLOCATE (CE)
-            ELSE
-               AB(:, :) = AB**2
-            END IF
-            CALL dgemm("N", "N", n_rows, SIZE(E_rows, 2), n, alpha, AB, MAX(1, n_rows), E_batch, n, &
-                       1.0_dp, R_rows, MAX(1, n_rows))
-            IF (transpose_too) THEN
-               ALLOCATE (R_batch(n, SIZE(E_rows, 2)))
-               CALL dgemm("T", "N", n, SIZE(E_rows, 2), n_rows, alpha, AB, MAX(1, n_rows), E_rows, &
-                          MAX(1, n_rows), 0.0_dp, R_batch, n)
-               CALL para_env%sum(R_batch, rank)
-               IF (rank == para_env%mepos) THEN
-                  R_rows(first - first_l + 1:last - first_l + 1, :) = &
-                     R_rows(first - first_l + 1:last - first_l + 1, :) + R_batch
-               END IF
-               DEALLOCATE (R_batch)
-            END IF
-            DEALLOCATE (AB)
-         END DO
+      CALL cp_fm_get_info(A, nrow_global=n_l, ncol_global=n_i)
+      CALL cp_fm_get_info(E, ncol_global=n_m)
+      n_rows = MIN(n_l, MAX(1, INT(grid_matrix_elements*A%matrix_struct%para_env%num_pe/n_l)))
+      CALL cp_fm_create(S, A%matrix_struct, nrow=n_rows, ncol=n_l, set_zero=.TRUE.)
+      IF (PRESENT(C)) CALL cp_fm_create(T, S%matrix_struct, set_zero=.TRUE.)
+      DO first = 1, n_l, n_rows
+         n = MIN(n_rows, n_l - first + 1)
+         CALL parallel_gemm("N", "T", n, n_l, n_i, 1.0_dp, A, B, 0.0_dp, S, a_first_row=first)
+         IF (PRESENT(symmetrize)) THEN
+            IF (symmetrize) CALL parallel_gemm("N", "T", n, n_l, n_i, 1.0_dp, B, A, 1.0_dp, S, &
+                                               a_first_row=first)
+         END IF
+         IF (PRESENT(C)) THEN
+            CALL parallel_gemm("N", "T", n, n_l, n_m, 1.0_dp, C, E, 0.0_dp, T, a_first_row=first)
+            CALL cp_fm_schur_product(S, T, S)
+         ELSE
+            CALL cp_fm_schur_product(S, S, S)
+         END IF
+         CALL parallel_gemm("N", "N", n, n_m, n_l, alpha, S, E, 1.0_dp, R, c_first_row=first)
       END DO
-
-      CALL cp_array_to_fm(R_rows, R%matrix_struct, first_l, last_l, 1, SIZE(R_rows, 2), R_change)
-      CALL cp_fm_scale_and_add(1.0_dp, R, 1.0_dp, R_change)
-      CALL cp_fm_release(R_change)
+      CALL cp_fm_release(S)
+      IF (PRESENT(C)) CALL cp_fm_release(T)
 
       CALL timestop(handle)
 
    END SUBROUTINE add_elementwise_product_times_matrix
-
-! **************************************************************************************************
-!> \brief Rows and columns of a distributed matrix, every rank its own; cp_fm_to_array would release
-!>        the matrix
-!> \param matrix distributed matrix
-!> \param first_row first row for this rank
-!> \param last_row last row for this rank
-!> \param first_col first column for this rank
-!> \param last_col last column for this rank
-!> \param array the rows and columns of this rank
-! **************************************************************************************************
-   SUBROUTINE copy_fm_to_array(matrix, first_row, last_row, first_col, last_col, array)
-      TYPE(cp_fm_type), INTENT(IN)                       :: matrix
-      INTEGER, INTENT(IN)                                :: first_row, last_row, first_col, last_col
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
-         INTENT(OUT)                                     :: array
-
-      TYPE(cp_fm_type)                                   :: matrix_copy
-
-      CALL cp_fm_create(matrix_copy, matrix%matrix_struct)
-      CALL cp_fm_to_fm(matrix, matrix_copy)
-      CALL cp_fm_to_array(array, first_row, last_row, first_col, last_col, matrix_copy)
-
-   END SUBROUTINE copy_fm_to_array
-
-! **************************************************************************************************
-!> \brief Sends rows of one rank to all ranks
-!> \param rows rows of this rank
-!> \param first first row to be sent, index in rows of the rank that sends
-!> \param n number of rows to be sent
-!> \param rank the rank that sends
-!> \param para_env ranks
-!> \param batch the n rows
-! **************************************************************************************************
-   SUBROUTINE bcast_rows(rows, first, n, rank, para_env, batch)
-      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: rows
-      INTEGER, INTENT(IN)                                :: first, n, rank
-      TYPE(mp_para_env_type), INTENT(IN)                 :: para_env
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :), &
-         INTENT(OUT)                                     :: batch
-
-      ALLOCATE (batch(n, SIZE(rows, 2)))
-      IF (rank == para_env%mepos) batch(:, :) = rows(first:first + n - 1, :)
-      CALL para_env%bcast(batch, rank)
-
-   END SUBROUTINE bcast_rows
 
 ! **************************************************************************************************
 !> \brief Forces and stress from two-centre integrals of the RI basis functions,
@@ -276,6 +196,7 @@ CONTAINS
                                                             rb_image(3), term(3)
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: G_ab, G_block, G_rows, U_a, U_b
       TYPE(coulomb_integral_context_type)                :: context
+      TYPE(cp_fm_type)                                   :: G_copy
       TYPE(gto_basis_set_type), POINTER                  :: basis_a, basis_b
 
       CALL timeset(routineN, handle)
@@ -300,7 +221,10 @@ CONTAINS
          first_P = 1
          last_P = 0
       END IF
-      CALL copy_fm_to_array(G, first_P, last_P, 1, n_RI, G_rows)
+      ! cp_fm_to_array releases its matrix
+      CALL cp_fm_create(G_copy, G%matrix_struct)
+      CALL cp_fm_to_fm(G, G_copy)
+      CALL cp_fm_to_array(G_rows, first_P, last_P, 1, n_RI, G_copy)
       ! range of the interaction, as in the screening of the integrals
       dr_ab = HUGE(1.0_dp)
       IF (v_operator%potential_type /= do_potential_coulomb) THEN
@@ -398,18 +322,20 @@ CONTAINS
       REAL(KIND=dp), INTENT(INOUT)                       :: dE_dR(:, :), virial(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'forces_stress_from_fit_coefficients_gamma'
+      ! matrices of the size (points of the sphere) x (AO + RI functions of one atom) in the fit
+      REAL(KIND=dp), PARAMETER                           :: matrices_per_sphere = 3.0_dp
 
-      INTEGER                                            :: atom, handle, i_my, i_thread, n_atom, &
-                                                            n_rows, next_progress, rank_in_group, &
-                                                            ranks_in_group, ranks_per_fit
+      INTEGER :: atom, first, first_P, handle, i_my, i_thread, last, last_P, n_atom, n_rows, &
+         next_progress, rank_in_group, ranks_in_group, ranks_per_fit
       INTEGER(KIND=omp_lock_kind), ALLOCATABLE, &
          DIMENSION(:)                                    :: lock_of_atom
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: ao_atoms, ao_col_start, first_AO, &
-                                                            grid_idx, my_atoms, n_points, sizes_RI
+                                                            grid_idx, my_atoms, sizes_RI
       LOGICAL                                            :: all_points, periodic
       REAL(KIND=dp)                                      :: array_bytes, n_AO, n_grid, t_start
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, columns, dE_dphi_atom, phi_atom, U_Pp
-      TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: B_of_atom, dE_dphi_columns, Z_of_atom
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: B, B_columns, columns, dE_dphi_atom, &
+                                                            phi_atom, U_Pp, Z_columns
+      TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: dE_dphi_columns
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env_group
       TYPE(cp_fm_type)                                   :: phi, Z_lP
       TYPE(mp_para_env_type), POINTER                    :: group
@@ -423,22 +349,23 @@ CONTAINS
       all_points = ri_rs%fit_on_all_grid_points
       periodic = ANY(ri_rs%cell%perd /= 0)
       CALL ri_sizes_of_atoms(ri_rs, auto_ri, sizes_RI)
-      ALLOCATE (first_AO(n_atom), n_points(n_atom))
+      ALLOCATE (first_AO(n_atom))
       first_AO(:) = [(SUM(ri_rs%sizes_AO(1:atom - 1)) + 1, atom=1, n_atom)]
-      n_points(:) = ri_rs%n_grid_points
       ! a sphere whose D_ll' does not fit in the memory of one rank is solved by a group of ranks, as
       ! in the fit of Z_lP
       ranks_per_fit = 1
       IF (.NOT. all_points) THEN
-         ! dE_dphi_columns, B_of_atom, Z_of_atom, and the matrices of the sphere of one atom
+         ! dE_dphi_columns, B_columns, Z_columns, and the matrices of the sphere of one atom
          n_grid = REAL(ri_rs%n_grid_points, dp)
          n_AO = REAL(SUM(ri_rs%sizes_AO), dp)
          array_bytes = real_bytes*(n_grid*(n_AO + 2.0_dp*SUM(sizes_RI)/ri_rs%para_env%num_pe) + &
-                                   3.0_dp*REAL(ri_rs%fit_max_grid, dp)*(n_AO + MAXVAL(sizes_RI)))
+                                   matrices_per_sphere*REAL(ri_rs%fit_max_grid, dp)* &
+                                   (n_AO + MAXVAL(sizes_RI)))
          ranks_per_fit = ranks_of_largest_fit(ri_rs, array_bytes)
       END IF
-      CALL assign_global_fit_atoms(ri_rs%para_env, sizes_RI, n_points, my_atoms, rank_in_group, &
-                                   ranks_in_group, min_ranks_per_group=ranks_per_fit)
+      CALL assign_global_fit_atoms(ri_rs%para_env, sizes_RI, my_atoms, rank_in_group, &
+                                   ranks_in_group, first_P, min_ranks_per_group=ranks_per_fit)
+      last_P = first_P - 1 + SUM(sizes_RI(my_atoms))
       ALLOCATE (group)
       CALL group%from_split(ri_rs%para_env, ri_rs%para_env%mepos - rank_in_group)
       NULLIFY (blacs_env_group)
@@ -457,9 +384,9 @@ CONTAINS
                                   periodic_images=periodic, all_points=.TRUE.)
          ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)), SOURCE=0.0_dp)
       ELSE
-         CALL columns_of_atoms(Z_lP, sizes_RI, my_atoms, Z_of_atom)
+         CALL cp_fm_to_array(Z_columns, 1, ri_rs%n_grid_points, first_P, last_P, Z_lP)
       END IF
-      CALL columns_of_atoms(dE_dZ, sizes_RI, my_atoms, B_of_atom)
+      CALL cp_fm_to_array(B_columns, 1, ri_rs%n_grid_points, first_P, last_P, dE_dZ)
 
       ! integral tables, workspaces of the threads and locks of the AO columns for all atoms P
       CALL three_centre_context_create(context, ri_rs%ri_metric, ri_rs%basis_set_AO, &
@@ -479,6 +406,7 @@ CONTAINS
       END DO
 
       ALLOCATE (dE_dphi_columns(n_atom))
+      last = 0
       next_progress = 1
       t_start = m_walltime()
       DO i_my = 1, SIZE(my_atoms)
@@ -493,8 +421,9 @@ CONTAINS
             ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)), SOURCE=0.0_dp)
          END IF
          ALLOCATE (B(n_rows, sizes_RI(atom)))
-         B(:, :) = B_of_atom(i_my)%array(grid_idx(1:n_rows), :)
-         DEALLOCATE (B_of_atom(i_my)%array)
+         first = last + 1
+         last = last + sizes_RI(atom)
+         B(:, :) = B_columns(grid_idx(1:n_rows), first:last)
 
          IF (.NOT. all_points) THEN
             ! 2. B_lP on the sphere of the atom and the change of D_ll'
@@ -504,9 +433,8 @@ CONTAINS
                CALL solve_Z_lP_of_cluster(phi_atom, B, ri_rs%tikhonov)
             END IF
             CALL add_change_of_fit_matrix_of_sphere(phi_atom, B, &
-                                                    Z_of_atom(i_my)%array(grid_idx(1:n_rows), :), &
+                                                    Z_columns(grid_idx(1:n_rows), first:last), &
                                                     ri_rs%tikhonov, blacs_env_group, dE_dphi_atom)
-            DEALLOCATE (Z_of_atom(i_my)%array)
          END IF
 
          ! 3. Change of d_lP; without AUTO_RI, U_Pp is not allocated and is an absent argument
@@ -543,6 +471,7 @@ CONTAINS
          DEALLOCATE (phi_atom)
          CALL ri_rs%para_env%sum(dE_dphi_atom)
          CALL cp_fm_set_submatrix(dE_dphi, dE_dphi_atom, alpha=1.0_dp, beta=1.0_dp)
+         DEALLOCATE (dE_dphi_atom)
       ELSE
          ! sum over the ranks, one atom μ after the other
          DO atom = 1, n_atom
@@ -561,41 +490,6 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE forces_stress_from_fit_coefficients_gamma
-
-! **************************************************************************************************
-!> \brief All rows of the columns P of the atoms of this rank
-!> \param matrix distributed matrix, released here
-!> \param sizes_RI number of columns P of every atom
-!> \param my_atoms atoms of this rank
-!> \param columns columns of my_atoms
-! **************************************************************************************************
-   SUBROUTINE columns_of_atoms(matrix, sizes_RI, my_atoms, columns)
-      TYPE(cp_fm_type), INTENT(INOUT)                    :: matrix
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: sizes_RI, my_atoms
-      TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:), &
-         INTENT(OUT)                                     :: columns
-
-      INTEGER                                            :: first, i_my, last, max_atoms
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: columns_of_atom
-
-      ALLOCATE (columns(SIZE(my_atoms)))
-      max_atoms = SIZE(my_atoms)
-      CALL matrix%matrix_struct%para_env%max(max_atoms)
-      DO i_my = 1, max_atoms
-         ! no columns for a rank with fewer atoms
-         first = 1
-         last = 0
-         IF (i_my <= SIZE(my_atoms)) THEN
-            last = SUM(sizes_RI(:my_atoms(i_my)))
-            first = last - sizes_RI(my_atoms(i_my)) + 1
-         END IF
-         CALL copy_fm_to_array(matrix, 1, matrix%matrix_struct%nrow_global, first, last, &
-                               columns_of_atom)
-         IF (i_my <= SIZE(my_atoms)) ALLOCATE (columns(i_my)%array, SOURCE=columns_of_atom)
-      END DO
-      CALL cp_fm_release(matrix)
-
-   END SUBROUTINE columns_of_atoms
 
 ! **************************************************************************************************
 !> \brief Adds a matrix with some grid points and atoms to the columns of these atoms with all grid
@@ -686,7 +580,7 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: BZ_ll, phi_phi_ll
 
       CALL add_elementwise_product_times_matrix(-2.0_dp, B, Z_lP, phi, dE_dphi, C=phi, &
-                                                add_transpose=.TRUE.)
+                                                symmetrize=.TRUE.)
 
       ! the term with λ: Σ_P B_lP Z_lP and Σ_ν ϕ_ν(r_l)²
       CALL cp_fm_get_info(phi, nrow_global=n_l, nrow_local=nrow_local, ncol_local=ncol_phi, &
@@ -730,19 +624,17 @@ CONTAINS
 
       INTEGER                                            :: i_col, ncol_local, nrow_local
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
-      TYPE(cp_fm_struct_type), POINTER                   :: ao_struct, ri_struct
+      TYPE(cp_fm_struct_type), POINTER                   :: ao_struct
       TYPE(cp_fm_type)                                   :: fm_B, fm_dE_dphi, fm_phi, fm_Z
 
-      NULLIFY (ao_struct, ri_struct)
+      NULLIFY (ao_struct)
       CALL cp_fm_struct_create(ao_struct, context=blacs_env, nrow_global=SIZE(phi, 1), &
                                ncol_global=SIZE(phi, 2))
-      CALL cp_fm_struct_create(ri_struct, template_fmstruct=ao_struct, ncol_global=SIZE(B, 2))
       CALL cp_fm_create(fm_phi, ao_struct)
       CALL cp_fm_create(fm_dE_dphi, ao_struct, set_zero=.TRUE.)
-      CALL cp_fm_create(fm_B, ri_struct)
-      CALL cp_fm_create(fm_Z, ri_struct)
+      CALL cp_fm_create(fm_B, ao_struct, ncol=SIZE(B, 2))
+      CALL cp_fm_create(fm_Z, ao_struct, ncol=SIZE(B, 2))
       CALL cp_fm_struct_release(ao_struct)
-      CALL cp_fm_struct_release(ri_struct)
       CALL cp_fm_set_submatrix(fm_phi, phi)
       CALL cp_fm_set_submatrix(fm_B, B)
       CALL cp_fm_set_submatrix(fm_Z, Z_lP)

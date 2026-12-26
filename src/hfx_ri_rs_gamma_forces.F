@@ -41,7 +41,7 @@ MODULE hfx_ri_rs_gamma_forces
                                               cp_fm_type
    USE hfx_ri_rs_common,                ONLY: add_hfx_forces_and_virial_to_fock_4c,&
                                               ao_basis_overlap
-   USE hfx_ri_rs_gamma_types,           ONLY: hfx_ri_rs_gamma_type
+   USE hfx_ri_rs_types,                 ONLY: hfx_ri_rs_gamma_type
    USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: dp
    USE parallel_gemm_api,               ONLY: parallel_gemm
@@ -92,7 +92,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: alpha_s, dE_dm, virial(3, 3)
       REAL(KIND=dp), ALLOCATABLE                         :: dE_dR(:, :)
       TYPE(cp_fm_type)                                   :: dE_dmetric, dE_dphi, dE_dV, dE_dZ, &
-                                                            dE_dZ_M_inverse
+                                                            dE_dZtilde
 
       IF (hf_fraction == 0.0_dp) RETURN
       CALL timeset(routineN, handle)
@@ -100,9 +100,9 @@ CONTAINS
       alpha_s = hf_fraction*MERGE(0.5_dp, 1.0_dp, SIZE(rho_ao, 1) == 1)
 
       ! ∂E/∂ϕ_μ(r_l), ∂E/∂Z̃_lP and ∂E/∂V_PQ
-      CALL exchange_energy_derivatives(ri_rs_hfx, rho_ao, alpha_s, dE_dphi, dE_dZ_M_inverse, dE_dV)
+      CALL exchange_energy_derivatives(ri_rs_hfx, rho_ao, alpha_s, dE_dphi, dE_dZtilde, dE_dV)
 
-      ! dE/dR_A = Σ_μν ∂E/∂S_μν dS_μν/dR_A, and ∂E/∂m
+      ! dE/dR_A = Σ_μν ∂E/∂S_μν dS_μν/dR_A (its stress is added inside), and ∂E/∂m
       ALLOCATE (dE_dR(3, ri_rs_hfx%ri_rs%n_atom), SOURCE=0.0_dp)
       CALL overlap_forces_stress(qs_env, ri_rs_hfx, rho_ao, alpha_s, dE_dm, dE_dR)
 
@@ -112,7 +112,7 @@ CONTAINS
                                               potential_parameter, dE_dV, dE_dm, dE_dR, virial)
 
       ! Σ_lP ∂E/∂Z̃_lP dZ̃_lP = Σ_lP ∂E/∂Z_lP dZ_lP + Σ_PQ ∂E/∂M_PQ dM_PQ for Z̃_lP = Σ_Q Z_lQ M⁺_QP
-      CALL fit_and_metric_derivatives(ri_rs_hfx, dE_dZ_M_inverse, dE_dZ, dE_dmetric)
+      CALL fit_and_metric_derivatives(ri_rs_hfx, dE_dZtilde, dE_dZ, dE_dmetric)
 
       ! dE/dR_A += Σ_PQ ∂E/∂M_PQ dM_PQ/dR_A
       CALL forces_stress_from_two_centre_integrals(ri_rs_hfx%ri_rs, ri_rs_hfx%auto_ri, &
@@ -150,14 +150,14 @@ CONTAINS
 !> \param rho_ao P^σ_μν, indexed (spin, 1)
 !> \param alpha_s α s
 !> \param dE_dphi ∂E/∂ϕ_μ(r_l), created here
-!> \param dE_dZ_M_inverse ∂E/∂Z̃_lP with Z̃_lP = Σ_Q Z_lQ M⁺_QP, created here
+!> \param dE_dZtilde ∂E/∂Z̃_lP with Z̃_lP = Σ_Q Z_lQ M⁺_QP, created here
 !> \param dE_dV ∂E/∂V_PQ, created here
 ! **************************************************************************************************
-   SUBROUTINE exchange_energy_derivatives(ri_rs_hfx, rho_ao, alpha_s, dE_dphi, dE_dZ_M_inverse, dE_dV)
+   SUBROUTINE exchange_energy_derivatives(ri_rs_hfx, rho_ao, alpha_s, dE_dphi, dE_dZtilde, dE_dV)
       TYPE(hfx_ri_rs_gamma_type), INTENT(IN)             :: ri_rs_hfx
       TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: rho_ao
       REAL(KIND=dp), INTENT(IN)                          :: alpha_s
-      TYPE(cp_fm_type), INTENT(OUT)                      :: dE_dphi, dE_dZ_M_inverse, dE_dV
+      TYPE(cp_fm_type), INTENT(OUT)                      :: dE_dphi, dE_dZtilde, dE_dV
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'exchange_energy_derivatives'
 
@@ -177,11 +177,11 @@ CONTAINS
 
       ! Z̃_lP = Σ_Q Z_lQ M⁺_QP and Σ_Q Z̃_lQ V_QP
       CALL cp_fm_create(Z_M_inverse, Z_lP%matrix_struct)
-      CALL cp_fm_create(Z_M_inverse_V, Z_lP%matrix_struct)
       CALL parallel_gemm("N", "N", n_l, n_RI, n_RI, 1.0_dp, Z_lP, M_inverse, 0.0_dp, Z_M_inverse)
+      CALL cp_fm_create(Z_M_inverse_V, Z_lP%matrix_struct)
+      CALL cp_fm_release(Z_lP)
       CALL parallel_gemm("N", "N", n_l, n_RI, n_RI, 1.0_dp, Z_M_inverse, ri_rs_hfx%interaction, &
                          0.0_dp, Z_M_inverse_V)
-      CALL cp_fm_release(Z_lP)
 
       CALL cp_fm_create(dE_dphi, phi%matrix_struct, set_zero=.TRUE.)
       CALL cp_fm_create(phi_P, phi%matrix_struct)
@@ -192,8 +192,8 @@ CONTAINS
          CALL parallel_gemm("N", "N", n_l, n_ao, n_ao, 1.0_dp, phi, P, 0.0_dp, phi_P)
          CALL cp_fm_release(P)
          ! ∂E/∂ϕ_μ(r_l) -= 2 α s Σ_l' W_ll' D^σ_ll' Σ_ν P^σ_μν ϕ_ν(r_l')
-         CALL add_elementwise_product_times_matrix(-2.0_dp*alpha_s, Z_M_inverse_V, Z_M_inverse, phi_P, &
-                                                   dE_dphi, C=phi)
+         CALL add_elementwise_product_times_matrix(-2.0_dp*alpha_s, Z_M_inverse_V, Z_M_inverse, &
+                                                   phi_P, dE_dphi, C=phi)
          ! F_lP -= (α s/2) Σ_l' D^σ_ll' D^σ_ll' Z̃_l'P
          CALL add_elementwise_product_times_matrix(-0.5_dp*alpha_s, phi, phi_P, Z_M_inverse, F)
       END DO
@@ -202,9 +202,9 @@ CONTAINS
       CALL cp_fm_release(Z_M_inverse_V)
 
       ! ∂E/∂Z̃_lP = 2 Σ_Q F_lQ V_QP and ∂E/∂V_PQ = Σ_l Z̃_lP F_lQ
-      CALL cp_fm_create(dE_dZ_M_inverse, F%matrix_struct)
+      CALL cp_fm_create(dE_dZtilde, F%matrix_struct)
       CALL parallel_gemm("N", "N", n_l, n_RI, n_RI, 2.0_dp, F, ri_rs_hfx%interaction, 0.0_dp, &
-                         dE_dZ_M_inverse)
+                         dE_dZtilde)
       CALL cp_fm_create(dE_dV, M_inverse%matrix_struct)
       CALL parallel_gemm("T", "N", n_RI, n_RI, n_l, 1.0_dp, Z_M_inverse, F, 0.0_dp, dE_dV)
       CALL cp_fm_release(F)
@@ -229,13 +229,13 @@ CONTAINS
 !>        For a molecule with AUTO_RI, Σ_Q M_PQ X_Qi = λ_i Σ_Q M^A_PQ X_Qi with the blocks M^A_PQ of
 !>        M_PQ on one atom; they and µ do not change with the geometry.
 !> \param ri_rs_hfx Z_lP and X_Pi, λ_i, ε of the current geometry
-!> \param dE_dZ_M_inverse ∂E/∂Z̃_lP, released here to save memory
+!> \param dE_dZtilde ∂E/∂Z̃_lP, released here to save memory
 !> \param dE_dZ ∂E/∂Z_lP, created here
 !> \param dE_dmetric ∂E/∂M_PQ, created here
 ! **************************************************************************************************
-   SUBROUTINE fit_and_metric_derivatives(ri_rs_hfx, dE_dZ_M_inverse, dE_dZ, dE_dmetric)
+   SUBROUTINE fit_and_metric_derivatives(ri_rs_hfx, dE_dZtilde, dE_dZ, dE_dmetric)
       TYPE(hfx_ri_rs_gamma_type), INTENT(IN), TARGET     :: ri_rs_hfx
-      TYPE(cp_fm_type), INTENT(INOUT)                    :: dE_dZ_M_inverse
+      TYPE(cp_fm_type), INTENT(INOUT)                    :: dE_dZtilde
       TYPE(cp_fm_type), INTENT(OUT)                      :: dE_dZ, dE_dmetric
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'fit_and_metric_derivatives'
@@ -254,7 +254,7 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       ri_struct => ri_rs_hfx%interaction%matrix_struct
-      grid_struct => dE_dZ_M_inverse%matrix_struct
+      grid_struct => dE_dZtilde%matrix_struct
       n = ri_struct%nrow_global
       n_l = grid_struct%nrow_global
       CALL cp_fm_create(G, ri_struct)
@@ -275,8 +275,8 @@ CONTAINS
       ! 2. B_li and G_ij
       CALL create_fm_from_dbcsr(ri_rs_hfx%ri_rs%mat_Z_lP, ri_struct%context, Z_lP)
       CALL cp_fm_create(B, grid_struct)
-      CALL parallel_gemm("N", "N", n_l, n, n, 1.0_dp, dE_dZ_M_inverse, X, 0.0_dp, B)
-      CALL cp_fm_release(dE_dZ_M_inverse)
+      CALL parallel_gemm("N", "N", n_l, n, n, 1.0_dp, dE_dZtilde, X, 0.0_dp, B)
+      CALL cp_fm_release(dE_dZtilde)
       CALL parallel_gemm("T", "N", n, n, n_l, 1.0_dp, Z_lP, B, 0.0_dp, work)
       CALL cp_fm_release(Z_lP)
       CALL parallel_gemm("T", "N", n, n, n, 1.0_dp, X, work, 0.0_dp, G)

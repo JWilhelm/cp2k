@@ -1,7 +1,7 @@
 # RI-RS HF of two distant H2 molecules, Coulomb interaction, AUTO_RI, force against finite differences
 &GLOBAL
   PRINT_LEVEL MEDIUM
-  PROJECT 11_RIRS_HF_H2_dimer_0D_AUTO_RI_force_debug
+  PROJECT 12_RIRS_HF_H2_dimer_0D_AUTO_RI_force_debug
   RUN_TYPE DEBUG
 &END GLOBAL
 
