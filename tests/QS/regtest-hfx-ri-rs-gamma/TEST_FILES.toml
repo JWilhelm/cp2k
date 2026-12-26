@@ -28,3 +28,4 @@
   {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -6.87139835E-03},
   {matcher = "M031", tol = 1e-4, ref = -1.12997801815E+05}
 ]
+"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-8, ref = -1.130732561797700}]
