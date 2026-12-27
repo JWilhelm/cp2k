@@ -94,6 +94,7 @@ MODULE gw_ri_rs_kp_q0_corr
                                               evolt
    USE post_scf_bandstructure_types,    ONLY: post_scf_bandstructure_type
    USE post_scf_bandstructure_utils,    ONLY: greens_function_half_exponent,&
+                                              hfx_matrix_minus_fourier_sum,&
                                               occupied_and_empty_band_range,&
                                               orbital_occupation
    USE qs_environment_types,            ONLY: get_qs_env,&
@@ -155,6 +156,9 @@ MODULE gw_ri_rs_kp_q0_corr
    REAL(KIND=dp), PARAMETER :: resolved_energy_change = 0.5_dp
    ! a cube of the adaptive k mesh is split into 2 x 2 x 2 cubes of the next level
    REAL(KIND=dp), PARAMETER :: parts_of_split_cube = 8.0_dp
+   ! Displacement δ (bohr⁻¹) of the k points in the numerical derivative of the exchange matrix: the
+   ! relative error of the central difference is about (δR)²/6 = 1E-6 for cells at R = 30 bohr.
+   REAL(KIND=dp), PARAMETER :: k_displacement = 1.0E-4_dp
 
 CONTAINS
 
@@ -171,6 +175,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'prepare_ri_rs_gamma_correction'
 
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: dhfx_dk(:, :, :, :, :)
       INTEGER                                            :: handle, i_ao, i_atom, i_image, i_spin, &
                                                             n_img
       LOGICAL                                            :: created_scf_image_map
@@ -245,6 +250,11 @@ CONTAINS
       END DO
       CALL kpoint_release(kpoints_all)
       IF (created_scf_image_map) CALL kpoint_release(kpoints_scf)
+      ! RPA does not need the transition dipoles
+      IF (.NOT. bs_env%do_ri_rs_rpa) THEN
+         CALL k_derivative_of_hfx_matrix_minus_fourier_sum(qs_env, bs_env, dhfx_dk)
+         IF (ALLOCATED(dhfx_dk)) CALL MOVE_ALLOC(dhfx_dk, gwkp_env%dhfx_dk)
+      END IF
 
       CALL timestop(handle)
 
@@ -288,6 +298,67 @@ CONTAINS
       CALL release_csym_type(crystal_symmetry)
 
    END FUNCTION symmetry_orbits_of_k_points
+
+! **************************************************************************************************
+!> \brief The transition dipoles contain ∂H_μν(k)/∂k_α. After an SCF with HF%RI_RS, the images
+!>        K_μν(R) of the exchange matrix give K_μν(k) on the SCF k mesh, but not its slope there.
+!>        Compute the missing part at every mesh point k,
+!>
+!>          ∂ΔK_μν(k)/∂k_α = [ΔK_μν(k + δ e_α) - ΔK_μν(k - δ e_α)]/(2δ),
+!>          ΔK_μν(k) = K_μν(k) - Σ_R e^{ik·R} K_μν(R)      (hfx_matrix_minus_fourier_sum).
+!>
+!> \param qs_env exchange data and Kohn-Sham matrix of the SCF
+!> \param bs_env k mesh and cell
+!> \param dhfx_dk ∂ΔK_μν(k)/∂k_α of the k points of this rank, indexed (μ, ν, k, spin, α);
+!>        not allocated without HF%RI_RS
+! **************************************************************************************************
+   SUBROUTINE k_derivative_of_hfx_matrix_minus_fourier_sum(qs_env, bs_env, dhfx_dk)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: dhfx_dk(:, :, :, :, :)
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'k_derivative_of_hfx_matrix_minus_fourier_sum'
+
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: delta_K(:, :, :, :)
+      INTEGER                                            :: handle, i_dir, i_side, ikp, n_k
+      INTEGER, DIMENSION(3)                              :: periodic
+      REAL(KIND=dp)                                      :: displacement(3), hmat(3, 3)
+      REAL(KIND=dp), ALLOCATABLE                         :: xkp(:, :)
+      TYPE(cell_type), POINTER                           :: cell
+      TYPE(cp_cfm_type), ALLOCATABLE                     :: cfm_delta_K(:, :)
+
+      CALL timeset(routineN, handle)
+
+      CALL get_qs_env(qs_env, cell=cell)
+      CALL get_cell(cell=cell, h=hmat, periodic=periodic)
+      n_k = bs_env%kpoints_G%nkp
+      ALLOCATE (xkp(3, n_k))
+      directions: DO i_dir = 1, 3
+         IF (periodic(i_dir) == 0) CYCLE directions
+         DO i_side = 1, -1, -2
+            ! δ e_α in units of the reciprocal lattice vectors
+            displacement(:) = REAL(i_side, dp)*k_displacement*hmat(i_dir, :)/twopi
+            DO ikp = 1, n_k
+               xkp(:, ikp) = bs_env%kpoints_G%xkp(:, ikp) + displacement
+            END DO
+            CALL hfx_matrix_minus_fourier_sum(qs_env, bs_env, xkp, cfm_delta_K)
+            IF (.NOT. ALLOCATED(cfm_delta_K)) EXIT directions
+            ! the k points are distributed over the ranks like those of the MO coefficients
+            CALL mo_coefficients_of_rank(bs_env%para_env, cfm_delta_K, delta_K)
+            CALL cp_cfm_release(cfm_delta_K)
+            IF (.NOT. ALLOCATED(dhfx_dk)) THEN
+               ALLOCATE (dhfx_dk(bs_env%n_ao, bs_env%n_ao, SIZE(delta_K, 3), bs_env%n_spin, 3), &
+                         SOURCE=z_zero)
+            END IF
+            dhfx_dk(:, :, :, :, i_dir) = dhfx_dk(:, :, :, :, i_dir) + &
+                                         REAL(i_side, dp)/(2.0_dp*k_displacement)*delta_K
+            DEALLOCATE (delta_K)
+         END DO
+      END DO directions
+
+      CALL timestop(handle)
+
+   END SUBROUTINE k_derivative_of_hfx_matrix_minus_fourier_sum
 
 ! **************************************************************************************************
 !> \brief Γ-point correction: head and wing coefficients, integrated over the Brillouin zone.
@@ -2791,6 +2862,14 @@ CONTAINS
          IF (n_of_rank == 0) CYCLE
          i_k = first_k + para_env%mepos
          i_k_local = (first_k - 1)/para_env%num_pe + 1
+         ! after an SCF with HF%RI_RS: ∂H/∂k_α of the images + ∂[K(k) - Σ_R e^{ikR} K(R)]/∂k_α
+         IF (ALLOCATED(gwkp_env%dhfx_dk)) THEN
+            DO i_spin = 1, n_spin
+               operators_k(:, :, 3*(1 + i_spin) + 1:3*(1 + i_spin) + 3, 1) = &
+                  operators_k(:, :, 3*(1 + i_spin) + 1:3*(1 + i_spin) + 3, 1) + &
+                  gwkp_env%dhfx_dk(:, :, i_k_local, i_spin, :)
+            END DO
+         END IF
          DO i_spin = 1, n_spin
             n_mo = nmo_spin(i_spin)
             nocc = last_occupied(i_spin)
@@ -2859,6 +2938,7 @@ CONTAINS
       END IF
       DEALLOCATE (cell_cartesian, coeff_owned, d_cols, h_cols, nmo_spin, s_cols)
       IF (ALLOCATED(operators_k)) DEALLOCATE (operators_k)
+      IF (ALLOCATED(gwkp_env%dhfx_dk)) DEALLOCATE (gwkp_env%dhfx_dk)
       DEALLOCATE (gwkp_env%gamma_corr_index_to_cell, gwkp_env%gamma_corr_cell_to_index)
       NULLIFY (gwkp_env%gamma_corr_index_to_cell, gwkp_env%gamma_corr_cell_to_index)
 
