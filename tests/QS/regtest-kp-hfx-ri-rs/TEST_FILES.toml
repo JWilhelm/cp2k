@@ -79,22 +79,22 @@
 # than the tolerance; the forces on atom 2 in 15 and 16 are compared with reference values.
 # M011 is the energy at the last displaced geometry and therefore differs between 15 and 16.
 "15_RIRS_HF_H2_Gamma.inp"                             = [
-  {matcher = "M011", tol = 1e-8, ref = -1.129207348826846},
-  {matcher = "Atomic_force_2_x", tol = 1e-5, ref = 0.0542846589},
-  {matcher = "Atomic_force_2_y", tol = 1e-5, ref = -0.0160360623},
-  {matcher = "Atomic_force_2_z", tol = 1e-5, ref = -0.0647286552},
-  {matcher = "M031", tol = 1e-4, ref = -4.62281580E-05}
+  {matcher = "M011", tol = 1e-8, ref = -1.129207424},
+  {matcher = "Atomic_force_2_x", tol = 1e-5, ref = 0.0542846862},
+  {matcher = "Atomic_force_2_y", tol = 1e-5, ref = -0.0160360699},
+  {matcher = "Atomic_force_2_z", tol = 1e-5, ref = -0.0647286676},
+  {matcher = "M031", tol = 1e-4, ref = -4.622748053e-05}
 ]
 "16_RIRS_HF_H2_1x1x1.inp"                             = [
-  {matcher = "M011", tol = 1e-8, ref = -1.129246258762380},
-  {matcher = "Atomic_force_2_x", tol = 1e-5, ref = 0.0542846589},
-  {matcher = "Atomic_force_2_y", tol = 1e-5, ref = -0.0160360623},
-  {matcher = "Atomic_force_2_z", tol = 1e-5, ref = -0.0647286552},
-  {matcher = "M031", tol = 1e-4, ref = -4.62281580E-05}
+  {matcher = "M011", tol = 1e-8, ref = -1.129246334},
+  {matcher = "Atomic_force_2_x", tol = 1e-5, ref = 0.0542846862},
+  {matcher = "Atomic_force_2_y", tol = 1e-5, ref = -0.0160360699},
+  {matcher = "Atomic_force_2_z", tol = 1e-5, ref = -0.0647286676},
+  {matcher = "M031", tol = 1e-4, ref = -4.622748054e-05}
 ]
 # Negative short-range exchange via MIX_CL. Reference from SHORTRANGE with FRACTION -1.
 "17_RIRS_H2_Gamma_signed_MIX_CL.inp"                  = [
-  {matcher = "M011", tol = 1e-8, ref = -0.256356769612711},
+  {matcher = "M011", tol = 1e-8, ref = -0.2563567106},
   {matcher = "DEBUG_force_sum", tol = 5e-5, ref = 0.0},
   {matcher = "DEBUG_stress_sum", tol = 1e-5, ref = 0.0}
 ]

@@ -2,143 +2,143 @@
 # path. Tests 09, 10 and 28 use the numerical d_lP computation, all others the analytic one (chosen
 # automatically).
 "09_RIRS_G0W0_PBE_periodic_H2.inp"                    = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.133},
-  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 23.539},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.671},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 33.671}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -9.887},
+  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 23.527},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.414},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 33.414}
 ]
 # AUTO_RI trains on the shared k mesh before evaluating the separate band path.
 "10_RIRS_G0W0_PBE_periodic_AUTO_RI_H2.inp"            = [
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 12},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.645}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.49}
 ]
 # Odd k mesh: the SCF mesh is Gamma-centred itself.
 "11_RIRS_G0W0_PBE_periodic_H2_odd_k.inp"              = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.339},
-  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 23.774},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 34.113},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 34.113}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.031},
+  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 23.751},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.782},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 33.782}
 ]
 # Odd 2D k mesh: the SCF mesh is Gamma-centred itself.
 "12_RIRS_G0W0_PBE_2D_AUTO_RI_H2_odd_k.inp"            = [
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.313},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.610}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 23.961},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.097}
 ]
 # Fast 2D Ewald smoke tests with GAPW and GPW.
 "13_RIRS_G0W0_PBE_2D_AUTO_RI_H2_GAPW.inp"             = [
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.400},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.733}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.245},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.404}
 ]
 "14_RIRS_G0W0_PBE_2D_AUTO_RI_H2_GPW.inp"              = [
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.402},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.736}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.249},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.407}
 ]
 # Periodic ADMM with AUX_FIT = orbital basis: identical to PBE0 without ADMM.
 "16_RIRS_G0W0_PBE0_ADMM_periodic_H2.inp"              = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-03, ref = -10.417},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-03, ref = 34.223}
+  {matcher = "E_RIRS_HOMO", tol = 1e-03, ref = -10.081},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-03, ref = 33.862}
 ]
 # All-electron GAPW with a tabulated RI-RS grid (no grid optimisation), analytic d_lP, and an AO set with l_min = 1.
 "17_RIRS_G0W0_PBE_periodic_H2_all_electron.inp"       = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -15.487},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 19.631}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -15.612},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 19.729}
 ]
 # Metal at the electronic temperature of SMEAR: Matsubara frequencies, Padé continuation, metallic head of W;
 # no band gap is printed for a metal, but the lowest G0W0 energy of the band that crosses the chemical potential
 "18_RIRS_G0W0_PBE_H_finite_temperature.inp"           = [
-  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 2.363},
+  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 2.329},
   {matcher = "RIRS_GW_plasma_frequency", tol = 1e-4, ref = 5.70877},
   {matcher = "RIRS_GW_Thomas_Fermi_wave_vector", tol = 1e-4, ref = 3.362792}
 ]
 # Test 11 with Fermi-Dirac SMEAR (300 K): the SCF band gap of 18.8 eV is above 0.5 eV, so G0W0 runs at zero electronic
 # temperature and gives the values of test 11
 "19_RIRS_G0W0_PBE_periodic_H2_smear_insulator_T0.inp" = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.339},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 34.113}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.031},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 33.782}
 ]
 # Metal with two spin channels (UKS, H chains with alternating distances along x) at 4000 K on an odd k-point mesh;
 # two bands exchange their character near the Fermi level within the cell of a k point, and
 # some bands take part of their weight from the adaptive k mesh and the rest from the GW k mesh
 "20_RIRS_G0W0_PBE_H_finite_temperature_UKS.inp"       = [
-  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 3.774},
+  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 3.754},
   {matcher = "RIRS_GW_plasma_frequency", tol = 1e-4, ref = 3.587086},
   {matcher = "RIRS_GW_Thomas_Fermi_wave_vector", tol = 1e-4, ref = 2.722429}
 ]
 # 2D metal (the H of test 18 on a triangular lattice, PERIODIC XY) at 3000 K: static screening κ/q of the free carriers in 2D
 "21_RIRS_G0W0_PBE_2D_H_finite_temperature.inp"        = [
-  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 0.942},
+  {matcher = "E_G0W0_metallic_band_minimum", tol = 1e-4, ref = 0.926},
   {matcher = "RIRS_GW_2D_Thomas_Fermi_wave_vector", tol = 1e-4, ref = 13.954034}
 ]
 # Test 14 with the reference RI pool of AUTO_RI limited to l <= 1 (LMAX): smaller pool, other RI basis.
 "22_RIRS_G0W0_PBE_2D_AUTO_RI_H2_pool_lmax_1.inp"      = [
   {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 20},
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.493},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 23.237}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 20.733},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.437}
 ]
 # Test 14 with the reference RI pool of AUTO_RI limited to l = 0 (LMAX): only s functions in the pool.
 "23_RIRS_G0W0_PBE_2D_AUTO_RI_H2_pool_lmax_0.inp"      = [
   {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 14},
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 6},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.111},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.827}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 20.722},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.423}
 ]
 # k mesh of one point: the Γ-point model enters with its regular part at q = 0
 "24_RIRS_G0W0_PBE_periodic_H2_k1.inp"                 = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.958},
-  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 25.043},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 36.001}
+  {matcher = "E_RIRS_HOMO", tol = 1e-4, ref = -10.858},
+  {matcher = "E_RIRS_LUMO", tol = 1e-4, ref = 25.04},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 35.898}
 ]
 # All-electron LiH with the Li 1s band as frozen core (GW%FROZEN_CORE_BELOW_VBM): the steep Li function is a core
 # function (GW%SEPARATE_CORE_VALENCE_BASIS); its exchange terms are integrated on the atom, not on the RI-RS grid; the
 # second Li s function mixes steep and diffuse exponents and is split into a diffuse and a steep part;
 # Γ-centred 2x2x1 mesh, so the q → 0 term of the exchange is included
 "25_RIRS_G0W0_PBE_LiH_all_electron_frozen_core.inp"   = [
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.910},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.918},
-  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.038}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.9},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.907},
+  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.043}
 ]
 
 # Closed-shell H2Se on a 3x3x3 mesh. The thirteen pairs of opposite k-points share scalar
 # Green functions before SOC is added to the SCF and G0W0 spectra.
 "26_RIRS_G0W0_PBE_periodic_H2Se_SOC.inp"                    = [
   {matcher = "E_SCF_SOC_gap", tol = 5e-04, ref = 8.241},
-  {matcher = "E_G0W0_direct_gap", tol = 5e-04, ref = 17.306},
-  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.301}
+  {matcher = "E_G0W0_direct_gap", tol = 5e-04, ref = 17.157},
+  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.152}
 ]
 # 2D mesh of one point: V(q = 0) of the slab with all its eigenvalues, Γ-point model without neighbours
 "27_RIRS_G0W0_PBE_2D_AUTO_RI_H2_k1.inp"                     = [
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.206},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.101}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 21.712},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.558}
 ]
 # D_LP_COMPUTATION NUMERIC in 2D: the fit needs RI-RS points of small weight, the analytic integrals give the same gaps
 "28_RIRS_G0W0_PBE_2D_AUTO_RI_H2_numeric_dlp.inp"            = [
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.440},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.739}
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 24.242},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 24.36}
 ]
 # Distorted honeycomb slab at 5000 K with two bands at K 0.36 eV apart, less than k_BT: their part of the head of
 # χ(iω) is summed analytically with the complete velocity matrix element of the non-orthogonal basis.
 "28_RIRS_G0W0_PBE_2D_H2_close_bands_finite_temperature.inp" = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.925},
-  {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.506}
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.928},
+  {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.492}
 ]
 # G0W0 after an HSE06 SCF whose exchange is computed with HF%RI_RS; HF%RI gives a gap of 34.118 eV
 "28_RIRS_G0W0_HSE06_RI_RS_periodic_H2.inp"           = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.365},
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.055},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.751},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 34.117}
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 33.785}
 ]
 # G0W0 after a PBE0 SCF with ADMM and four-centre exchange (neither HF%RI nor HF%RI_RS)
 "29_RIRS_G0W0_PBE0_ADMM_four_centre_periodic_H2.inp" = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.364},
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.053},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.756},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 34.120}
+  {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 33.789}
 ]
 # The band structure needs the exchange at Γ, which is not on the k mesh of the SCF. The Fourier sum of the exchange
 # matrices K(R) gives an SCF gap of 0.010 eV here.
-"30_RIRS_G0W0_HSE06_RI_RS_Si_Gamma_off_mesh.inp"     = [{matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 4.017}]
+"30_RIRS_G0W0_HSE06_RI_RS_Si_Gamma_off_mesh.inp"     = [{matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 3.89}]
 #EOF

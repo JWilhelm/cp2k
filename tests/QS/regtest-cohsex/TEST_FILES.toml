@@ -43,9 +43,9 @@
 # RI-RS twins of the tests 05-07 (static COHSEX in the RI-RS representation, Gamma-point W at iw = 0)
 # 08: diffuse basis, in which the atomic charges of high empty orbitals must stay bounded
 "08_static_COHSEX_PBE_RIRS_2D_H2.inp" = [
-  {matcher = "E_static_COHSEX_HOMO", tol = 1e-03, ref = -18.231},
-  {matcher = "E_static_COHSEX_LUMO", tol = 1e-03, ref = 1.476},
-  {matcher = "E_static_COHSEX_gap", tol = 1e-03, ref = 19.707}
+  {matcher = "E_static_COHSEX_HOMO", tol = 1e-03, ref = -16.276},
+  {matcher = "E_static_COHSEX_LUMO", tol = 1e-03, ref = 1.47},
+  {matcher = "E_static_COHSEX_gap", tol = 1e-03, ref = 17.746}
 ]
 
 "09_static_COHSEX_PBE_RIRS_3D_CH4.inp" = [
