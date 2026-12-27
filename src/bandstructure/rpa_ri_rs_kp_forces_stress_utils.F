@@ -59,13 +59,13 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
         X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, X_ll_k_to_cells, &
         accumulate_exchange_phi_z, add_exchange_singular_weight, add_hermitian_columns_to_real, &
         add_ll_matrices_times_vectors, ao_bloch_sums_on_grid, budget_after_reserve, &
-        columns_per_mpi_batch, complex_bytes, coulomb_interaction_of_ll, &
-        eps_pseudo_inverse, exchange_energy_and_derivative_from_Phi_PQ, &
-        exchange_operator_times_orbitals, exchange_singular_mesh_sum, finish_exchange_derivatives, &
-        hermitian_columns_from_real, indices_of_minus_q, library_bytes, ll_batch_cols, &
-        mesh_points_in_exchange_order, metric_and_coulomb_adjoints, mo_coefficients_of_rank, &
-        project_ri_matrix_to_X_ll, real_bytes, regularized_inverse_eigenvalues, &
-        regularized_metric_inverse_adjoint, ri_matrix_of_q_type, similarity_transform
+        columns_per_mpi_batch, complex_bytes, coulomb_interaction_of_ll, eps_pseudo_inverse, &
+        exchange_energy_and_derivative_from_Phi_PQ, exchange_operator_times_orbitals, &
+        exchange_singular_mesh_sum, finish_exchange_derivatives, hermitian_columns_from_real, &
+        indices_of_minus_q, library_bytes, ll_batch_cols, mesh_points_in_exchange_order, &
+        metric_and_coulomb_adjoints, mo_coefficients_of_rank, project_ri_matrix_to_X_ll, &
+        real_bytes, regularized_inverse_eigenvalues, regularized_metric_inverse_adjoint, &
+        ri_matrix_of_q_type, similarity_transform
    USE virial_methods,                  ONLY: virial_pair_force
 #include "../base/base_uses.f90"
 

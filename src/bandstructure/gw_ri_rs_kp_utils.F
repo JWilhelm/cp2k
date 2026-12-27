@@ -69,14 +69,13 @@ MODULE gw_ri_rs_kp_utils
         add_sigma_x_of_steep_functions, ao_image_values_on_grid, bloch_orbitals_on_grid, &
         budget_after_reserve, bytes_per_GB, cells_of_k_mesh, columns_per_mpi_batch, &
         compensation_potential_adjoint, complex_bytes, compute_G_ll_k_from_MOs, &
-        compute_metric_inverse_at_q_zero, compute_ri_interaction_q, &
-        coulomb_matrix_from_K_q, coulomb_of_ri_functions_and_compensation_gaussians, &
-        coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
-        hermitian_columns_from_real, index_of_cell_of_k_mesh, library_bytes, ll_batch_cols, &
-        ll_images_at_k_points, ll_images_batch, max_number_of_nearest_cells, &
-        mesh_points_in_exchange_order, mo_coefficients_of_rank, neutralise_fitted_ll_charge, &
-        project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, real_bytes, &
-        regularized_inverse_eigenvalues, ri_columns_per_batch, ri_matrix_of_q_type, &
+        compute_metric_inverse_at_q_zero, compute_ri_interaction_q, coulomb_matrix_from_K_q, &
+        coulomb_of_ri_functions_and_compensation_gaussians, coulomb_potential_at_grid_points, &
+        exchange_grid_blocks_and_columns, hermitian_columns_from_real, index_of_cell_of_k_mesh, &
+        library_bytes, ll_batch_cols, ll_images_at_k_points, ll_images_batch, &
+        max_number_of_nearest_cells, mesh_points_in_exchange_order, mo_coefficients_of_rank, &
+        neutralise_fitted_ll_charge, project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, &
+        real_bytes, regularized_inverse_eigenvalues, ri_columns_per_batch, ri_matrix_of_q_type, &
         ri_rs_kp_create, ri_rs_kp_release, similarity_transform, unpack_ll_columns, &
         write_ri_rs_progress
 
@@ -759,10 +758,9 @@ CONTAINS
                                                             q_counts(:)
       LOGICAL, ALLOCATABLE                               :: cell_active(:), needed(:), &
                                                             needed_near_gamma(:)
-      REAL(KIND=dp) :: available_GB, budget, common_bytes, fft_bytes, &
-         G_ll_bytes, input_bytes, live_bytes, ll_bytes, n_ll_max, n_q_max, n_q_of_rank, &
-         panel_bytes, peak, previous_peak, projection_bytes, rows_bytes, &
-         stage_budget, time_bytes
+      REAL(KIND=dp) :: available_GB, budget, common_bytes, fft_bytes, G_ll_bytes, input_bytes, &
+         live_bytes, ll_bytes, n_ll_max, n_q_max, n_q_of_rank, panel_bytes, peak, previous_peak, &
+         projection_bytes, rows_bytes, stage_budget, time_bytes
       REAL(KIND=dp), ALLOCATABLE                         :: chi_R(:, :, :), &
                                                             greens_function_norms(:, :)
       TYPE(mp_comm_type)                                 :: column_env

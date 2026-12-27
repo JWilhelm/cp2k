@@ -36,75 +36,75 @@
 !>      12.2026 created
 ! **************************************************************************************************
 MODULE ri_rs_steep_products
-   USE auto_ri_types,                   ONLY: auto_ri_contraction_of_atom,&
-                                              auto_ri_type
-   USE aux_basis_set,                   ONLY: create_aux_basis
-   USE basis_set_container_types,       ONLY: add_basis_set_to_container,&
-                                              get_basis_from_container,&
-                                              remove_basis_from_container
-   USE basis_set_types,                 ONLY: combine_basis_sets,&
-                                              copy_gto_basis_set,&
-                                              gto_basis_set_p_type,&
-                                              gto_basis_set_type,&
-                                              init_cphi_and_sphi,&
-                                              init_orb_basis_set
-   USE cell_types,                      ONLY: pbc
-   USE cp_array_utils,                  ONLY: cp_2d_r_p_type
-   USE cp_blacs_env,                    ONLY: cp_blacs_env_type
-   USE cp_dbcsr_api,                    ONLY: &
+   USE auto_ri_types,                      ONLY: auto_ri_contraction_of_atom,&
+                                                 auto_ri_type
+   USE aux_basis_set,                      ONLY: create_aux_basis
+   USE basis_set_container_types,          ONLY: add_basis_set_to_container,&
+                                                 get_basis_from_container,&
+                                                 remove_basis_from_container
+   USE basis_set_types,                    ONLY: combine_basis_sets,&
+                                                 copy_gto_basis_set,&
+                                                 gto_basis_set_p_type,&
+                                                 gto_basis_set_type,&
+                                                 init_cphi_and_sphi,&
+                                                 init_orb_basis_set
+   USE cell_types,                         ONLY: pbc
+   USE cp_array_utils,                     ONLY: cp_2d_r_p_type
+   USE cp_blacs_env,                       ONLY: cp_blacs_env_type
+   USE cp_dbcsr_api,                       ONLY: &
         dbcsr_copy, dbcsr_create, dbcsr_distribution_get, dbcsr_distribution_new, &
         dbcsr_distribution_release, dbcsr_distribution_type, dbcsr_finalize, dbcsr_get_block_p, &
         dbcsr_get_info, dbcsr_get_num_blocks, dbcsr_get_readonly_block_p, &
         dbcsr_iterator_blocks_left, dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, &
         dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_put_block, dbcsr_release, &
         dbcsr_set, dbcsr_type, dbcsr_type_no_symmetry
-   USE cp_dbcsr_operations,             ONLY: copy_fm_to_dbcsr
-   USE cp_fm_basic_linalg,              ONLY: cp_fm_scale_and_add,&
-                                              cp_fm_transpose
-   USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
-                                              cp_fm_struct_release,&
-                                              cp_fm_struct_type
-   USE cp_fm_types,                     ONLY: cp_fm_create,&
-                                              cp_fm_get_info,&
-                                              cp_fm_release,&
-                                              cp_fm_set_element,&
-                                              cp_fm_set_submatrix,&
-                                              cp_fm_to_fm_submat_general,&
-                                              cp_fm_type
-   USE input_constants,                 ONLY: do_potential_coulomb
-   USE input_section_types,             ONLY: section_vals_type,&
-                                              section_vals_val_get
-   USE integral_library_types,          ONLY: coulomb_operator_type
-   USE kinds,                           ONLY: default_string_length,&
-                                              dp
-   USE libint_wrapper,                  ONLY: libint_max_am
-   USE mathconstants,                   ONLY: pi
-   USE mathlib,                         ONLY: diamat_all
-   USE orbital_pointers,                ONLY: init_orbital_pointers
-   USE parallel_gemm_api,               ONLY: parallel_gemm
-   USE particle_types,                  ONLY: particle_type
-   USE qs_environment_types,            ONLY: get_qs_env,&
-                                              qs_environment_type
-   USE qs_integral_utils,               ONLY: basis_set_list_setup
-   USE qs_interactions,                 ONLY: init_interaction_radii_orb_basis
-   USE qs_kind_types,                   ONLY: qs_kind_type
-   USE ri_rs_ao_on_grid,                ONLY: lattice_images_in_range
+   USE cp_dbcsr_operations,                ONLY: copy_fm_to_dbcsr
+   USE cp_fm_basic_linalg,                 ONLY: cp_fm_scale_and_add,&
+                                                 cp_fm_transpose
+   USE cp_fm_struct,                       ONLY: cp_fm_struct_create,&
+                                                 cp_fm_struct_release,&
+                                                 cp_fm_struct_type
+   USE cp_fm_types,                        ONLY: cp_fm_create,&
+                                                 cp_fm_get_info,&
+                                                 cp_fm_release,&
+                                                 cp_fm_set_element,&
+                                                 cp_fm_set_submatrix,&
+                                                 cp_fm_to_fm_submat_general,&
+                                                 cp_fm_type
+   USE input_constants,                    ONLY: do_potential_coulomb
+   USE input_section_types,                ONLY: section_vals_type,&
+                                                 section_vals_val_get
+   USE integral_library_types,             ONLY: coulomb_operator_type
+   USE kinds,                              ONLY: default_string_length,&
+                                                 dp
+   USE libint_wrapper,                     ONLY: libint_max_am
+   USE mathconstants,                      ONLY: pi
+   USE mathlib,                            ONLY: diamat_all
+   USE orbital_pointers,                   ONLY: init_orbital_pointers
+   USE parallel_gemm_api,                  ONLY: parallel_gemm
+   USE particle_types,                     ONLY: particle_type
+   USE qs_environment_types,               ONLY: get_qs_env,&
+                                                 qs_environment_type
+   USE qs_integral_utils,                  ONLY: basis_set_list_setup
+   USE qs_interactions,                    ONLY: init_interaction_radii_orb_basis
+   USE qs_kind_types,                      ONLY: qs_kind_type
+   USE ri_rs_ao_on_grid,                   ONLY: lattice_images_in_range
    USE ri_rs_diffuse_and_steep_basis_sets, ONLY: has_steep_primitives,&
-                                              read_separating_exponents,&
-                                              split_ao_functions_into_diffuse_and_steep_parts
-   USE ri_rs_gamma_dbcsr_matrices,      ONLY: create_fm_from_dbcsr
-   USE ri_rs_gamma_exchange,            ONLY: create_ao_matrix_in_phi_layout,&
-                                              exchange_interaction_of_basis_functions
-   USE ri_rs_three_centre_integrals,    ONLY: three_centre_context_create,&
-                                              three_centre_context_release,&
-                                              three_centre_integrals_of_atom_triple,&
-                                              three_centre_workspace_create,&
-                                              three_centre_workspace_release
-   USE ri_rs_types,                     ONLY: ri_rs_env,&
-                                              steep_products_of_atom_type,&
-                                              steep_products_type,&
-                                              three_centre_context_type,&
-                                              three_centre_workspace_type
+                                                 read_separating_exponents,&
+                                                 split_ao_functions_into_diffuse_and_steep_parts
+   USE ri_rs_gamma_dbcsr_matrices,         ONLY: create_fm_from_dbcsr
+   USE ri_rs_gamma_exchange,               ONLY: create_ao_matrix_in_phi_layout,&
+                                                 exchange_interaction_of_basis_functions
+   USE ri_rs_three_centre_integrals,       ONLY: three_centre_context_create,&
+                                                 three_centre_context_release,&
+                                                 three_centre_integrals_of_atom_triple,&
+                                                 three_centre_workspace_create,&
+                                                 three_centre_workspace_release
+   USE ri_rs_types,                        ONLY: ri_rs_env,&
+                                                 steep_products_of_atom_type,&
+                                                 steep_products_type,&
+                                                 three_centre_context_type,&
+                                                 three_centre_workspace_type
 #include "../base/base_uses.f90"
 
    IMPLICIT NONE

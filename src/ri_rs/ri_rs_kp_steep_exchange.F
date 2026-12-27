@@ -578,8 +578,9 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'one_centre_exchange_and_multipoles'
 
-      COMPLEX(KIND=dp), ALLOCATABLE :: c_valence(:, :), exchange_g(:, :), g(:, :), hard_complex(:, :), &
-         moment_bands(:, :), moment_g(:, :), multipole_atom(:, :), multipole_columns(:, :)
+      COMPLEX(KIND=dp), ALLOCATABLE :: c_valence(:, :), exchange_g(:, :), g(:, :), &
+         hard_complex(:, :), moment_bands(:, :), moment_g(:, :), multipole_atom(:, :), &
+         multipole_columns(:, :)
       COMPLEX(KIND=dp), ALLOCATABLE, TARGET              :: f_k_batch(:, :, :)
       COMPLEX(KIND=dp), DIMENSION(:, :, :), POINTER      :: atom_adjoint, f_k
       INTEGER :: cols_per_thread, first_col, first_k, handle, i, i_atom, i_k, i_kp, i_local, j, &
@@ -1421,18 +1422,18 @@ CONTAINS
                                                             multipole_adjoint(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'valence_compensation_exchange'
-      ! z(k) of all k is held for z_elements_per_block complex numbers (8 GB) of steep functions at once
       REAL(KIND=dp), PARAMETER                           :: elements_per_batch = 1.0E7_dp, &
                                                             z_elements_per_block = 5.0E8_dp
 
       COMPLEX(KIND=dp), ALLOCATABLE :: b(:, :), b_occ(:, :), beta(:, :, :), bloch_phase(:, :), &
          coeff_hard_occ(:, :, :), coeff_valence_occ(:, :, :), g_R(:, :, :), gamma_R(:, :, :), &
-         multipole_block(:, :), occ_z(:, :), phase_back(:, :), phase_forward(:, :), phi_k(:, :, :), potential_R(:, :, :), &
-         psi(:, :), s(:, :, :), s_occ(:, :), t(:, :, :), t_R(:, :, :), u(:, :, :), y(:, :), z(:, :)
-      INTEGER :: c, cells_per_thread, first_block, first_h, first_l, handle, i_atom, i_cell, i_ch, i_kp, &
-         i_local, i_R, image_shift(3), j_kp, k_per_thread, last_l, mesh(3), n, n_batch, n_block, &
-         n_cells_3c, n_cells_bvk, n_ch, n_comp, n_function, n_h, n_h_per_block, n_kp, n_kp_scf, n_mo, n_occ, &
-         n_own, n_own_points, n_steep, n_threads, row, shift_parity(3)
+         multipole_block(:, :), occ_z(:, :), phase_back(:, :), phase_forward(:, :), &
+         phi_k(:, :, :), potential_R(:, :, :), psi(:, :), s(:, :, :), s_occ(:, :), t(:, :, :), &
+         t_R(:, :, :), u(:, :, :), y(:, :), z(:, :)
+      INTEGER :: c, cells_per_thread, first_block, first_h, first_l, handle, i_atom, i_cell, i_ch, &
+         i_kp, i_local, i_R, image_shift(3), j_kp, k_per_thread, last_l, mesh(3), n, n_batch, &
+         n_block, n_cells_3c, n_cells_bvk, n_ch, n_comp, n_function, n_h, n_h_per_block, n_kp, &
+         n_kp_scf, n_mo, n_occ, n_own, n_own_points, n_steep, n_threads, row, shift_parity(3)
       INTEGER, ALLOCATABLE                               :: bvk_cells(:, :), ch_of_block(:), &
                                                             comp_of_block(:), hard_of_block(:)
       LOGICAL                                            :: forces
@@ -1441,6 +1442,8 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE                         :: atom_frac(:, :), image_sign(:, :, :), &
                                                             phi_cells(:, :, :), phi_R(:, :)
       TYPE(mp_para_env_type), POINTER                    :: env
+
+! z(k) of all k is held for z_elements_per_block complex numbers (8 GB) of steep functions at once
 
       CALL timeset(routineN, handle)
 
@@ -1500,250 +1503,255 @@ CONTAINS
       n_h_per_block = MAX(1, INT(z_elements_per_block/ &
                                  (REAL(n_function, dp)*REAL(1 + n_lm_compensation, dp)*REAL(n_kp, dp))))
       DO first_h = 1, SIZE(hard_functions), n_h_per_block
-      n_h = MIN(n_h_per_block, SIZE(hard_functions) - first_h + 1)
-      ch_of_block = PACK([(i_ch, i_ch=1, SIZE(ch_hard))], ch_hard >= first_h .AND. ch_hard < first_h + n_h)
-      n_ch = SIZE(ch_of_block)
-      n_steep = n_h + n_ch
-      comp_of_block = ch_comp(ch_of_block)
-      hard_of_block = ch_hard(ch_of_block) - first_h + 1
-      ALLOCATE (coeff_hard_occ(n_h, n_occ, n_kp_scf))
-      coeff_hard_occ(:, :, :) = coeff_occ(hard_functions(first_h:first_h + n_h - 1), :, :)
-      n_batch &
-         = MAX(1, &
-               MIN(n_own_points, &
-                   INT(elements_per_batch/(REAL(MAX(n_steep, n_function), &
-                                                dp)*REAL(MAX(n_kp, n_cells_bvk), dp)))))
-      ALLOCATE (image_sign(n_batch, SIZE(atom_positions, 2), n_cells_bvk))
-      ALLOCATE (phi_R(n_batch, n_function), phi_cells(n_batch, n_function, n_cells_3c), psi(n_batch, n_occ), &
-                potential_R(n_batch, n_comp, n_cells_bvk), t(n_batch, n_steep, n_kp_scf), &
-                t_R(n_batch, n_steep, n_cells_bvk), u(n_batch, n_steep, n_cells_bvk), &
-                s(n_batch, n_steep, n_kp))
-      IF (forces) THEN
-         ALLOCATE (beta(n_batch, n_steep, n_kp_scf), gamma_R(n_batch, n_steep, n_cells_bvk), &
-                   g_R(n_batch, n_comp, n_cells_bvk))
-      END IF
-      ALLOCATE (z(n_function*n_steep, n_kp))
-      phi_cells = 0.0_dp
-      potential_R = z_zero
-      z = z_zero
-      DO first_l = first_own_point, first_own_point + n_own_points - 1, n_batch
-         last_l = MIN(first_own_point + n_own_points - 1, first_l + n_batch - 1)
-         n = last_l - first_l + 1
-         ! ϕ_μ(k, r_l) of the valence functions; rows after n stay zero
-         DO i_R = 1, n_cells_3c
-            CALL values_of_valence_and_steep_functions( &
-               steep_env, first_function_of_atom, &
-               steep_env%ri_rs%grid_points(:, first_l:last_l), i_R, phi_R(1:n, :))
-            phi_R(1:n, hard_functions) = 0.0_dp
-            phi_cells(1:n, :, i_R) = phi_R(1:n, :)
-            phi_cells(n + 1:, :, i_R) = 0.0_dp
-         END DO
-         CALL bloch_sums_of_cells(steep_env%xkp(:, 1:n_kp), steep_env%ri_rs_kp%ao_image_cells, &
-                                  phi_cells, phi_k)
-         ! W_lc(R) of the grid points of this batch
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
-         !$OMP SHARED(bloch_phase, first_l, first_own_point, n, n_batch, n_cells_bvk, n_comp) &
-         !$OMP SHARED(n_kp_scf) &
-         !$OMP SHARED(n_own_points, potential_of_compensation, potential_R)
-         DO c = 1, n_comp
-            CALL zgemm('N', 'N', n, n_cells_bvk, n_kp_scf, z_one, &
-                       potential_of_compensation(first_l - first_own_point + 1:, c, 1), &
-                       n_own_points*n_comp, &
-                       bloch_phase, n_kp_scf, z_zero, potential_R(1, c, 1), n_batch*n_comp)
-         END DO
-         !$OMP END PARALLEL DO
-         ! W_lc(R + N m) = (-1)^(m·shift_parity) W_lc(R), m = nint((r_l - R_a - R)/N) in lattice units;
-         ! two equidistant images of opposite sign cancel
-         image_sign(:, :, :) = 1.0_dp
-         DO row = 1, n
-            grid_frac(:) = MATMUL(steep_env%ri_rs%cell%h_inv, &
-                                  steep_env%ri_rs%grid_points(:, first_l + row - 1))
-            DO i_cell = 1, n_cells_bvk
-               DO i_atom = 1, SIZE(atom_positions, 2)
-                  image_offset(:) = (grid_frac - atom_frac(:, i_atom) - REAL(bvk_cells(:, i_cell), dp))/ &
-                                    REAL(mesh, dp)
-                  image_shift(:) = NINT(image_offset)
-                  IF (MODULO(SUM(image_shift*shift_parity), 2) == 1) image_sign(row, i_atom, i_cell) = -1.0_dp
-                  IF (ANY(shift_parity == 1 .AND. &
-                          ABS(ABS(image_offset - image_shift) - 0.5_dp) < image_face_tolerance)) THEN
-                     image_sign(row, i_atom, i_cell) = 0.0_dp
-                  END IF
+         n_h = MIN(n_h_per_block, SIZE(hard_functions) - first_h + 1)
+         n_ch = COUNT(ch_hard >= first_h .AND. ch_hard < first_h + n_h)
+         ALLOCATE (ch_of_block(n_ch), comp_of_block(n_ch), hard_of_block(n_ch))
+         ch_of_block(:) = PACK([(i_ch, i_ch=1, SIZE(ch_hard))], &
+                               ch_hard >= first_h .AND. ch_hard < first_h + n_h)
+         n_steep = n_h + n_ch
+         comp_of_block(:) = ch_comp(ch_of_block)
+         hard_of_block(:) = ch_hard(ch_of_block) - first_h + 1
+         ALLOCATE (coeff_hard_occ(n_h, n_occ, n_kp_scf))
+         coeff_hard_occ(:, :, :) = coeff_occ(hard_functions(first_h:first_h + n_h - 1), :, :)
+         n_batch &
+            = MAX(1, &
+                  MIN(n_own_points, &
+                      INT(elements_per_batch/(REAL(MAX(n_steep, n_function), &
+                                                   dp)*REAL(MAX(n_kp, n_cells_bvk), dp)))))
+         ALLOCATE (image_sign(n_batch, SIZE(atom_positions, 2), n_cells_bvk))
+         ALLOCATE (phi_R(n_batch, n_function), phi_cells(n_batch, n_function, n_cells_3c), psi(n_batch, n_occ), &
+                   potential_R(n_batch, n_comp, n_cells_bvk), t(n_batch, n_steep, n_kp_scf), &
+                   t_R(n_batch, n_steep, n_cells_bvk), u(n_batch, n_steep, n_cells_bvk), &
+                   s(n_batch, n_steep, n_kp))
+         IF (forces) THEN
+            ALLOCATE (beta(n_batch, n_steep, n_kp_scf), gamma_R(n_batch, n_steep, n_cells_bvk), &
+                      g_R(n_batch, n_comp, n_cells_bvk))
+         END IF
+         ALLOCATE (z(n_function*n_steep, n_kp))
+         phi_cells = 0.0_dp
+         potential_R = z_zero
+         z = z_zero
+         DO first_l = first_own_point, first_own_point + n_own_points - 1, n_batch
+            last_l = MIN(first_own_point + n_own_points - 1, first_l + n_batch - 1)
+            n = last_l - first_l + 1
+            ! ϕ_μ(k, r_l) of the valence functions; rows after n stay zero
+            DO i_R = 1, n_cells_3c
+               CALL values_of_valence_and_steep_functions( &
+                  steep_env, first_function_of_atom, &
+                  steep_env%ri_rs%grid_points(:, first_l:last_l), i_R, phi_R(1:n, :))
+               phi_R(1:n, hard_functions) = 0.0_dp
+               phi_cells(1:n, :, i_R) = phi_R(1:n, :)
+               phi_cells(n + 1:, :, i_R) = 0.0_dp
+            END DO
+            CALL bloch_sums_of_cells(steep_env%xkp(:, 1:n_kp), steep_env%ri_rs_kp%ao_image_cells, &
+                                     phi_cells, phi_k)
+            ! W_lc(R) of the grid points of this batch
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
+            !$OMP SHARED(bloch_phase, first_l, first_own_point, n, n_batch, n_cells_bvk, n_comp) &
+            !$OMP SHARED(n_kp_scf) &
+            !$OMP SHARED(n_own_points, potential_of_compensation, potential_R)
+            DO c = 1, n_comp
+               CALL zgemm('N', 'N', n, n_cells_bvk, n_kp_scf, z_one, &
+                          potential_of_compensation(first_l - first_own_point + 1:, c, 1), &
+                          n_own_points*n_comp, &
+                          bloch_phase, n_kp_scf, z_zero, potential_R(1, c, 1), n_batch*n_comp)
+            END DO
+            !$OMP END PARALLEL DO
+            ! W_lc(R + N m) = (-1)^(m·shift_parity) W_lc(R), m = nint((r_l - R_a - R)/N) in lattice units;
+            ! two equidistant images of opposite sign cancel
+            image_sign(:, :, :) = 1.0_dp
+            DO row = 1, n
+               grid_frac(:) = MATMUL(steep_env%ri_rs%cell%h_inv, &
+                                     steep_env%ri_rs%grid_points(:, first_l + row - 1))
+               DO i_cell = 1, n_cells_bvk
+                  DO i_atom = 1, SIZE(atom_positions, 2)
+                     image_offset(:) = (grid_frac - atom_frac(:, i_atom) - REAL(bvk_cells(:, i_cell), dp))/ &
+                                       REAL(mesh, dp)
+                     image_shift(:) = NINT(image_offset)
+                     IF (MODULO(SUM(image_shift*shift_parity), 2) == 1) image_sign(row, i_atom, i_cell) = -1.0_dp
+                     IF (ANY(shift_parity == 1 .AND. &
+                             ABS(ABS(image_offset - image_shift) - 0.5_dp) < image_face_tolerance)) THEN
+                        image_sign(row, i_atom, i_cell) = 0.0_dp
+                     END IF
+                  END DO
                END DO
             END DO
-         END DO
-         DO i_cell = 1, n_cells_bvk
-            DO c = 1, n_comp
-               potential_R(1:n, c, i_cell) = potential_R(1:n, c, i_cell) + &
-                                             charge_interaction(first_l - first_own_point + 1: &
-                                                                last_l - first_own_point + 1, c)
-               potential_R(:, c, i_cell) = image_sign(:, (c - 1)/n_lm_compensation + 1, i_cell)*potential_R(:, c, i_cell)
+            DO i_cell = 1, n_cells_bvk
+               DO c = 1, n_comp
+                  potential_R(1:n, c, i_cell) = potential_R(1:n, c, i_cell) + &
+                                                charge_interaction(first_l - first_own_point + 1: &
+                                                                   last_l - first_own_point + 1, c)
+                  potential_R(:, c, i_cell) = image_sign(:, (c - 1)/n_lm_compensation + 1, i_cell)*potential_R(:, c, i_cell)
+               END DO
             END DO
+            ! t(k') = [t1, t2] and t(R)
+            ! forces: β(k) = ψ(k)* B_occ(k)ᵀ, B_occ = [Q C_occ; C_h,occ] of all λ
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(beta, coeff_hard_occ, coeff_occ, forces, multipole_all_occ, multipole_occ) &
+            !$OMP SHARED(ch_of_block, n_batch, n_ch, n_function, n_h) &
+            !$OMP SHARED(n_kp_scf, n_occ, n_steep, phi_k, t) &
+            !$OMP PRIVATE(b_occ, multipole_block, psi)
+            DO j_kp = 1, n_kp_scf
+               CALL zgemm('N', 'N', n_batch, n_occ, n_function, z_one, phi_k(:, :, j_kp), n_batch, &
+                          coeff_occ(:, :, j_kp), n_function, &
+                          z_zero, psi, n_batch)
+               CALL zgemm('N', 'C', n_batch, n_h, n_occ, z_one, psi, n_batch, &
+                          coeff_hard_occ(:, :, j_kp), n_h, z_zero, t(:, :, j_kp), n_batch)
+               ALLOCATE (multipole_block(n_ch, n_occ))
+               multipole_block(:, :) = multipole_occ(ch_of_block, :, j_kp)
+               CALL zgemm('N', 'C', n_batch, n_ch, n_occ, z_one, psi, n_batch, &
+                          multipole_block, n_ch, z_zero, t(:, n_h + 1:, j_kp), n_batch)
+               DEALLOCATE (multipole_block)
+               IF (forces) THEN
+                  ALLOCATE (b_occ(n_steep, n_occ))
+                  b_occ(1:n_ch, :) = multipole_all_occ(ch_of_block, :, j_kp)
+                  b_occ(n_ch + 1:, :) = coeff_hard_occ(:, :, j_kp)
+                  psi(:, :) = CONJG(psi)
+                  CALL zgemm('N', 'T', n_batch, n_steep, n_occ, z_one, psi, n_batch, b_occ, n_steep, &
+                             z_zero, beta(:, :, j_kp), n_batch)
+                  DEALLOCATE (b_occ)
+               END IF
+            END DO
+            !$OMP END PARALLEL DO
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(cells_per_thread, n_batch, n_cells_bvk, n_kp_scf, n_steep, phase_forward, t) &
+            !$OMP SHARED(t_R) PRIVATE(n_block)
+            DO first_block = 1, n_cells_bvk, cells_per_thread
+               n_block = MIN(cells_per_thread, n_cells_bvk - first_block + 1)
+               CALL zgemm('N', 'N', n_batch*n_steep, n_block, n_kp_scf, z_one, t, n_batch*n_steep, &
+                          phase_forward(1, first_block), n_kp_scf, z_zero, t_R(1, 1, first_block), &
+                          n_batch*n_steep)
+            END DO
+            !$OMP END PARALLEL DO
+            ! u1_l,ch(R) = W_lc(R) t1_lh(R), u2_lh(R) = Σ_c W_lc(R) t2_l,ch(R)
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(comp_of_block, hard_of_block, n_cells_bvk, n_ch, n_h, potential_R, t_R, u) PRIVATE(i_ch)
+            DO i_cell = 1, n_cells_bvk
+               u(:, n_ch + 1:, i_cell) = z_zero
+               DO i_ch = 1, n_ch
+                  u(:, i_ch, i_cell) = potential_R(:, comp_of_block(i_ch), i_cell)*t_R(:, hard_of_block(i_ch), &
+                                                                                       i_cell)
+                  u(:, n_ch + hard_of_block(i_ch), i_cell) = u(:, n_ch + hard_of_block(i_ch), i_cell) &
+                                                             + potential_R(:, comp_of_block(i_ch), i_cell) &
+                                                             *t_R(:, n_h + i_ch, i_cell)
+               END DO
+            END DO
+            !$OMP END PARALLEL DO
+            ! s(k) = Σ_R e^{ik·R} u(R) and z(k) = Σ_l ϕ(k, r_l)* s_l(k) for all k
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(k_per_thread, n_batch, n_cells_bvk, n_kp, n_steep, phase_back, s, u) &
+            !$OMP PRIVATE(n_block)
+            DO first_block = 1, n_kp, k_per_thread
+               n_block = MIN(k_per_thread, n_kp - first_block + 1)
+               CALL zgemm('N', 'N', n_batch*n_steep, n_block, n_cells_bvk, z_one, u, n_batch*n_steep, &
+                          phase_back(1, first_block), n_cells_bvk, z_zero, s(1, 1, first_block), &
+                          n_batch*n_steep)
+            END DO
+            !$OMP END PARALLEL DO
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(n_batch, n_function, n_kp, n_steep, phi_k, s, z)
+            DO i_kp = 1, n_kp
+               CALL zgemm('C', 'N', n_function, n_steep, n_batch, z_one, phi_k(:, :, i_kp), n_batch, &
+                          s(:, :, i_kp), n_batch, z_one, z(:, i_kp), n_function)
+            END DO
+            !$OMP END PARALLEL DO
+            IF (.NOT. forces) CYCLE
+            row = first_l - first_own_point + 1
+            ! Ξ(k) += -s/N_k [s(k) B_occ(k)]* C_v,occ(k)ᵀ
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(ch_of_block, coeff_hard_occ, coeff_valence_occ, energy_scale, multipole_all_occ, n) &
+            !$OMP SHARED(n_batch) &
+            !$OMP SHARED(ispin, n_ch, n_kp, n_occ, n_steep, row, s, xi_own) &
+            !$OMP PRIVATE(b_occ, s_occ)
+            DO i_kp = 1, n_kp
+               ALLOCATE (b_occ(n_steep, n_occ), s_occ(n_batch, n_occ))
+               b_occ(1:n_ch, :) = multipole_all_occ(ch_of_block, :, i_kp)
+               b_occ(n_ch + 1:, :) = coeff_hard_occ(:, :, i_kp)
+               CALL zgemm('N', 'N', n_batch, n_occ, n_steep, z_one, s(:, :, i_kp), n_batch, b_occ, &
+                          n_steep, z_zero, s_occ, n_batch)
+               s_occ(:, :) = CONJG(s_occ)
+               CALL zgemm('N', 'T', n, SIZE(xi_own, 2), n_occ, CMPLX(-energy_scale, 0.0_dp, KIND=dp), &
+                          s_occ, n_batch, coeff_valence_occ(:, :, i_kp), SIZE(xi_own, 2), z_one, &
+                          xi_own(row:row + n - 1, :, i_kp, ispin), n)
+               DEALLOCATE (b_occ, s_occ)
+            END DO
+            !$OMP END PARALLEL DO
+            ! dE/dW_lc(R) = -s/N_k Σ_(h of c) [t1_lh(R) γ1_l,ch(R) + t2_l,ch(R) γ2_lh(R)],
+            ! γ(R) = Σ_k e^{ik·R} β(k)
+            CALL zgemm('N', 'T', n_batch*n_steep, n_cells_bvk, n_kp_scf, z_one, beta, n_batch*n_steep, &
+                       phase_back, n_cells_bvk, z_zero, gamma_R, n_batch*n_steep)
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+            !$OMP SHARED(comp_of_block, hard_of_block, energy_scale, g_R, gamma_R, n_cells_bvk, n_ch, n_h, t_R) &
+            !$OMP PRIVATE(i_ch)
+            DO i_cell = 1, n_cells_bvk
+               g_R(:, :, i_cell) = z_zero
+               DO i_ch = 1, n_ch
+                  g_R(:, comp_of_block(i_ch), i_cell) = g_R(:, comp_of_block(i_ch), i_cell) - energy_scale* &
+                                                        (t_R(:, hard_of_block(i_ch), i_cell)*gamma_R(:, i_ch, i_cell) + &
+                                                         t_R(:, n_h + i_ch, i_cell)*gamma_R(:, n_ch + hard_of_block(i_ch), i_cell))
+               END DO
+            END DO
+            !$OMP END PARALLEL DO
+            DO i_cell = 1, n_cells_bvk
+               DO c = 1, n_comp
+                  g_R(:, c, i_cell) = image_sign(:, (c - 1)/n_lm_compensation + 1, i_cell)*g_R(:, c, i_cell)
+               END DO
+            END DO
+            ! dE/dW_lc(q) = Σ_R e^{-iq·R}/N_q dE/dW_lc(R)
+            !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
+            !$OMP SHARED(bloch_phase, g_R, n, n_batch, n_cells_bvk, n_comp, n_kp_scf, n_own_points) &
+            !$OMP SHARED(potential_adjoint, row)
+            DO c = 1, n_comp
+               CALL zgemm('N', 'T', n, n_kp_scf, n_cells_bvk, z_one, g_R(1, c, 1), n_batch*n_comp, &
+                          bloch_phase, n_kp_scf, z_one, potential_adjoint(row:row + n - 1, c, :), n)
+            END DO
+            !$OMP END PARALLEL DO
          END DO
-         ! t(k') = [t1, t2] and t(R)
-         ! forces: β(k) = ψ(k)* B_occ(k)ᵀ, B_occ = [Q C_occ; C_h,occ] of all λ
+         ! z(k) summed over the ranks onto the rank that owns k, one k-point per call: one sum over all
+         ! k-points can exceed 2^31 elements, and Open MPI then stops with MPI error 16
+         DO i_kp = 1, n_kp
+            CALL env%sum(z(:, i_kp), MODULO(i_kp - 1, env%num_pe))
+         END DO
+
+         ! -2 Re Σ_μ C_μn(k)* [z1(k) Q^c C(k) + z2(k) C_h(k)]_μn
+         ALLOCATE (b(n_steep, n_mo), y(n_function, n_mo))
          !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(beta, coeff_hard_occ, coeff_occ, forces, multipole_all_occ, multipole_occ) &
-         !$OMP SHARED(ch_of_block, n_batch, n_ch, n_function, n_h) &
-         !$OMP SHARED(n_kp_scf, n_occ, n_steep, phi_k, t) &
-         !$OMP PRIVATE(b_occ, multipole_block, psi)
-         DO j_kp = 1, n_kp_scf
-            CALL zgemm('N', 'N', n_batch, n_occ, n_function, z_one, phi_k(:, :, j_kp), n_batch, &
-                       coeff_occ(:, :, j_kp), n_function, &
-                       z_zero, psi, n_batch)
-            CALL zgemm('N', 'C', n_batch, n_h, n_occ, z_one, psi, n_batch, &
-                       coeff_hard_occ(:, :, j_kp), n_h, z_zero, t(:, :, j_kp), n_batch)
-            multipole_block = multipole_occ(ch_of_block, :, j_kp)
-            CALL zgemm('N', 'C', n_batch, n_ch, n_occ, z_one, psi, n_batch, &
-                       multipole_block, n_ch, z_zero, t(:, n_h + 1:, j_kp), n_batch)
-            IF (forces) THEN
-               ALLOCATE (b_occ(n_steep, n_occ))
-               b_occ(1:n_ch, :) = multipole_all_occ(ch_of_block, :, j_kp)
-               b_occ(n_ch + 1:, :) = coeff_hard_occ(:, :, j_kp)
-               psi(:, :) = CONJG(psi)
-               CALL zgemm('N', 'T', n_batch, n_steep, n_occ, z_one, psi, n_batch, b_occ, n_steep, &
-                          z_zero, beta(:, :, j_kp), n_batch)
-               DEALLOCATE (b_occ)
+         !$OMP SHARED(ch_of_block, env, first_h, hard_functions, multipole_own, n_ch, n_function, n_h) &
+         !$OMP SHARED(n_mo, n_own, n_steep) &
+         !$OMP SHARED(own_coeff) &
+         !$OMP SHARED(matrices, sigma_valence_compensation) &
+         !$OMP SHARED(z) PRIVATE(b, i_kp, y)
+         DO i_local = 1, n_own
+            i_kp = env%mepos + 1 + (i_local - 1)*env%num_pe
+            b(1:n_ch, :) = multipole_own(ch_of_block, :, i_local)
+            b(n_ch + 1:, :) = own_coeff(hard_functions(first_h:first_h + n_h - 1), :, i_local)
+            CALL zgemm('N', 'N', n_function, n_mo, n_steep, z_one, z(:, i_kp), n_function, b, n_steep, &
+                       z_zero, y, n_function)
+            sigma_valence_compensation(:, i_kp) = sigma_valence_compensation(:, i_kp) - &
+                                                  2.0_dp*REAL(SUM(CONJG(own_coeff(:, :, i_local))*y, &
+                                                                  DIM=1), KIND=dp)
+            IF (SIZE(matrices) > 0) THEN
+               CALL zgemm('C', 'N', n_mo, n_mo, n_function, z_mone, own_coeff(:, :, i_local), &
+                          n_function, y, n_function, z_one, matrices(:, :, i_local), n_mo)
+               CALL zgemm('C', 'N', n_mo, n_mo, n_function, z_mone, y, n_function, &
+                          own_coeff(:, :, i_local), n_function, z_one, matrices(:, :, i_local), n_mo)
             END IF
          END DO
          !$OMP END PARALLEL DO
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(cells_per_thread, n_batch, n_cells_bvk, n_kp_scf, n_steep, phase_forward, t) &
-         !$OMP SHARED(t_R) PRIVATE(n_block)
-         DO first_block = 1, n_cells_bvk, cells_per_thread
-            n_block = MIN(cells_per_thread, n_cells_bvk - first_block + 1)
-            CALL zgemm('N', 'N', n_batch*n_steep, n_block, n_kp_scf, z_one, t, n_batch*n_steep, &
-                       phase_forward(1, first_block), n_kp_scf, z_zero, t_R(1, 1, first_block), &
-                       n_batch*n_steep)
-         END DO
-         !$OMP END PARALLEL DO
-         ! u1_l,ch(R) = W_lc(R) t1_lh(R), u2_lh(R) = Σ_c W_lc(R) t2_l,ch(R)
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(comp_of_block, hard_of_block, n_cells_bvk, n_ch, n_h, potential_R, t_R, u) PRIVATE(i_ch)
-         DO i_cell = 1, n_cells_bvk
-            u(:, n_ch + 1:, i_cell) = z_zero
-            DO i_ch = 1, n_ch
-               u(:, i_ch, i_cell) = potential_R(:, comp_of_block(i_ch), i_cell)*t_R(:, hard_of_block(i_ch), &
-                                                                              i_cell)
-               u(:, n_ch + hard_of_block(i_ch), i_cell) = u(:, n_ch + hard_of_block(i_ch), i_cell) &
-                                                    + potential_R(:, comp_of_block(i_ch), i_cell) &
-                                                    *t_R(:, n_h + i_ch, i_cell)
+         IF (forces) THEN
+            ! dE/dQ(k) = -2s/N_k [C_occ C_occ† z1(k)]ᵀ
+            ALLOCATE (occ_z(n_occ, n_ch))
+            DO i_local = 1, n_own
+               i_kp = env%mepos + 1 + (i_local - 1)*env%num_pe
+               CALL zgemm('C', 'N', n_occ, n_ch, n_function, z_one, own_coeff(:, :, i_local), &
+                          n_function, z(:, i_kp), n_function, z_zero, occ_z, n_occ)
+               multipole_adjoint(ch_of_block, :, i_local) = multipole_adjoint(ch_of_block, :, i_local) - &
+                                                        2.0_dp*energy_scale*TRANSPOSE(MATMUL(own_coeff(:, 1:n_occ, i_local), occ_z))
             END DO
-         END DO
-         !$OMP END PARALLEL DO
-         ! s(k) = Σ_R e^{ik·R} u(R) and z(k) = Σ_l ϕ(k, r_l)* s_l(k) for all k
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(k_per_thread, n_batch, n_cells_bvk, n_kp, n_steep, phase_back, s, u) &
-         !$OMP PRIVATE(n_block)
-         DO first_block = 1, n_kp, k_per_thread
-            n_block = MIN(k_per_thread, n_kp - first_block + 1)
-            CALL zgemm('N', 'N', n_batch*n_steep, n_block, n_cells_bvk, z_one, u, n_batch*n_steep, &
-                       phase_back(1, first_block), n_cells_bvk, z_zero, s(1, 1, first_block), &
-                       n_batch*n_steep)
-         END DO
-         !$OMP END PARALLEL DO
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(n_batch, n_function, n_kp, n_steep, phi_k, s, z)
-         DO i_kp = 1, n_kp
-            CALL zgemm('C', 'N', n_function, n_steep, n_batch, z_one, phi_k(:, :, i_kp), n_batch, &
-                       s(:, :, i_kp), n_batch, z_one, z(:, i_kp), n_function)
-         END DO
-         !$OMP END PARALLEL DO
-         IF (.NOT. forces) CYCLE
-         row = first_l - first_own_point + 1
-         ! Ξ(k) += -s/N_k [s(k) B_occ(k)]* C_v,occ(k)ᵀ
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(ch_of_block, coeff_hard_occ, coeff_valence_occ, energy_scale, multipole_all_occ, n) &
-         !$OMP SHARED(n_batch) &
-         !$OMP SHARED(ispin, n_ch, n_kp, n_occ, n_steep, row, s, xi_own) &
-         !$OMP PRIVATE(b_occ, s_occ)
-         DO i_kp = 1, n_kp
-            ALLOCATE (b_occ(n_steep, n_occ), s_occ(n_batch, n_occ))
-            b_occ(1:n_ch, :) = multipole_all_occ(ch_of_block, :, i_kp)
-            b_occ(n_ch + 1:, :) = coeff_hard_occ(:, :, i_kp)
-            CALL zgemm('N', 'N', n_batch, n_occ, n_steep, z_one, s(:, :, i_kp), n_batch, b_occ, &
-                       n_steep, z_zero, s_occ, n_batch)
-            s_occ(:, :) = CONJG(s_occ)
-            CALL zgemm('N', 'T', n, SIZE(xi_own, 2), n_occ, CMPLX(-energy_scale, 0.0_dp, KIND=dp), &
-                       s_occ, n_batch, coeff_valence_occ(:, :, i_kp), SIZE(xi_own, 2), z_one, &
-                       xi_own(row:row + n - 1, :, i_kp, ispin), n)
-            DEALLOCATE (b_occ, s_occ)
-         END DO
-         !$OMP END PARALLEL DO
-         ! dE/dW_lc(R) = -s/N_k Σ_(h of c) [t1_lh(R) γ1_l,ch(R) + t2_l,ch(R) γ2_lh(R)],
-         ! γ(R) = Σ_k e^{ik·R} β(k)
-         CALL zgemm('N', 'T', n_batch*n_steep, n_cells_bvk, n_kp_scf, z_one, beta, n_batch*n_steep, &
-                    phase_back, n_cells_bvk, z_zero, gamma_R, n_batch*n_steep)
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-         !$OMP SHARED(comp_of_block, hard_of_block, energy_scale, g_R, gamma_R, n_cells_bvk, n_ch, n_h, t_R) &
-         !$OMP PRIVATE(i_ch)
-         DO i_cell = 1, n_cells_bvk
-            g_R(:, :, i_cell) = z_zero
-            DO i_ch = 1, n_ch
-               g_R(:, comp_of_block(i_ch), i_cell) = g_R(:, comp_of_block(i_ch), i_cell) - energy_scale* &
-                                               (t_R(:, hard_of_block(i_ch), i_cell)*gamma_R(:, i_ch, i_cell) + &
-                                                t_R(:, n_h + i_ch, i_cell)*gamma_R(:, n_ch + hard_of_block(i_ch), i_cell))
-            END DO
-         END DO
-         !$OMP END PARALLEL DO
-         DO i_cell = 1, n_cells_bvk
-            DO c = 1, n_comp
-               g_R(:, c, i_cell) = image_sign(:, (c - 1)/n_lm_compensation + 1, i_cell)*g_R(:, c, i_cell)
-            END DO
-         END DO
-         ! dE/dW_lc(q) = Σ_R e^{-iq·R}/N_q dE/dW_lc(R)
-         !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
-         !$OMP SHARED(bloch_phase, g_R, n, n_batch, n_cells_bvk, n_comp, n_kp_scf, n_own_points) &
-         !$OMP SHARED(potential_adjoint, row)
-         DO c = 1, n_comp
-            CALL zgemm('N', 'T', n, n_kp_scf, n_cells_bvk, z_one, g_R(1, c, 1), n_batch*n_comp, &
-                       bloch_phase, n_kp_scf, z_one, potential_adjoint(row:row + n - 1, c, :), n)
-         END DO
-         !$OMP END PARALLEL DO
-      END DO
-      ! z(k) summed over the ranks onto the rank that owns k, one k-point per call: one sum over all
-      ! k-points can exceed 2^31 elements, and Open MPI then stops with MPI error 16
-      DO i_kp = 1, n_kp
-         CALL env%sum(z(:, i_kp), MODULO(i_kp - 1, env%num_pe))
-      END DO
-
-      ! -2 Re Σ_μ C_μn(k)* [z1(k) Q^c C(k) + z2(k) C_h(k)]_μn
-      ALLOCATE (b(n_steep, n_mo), y(n_function, n_mo))
-      !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-      !$OMP SHARED(ch_of_block, env, first_h, hard_functions, multipole_own, n_ch, n_function, n_h) &
-      !$OMP SHARED(n_mo, n_own, n_steep) &
-      !$OMP SHARED(own_coeff) &
-      !$OMP SHARED(matrices, sigma_valence_compensation) &
-      !$OMP SHARED(z) PRIVATE(b, i_kp, y)
-      DO i_local = 1, n_own
-         i_kp = env%mepos + 1 + (i_local - 1)*env%num_pe
-         b(1:n_ch, :) = multipole_own(ch_of_block, :, i_local)
-         b(n_ch + 1:, :) = own_coeff(hard_functions(first_h:first_h + n_h - 1), :, i_local)
-         CALL zgemm('N', 'N', n_function, n_mo, n_steep, z_one, z(:, i_kp), n_function, b, n_steep, &
-                    z_zero, y, n_function)
-         sigma_valence_compensation(:, i_kp) = sigma_valence_compensation(:, i_kp) - &
-                                               2.0_dp*REAL(SUM(CONJG(own_coeff(:, :, i_local))*y, &
-                                                               DIM=1), KIND=dp)
-         IF (SIZE(matrices) > 0) THEN
-            CALL zgemm('C', 'N', n_mo, n_mo, n_function, z_mone, own_coeff(:, :, i_local), &
-                       n_function, y, n_function, z_one, matrices(:, :, i_local), n_mo)
-            CALL zgemm('C', 'N', n_mo, n_mo, n_function, z_mone, y, n_function, &
-                       own_coeff(:, :, i_local), n_function, z_one, matrices(:, :, i_local), n_mo)
+            DEALLOCATE (beta, g_R, gamma_R, occ_z)
          END IF
-      END DO
-      !$OMP END PARALLEL DO
-      IF (forces) THEN
-         ! dE/dQ(k) = -2s/N_k [C_occ C_occ† z1(k)]ᵀ
-         ALLOCATE (occ_z(n_occ, n_ch))
-         DO i_local = 1, n_own
-            i_kp = env%mepos + 1 + (i_local - 1)*env%num_pe
-            CALL zgemm('C', 'N', n_occ, n_ch, n_function, z_one, own_coeff(:, :, i_local), &
-                       n_function, z(:, i_kp), n_function, z_zero, occ_z, n_occ)
-            multipole_adjoint(ch_of_block, :, i_local) = multipole_adjoint(ch_of_block, :, i_local) - &
-                                                         2.0_dp*energy_scale*TRANSPOSE(MATMUL(own_coeff(:, 1:n_occ, i_local), occ_z))
-         END DO
-         DEALLOCATE (beta, g_R, gamma_R, occ_z)
-      END IF
-      DEALLOCATE (b, coeff_hard_occ, image_sign, phi_cells, phi_R, potential_R, psi, s, t, t_R, u, y, z)
+         DEALLOCATE (b, ch_of_block, coeff_hard_occ, comp_of_block, hard_of_block, image_sign, phi_cells, &
+                     phi_R, potential_R, psi, s, t, t_R, u, y, z)
       END DO
 
       CALL timestop(handle)
@@ -2430,16 +2438,13 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'one_centre_expansion_of_ao_functions'
       REAL(KIND=dp), PARAMETER :: eps_hard_round_off = 1.0E-10_dp, eps_radial_basis = 1.0E-15_dp
 
-      INTEGER                                            :: a, b, handle, i_angular, i_atom, i_cell, &
-                                                            i_R, i_radial, l, n_a, n_angular, n_c, &
-                                                            n_function
-      INTEGER :: first_of((l_function + 1)**2 + 1)
+      INTEGER :: a, b, handle, i_angular, i_atom, i_cell, i_R, i_radial, l, n_a, n_angular, n_c, &
+         n_function, first_of((l_function + 1)**2 + 1)
       REAL(KIND=dp)                                      :: ao_radius, distance, min_radius, &
                                                             translation(3)
       REAL(KIND=dp), ALLOCATABLE                         :: coefficients(:, :), d_ll(:, :, :), &
                                                             eigenvalues(:, :), f(:, :, :), &
-                                                            f_gradient(:, :, :), &
-                                                            unit_vectors(:, :)
+                                                            f_gradient(:, :, :), unit_vectors(:, :)
       REAL(KIND=dp), POINTER                             :: gaunt_coefficients(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: env
 

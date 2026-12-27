@@ -130,16 +130,15 @@ MODULE hfx_ri_rs_kp
         X_ll_fft_batch_bytes, X_ll_fft_create, X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, &
         X_ll_k_to_cells, accumulate_exchange_phi_z, add_exchange_energy_singular_correction, &
         add_ll_matrices_times_vectors, add_sigma_x_of_steep_functions, ao_bloch_sums_on_grid, &
-        budget_after_reserve, columns_per_mpi_batch, &
-        compensation_potential_adjoint, complex_bytes, compute_G_ll_k_from_MOs, &
-        compute_ri_interaction_q, coulomb_of_ri_functions_and_compensation_gaussians, &
-        coulomb_potential_at_grid_points, exchange_energy_and_derivative_from_Phi_PQ, &
-        exchange_grid_blocks_and_columns, exchange_operator_times_orbitals, &
-        exchange_singular_correction_virial, finish_exchange_derivatives, &
-        forces_stress_from_ao_values, forces_stress_from_fit_coefficients, &
-        forces_stress_from_metric_and_coulomb, full_k_mesh_of_scf, &
-        grid_and_auto_ri_from_first_geometry, has_steep_primitives, library_bytes, &
-        ll_fft_and_coulomb_matrices, ll_images_at_k_points, ll_indices, &
+        budget_after_reserve, columns_per_mpi_batch, compensation_potential_adjoint, &
+        complex_bytes, compute_G_ll_k_from_MOs, compute_ri_interaction_q, &
+        coulomb_of_ri_functions_and_compensation_gaussians, coulomb_potential_at_grid_points, &
+        exchange_energy_and_derivative_from_Phi_PQ, exchange_grid_blocks_and_columns, &
+        exchange_operator_times_orbitals, exchange_singular_correction_virial, &
+        finish_exchange_derivatives, forces_stress_from_ao_values, &
+        forces_stress_from_fit_coefficients, forces_stress_from_metric_and_coulomb, &
+        full_k_mesh_of_scf, grid_and_auto_ri_from_first_geometry, has_steep_primitives, &
+        library_bytes, ll_fft_and_coulomb_matrices, ll_images_at_k_points, ll_indices, &
         mesh_points_in_exchange_order, metric_and_coulomb_adjoints, min_screening_exponent, &
         read_ri_rs_input, read_separating_exponents, real_bytes, ri_2c_integrals_of_all_cells, &
         ri_matrix_of_q_type, ri_rs_first_geometry_type, ri_rs_kp_create, set_ri_rs_kp_defaults, &

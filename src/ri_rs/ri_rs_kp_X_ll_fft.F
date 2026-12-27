@@ -597,8 +597,8 @@ CONTAINS
       TYPE(kpoint_type), OPTIONAL, POINTER               :: k_mesh
       LOGICAL, INTENT(IN), OPTIONAL                      :: nearest_cells
 
-      INTEGER :: count, fft_count, first, first_col, half_shift(3), i, i_col, i_extract, i_rank, &
-         ibatch, icell, idir, ik, il, ilp, iq, isource, last_col, ll_first, ll_last, n_extract, &
+      INTEGER :: count, fft_count, first, first_col, half_shift(3), i, i_col, i_rank, ibatch, &
+         icell, idir, ik, il, ilp, iq, isource, last_col, ll_first, ll_last, n_extract, &
          n_further_q, n_k, n_ll, n_nearest, n_rank, n_segments, ngrid, nmesh(3), partner_output, &
          rank_end, row_first, row_last, width
       INTEGER(KIND=int_8)                                :: first_ll, ll_before, n_ll_in_batch, &
@@ -1724,12 +1724,14 @@ CONTAINS
       ALLOCATE (box, SOURCE=integer_vectors(n_max))
       ALLOCATE (vectors(3, SIZE(box, 2)), is_kept(SIZE(box, 2)))
       vectors(:, :) = MATMUL(supercell, REAL(box, dp))
-      half_squares = 0.5_dp*(1.0_dp + equal_distance_tolerance)*SUM(vectors**2, DIM=1)
+      ALLOCATE (half_squares, &
+                SOURCE=0.5_dp*(1.0_dp + equal_distance_tolerance)*SUM(vectors**2, DIM=1))
       DO i = 1, SIZE(box, 2)
          is_kept(i) = ANY(box(:, i) /= 0) .AND. ALL(0.5_dp*MATMUL(vectors(:, i), vectors) <= half_squares)
       END DO
-      search%supercell_vectors = RESHAPE(PACK(vectors, SPREAD(is_kept, 1, 3)), [3, COUNT(is_kept)])
-      search%half_squares = PACK(half_squares, is_kept)
+      ALLOCATE (search%supercell_vectors, &
+                SOURCE=RESHAPE(PACK(vectors, SPREAD(is_kept, 1, 3)), [3, COUNT(is_kept)]))
+      ALLOCATE (search%half_squares, SOURCE=PACK(half_squares, is_kept))
       DEALLOCATE (box, half_squares, is_kept, vectors)
 
       ! reach(L) = largest -δ·L
@@ -1743,7 +1745,8 @@ CONTAINS
          END DO
       ELSE
          longest_delta = DOT_PRODUCT(1.0_dp - 0.5_dp*periodic, NORM2(hmat, DIM=1))
-         reach = MATMUL(1.0_dp - 0.5_dp*periodic, ABS(MATMUL(TRANSPOSE(hmat), search%supercell_vectors)))
+         ALLOCATE (reach, &
+                   SOURCE=MATMUL(1.0_dp - 0.5_dp*periodic, ABS(MATMUL(TRANSPOSE(hmat), search%supercell_vectors))))
       END IF
       n_max(:) = periodic*CEILING((half_diagonal + longest_delta)*h_inv_row_norms)
       ALLOCATE (box, SOURCE=integer_vectors(n_max))
@@ -1752,9 +1755,10 @@ CONTAINS
          is_kept(i) = ALL(-MATMUL(MATMUL(hmat, REAL(box(:, i), dp)), search%supercell_vectors) <= &
                           search%half_squares + reach)
       END DO
-      search%cells = RESHAPE(PACK(box, SPREAD(is_kept, 1, 3)), [3, COUNT(is_kept)])
-      search%cell_vectors = MATMUL(hmat, REAL(search%cells, dp))
-      search%projections = MATMUL(TRANSPOSE(search%supercell_vectors), search%cell_vectors)
+      ALLOCATE (search%cells, SOURCE=RESHAPE(PACK(box, SPREAD(is_kept, 1, 3)), [3, COUNT(is_kept)]))
+      ALLOCATE (search%cell_vectors, SOURCE=MATMUL(hmat, REAL(search%cells, dp)))
+      ALLOCATE (search%projections, &
+                SOURCE=MATMUL(TRANSPOSE(search%supercell_vectors), search%cell_vectors))
 
    END SUBROUTINE prepare_nearest_cell_search
 

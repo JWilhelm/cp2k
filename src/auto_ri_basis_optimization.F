@@ -174,11 +174,8 @@ CONTAINS
                                                             n_RI_requested, nkind, nsgf, &
                                                             pool_level, sort_basis
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: lmax_pool_of_kind, natom_of_kind
-      LOGICAL                                            :: denser_kind_pool_exists, &
-                                                            denser_pool_exists, &
-                                                            kind_pool_unusable, largest_pool, &
-                                                            my_up_to_steepest_product, &
-                                                            pool_unusable
+      LOGICAL :: denser_kind_pool_exists, denser_pool_exists, kind_pool_unusable, largest_pool, &
+         my_up_to_steepest_product, pool_unusable
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: ri_aux_given
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dft_control_type), POINTER                    :: dft_control

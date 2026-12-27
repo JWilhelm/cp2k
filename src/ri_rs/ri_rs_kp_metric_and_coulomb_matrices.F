@@ -600,7 +600,8 @@ CONTAINS
       direction(:) = z_zero
       IF (lambda(1) < -resolved) THEN
          IF (shift_by_charge) THEN
-            inverse_charge = MATMUL(CONJG(TRANSPOSE(U)), charge_direction)
+            ALLOCATE (inverse_charge(n))
+            inverse_charge(:) = MATMUL(CONJG(TRANSPOSE(U)), charge_direction)
             WHERE (ABS(lambda) > resolved)
                inverse_charge = inverse_charge/lambda
             ELSE WHERE

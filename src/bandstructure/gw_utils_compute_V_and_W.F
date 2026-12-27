@@ -975,8 +975,8 @@ CONTAINS
       CHARACTER(LEN=*), INTENT(IN)                       :: mat_name
       CHARACTER(LEN=default_string_length)               :: name
 
-      CHARACTER(LEN=*), PARAMETER :: ao_head_tag = "_lowdin_head", charge_tag = "_charge_corrected", &
-         wo_head_tag = "_wo_head"
+      CHARACTER(LEN=*), PARAMETER :: ao_head_tag = "_lowdin_head", &
+         charge_tag = "_charge_corrected", wo_head_tag = "_wo_head"
 
       name = mat_name
       SELECT CASE (mat_name)

@@ -76,15 +76,11 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               qs_rho_type
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
-   USE ri_rs_api,                       ONLY: coulomb_matrix_from_K_q,&
-                                              exchange_singular_correction_virial,&
-                                              forces_stress_from_ao_values,&
-                                              forces_stress_from_fit_coefficients,&
-                                              forces_stress_from_metric_and_coulomb,&
-                                              indices_of_minus_q,&
-                                              mo_coefficients_of_rank,&
-                                              ri_matrix_of_q_type,&
-                                              similarity_transform
+   USE ri_rs_api,                       ONLY: &
+        coulomb_matrix_from_K_q, exchange_singular_correction_virial, &
+        forces_stress_from_ao_values, forces_stress_from_fit_coefficients, &
+        forces_stress_from_metric_and_coulomb, indices_of_minus_q, mo_coefficients_of_rank, &
+        ri_matrix_of_q_type, similarity_transform
    USE rpa_ri_rs_kp_forces_stress_utils,ONLY: add_minus_xc_operator_at_scf_occupations,&
                                               chi_adjoint_to_time,&
                                               compute_chi_z_adjoint,&
