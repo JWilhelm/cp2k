@@ -76,12 +76,14 @@ MODULE rpa_ri_rs_kp_forces_stress
                                               qs_rho_type
    USE qs_vxc,                          ONLY: qs_vxc_create
    USE qs_vxc_atom,                     ONLY: calculate_vxc_atom
-   USE ri_rs_api,                       ONLY: exchange_singular_correction_virial,&
+   USE ri_rs_api,                       ONLY: coulomb_matrix_from_K_q,&
+                                              exchange_singular_correction_virial,&
                                               forces_stress_from_ao_values,&
                                               forces_stress_from_fit_coefficients,&
                                               forces_stress_from_metric_and_coulomb,&
                                               indices_of_minus_q,&
                                               mo_coefficients_of_rank,&
+                                              ri_matrix_of_q_type,&
                                               similarity_transform
    USE rpa_ri_rs_kp_forces_stress_utils,ONLY: add_minus_xc_operator_at_scf_occupations,&
                                               chi_adjoint_to_time,&
@@ -130,6 +132,7 @@ CONTAINS
          unrelaxed_energy_weighted_ao
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(qs_kpp1_env_type)                             :: kernel_env
+      TYPE(ri_matrix_of_q_type), ALLOCATABLE             :: coulomb_q(:)
       TYPE(rpa_forces_stress_type), POINTER              :: fs
 
       CALL timeset(routineN, handle)
@@ -177,8 +180,10 @@ CONTAINS
       ! 3. Unrelaxed density matrices Θ^σ_pq(k), Θ̃^σ_pq(k) (Eq. 49) and the adjoint Ξ of the
       !    AO values on the grid
       !
-      CALL compute_rpa_theta(bs_env, gwkp_env, fs%one_body_mo, fs%theta, fs%theta_energy, fs%xi, &
-                             fs%projection_gradient)
+      ! The conversion releases K_q. Both exchange derivatives use the same fitted interaction.
+      CALL coulomb_matrix_from_K_q(bs_env%ri_rs_kp, coulomb_q)
+      CALL compute_rpa_theta(bs_env, gwkp_env, coulomb_q, fs%one_body_mo, fs%theta, fs%theta_energy, &
+                             fs%xi, fs%projection_gradient)
       CALL get_qs_env(qs_env, kpoints=kpoints)
       CALL add_minus_xc_operator_at_scf_occupations(bs_env, scf_electronic_temperature(qs_env), &
                                                     kpoints%kp_env(1)%mos(1)%mu, minus_xc_mo, &
@@ -192,7 +197,8 @@ CONTAINS
 
       ! 5. Derivative dE_c/dZ_lP(q) of E_c^RPA with respect to the fit coefficients Z_lP(q)
       !
-      CALL compute_chi_z_adjoint(bs_env, gwkp_env, fs%chi_z_adjoint)
+      CALL compute_chi_z_adjoint(bs_env, gwkp_env, coulomb_q, fs%chi_z_adjoint)
+      DEALLOCATE (coulomb_q)
       gwkp_env%e_exx_from_exchange_adjoint = gwkp_env%e_exx_from_exchange_adjoint + e_exx_steep
 
       ! 6. Derivatives Γ^M_PQ(q) = dE/dM_PQ(q), Γ^V_PQ(q) = dE/dV_PQ(q) with respect to the RI

@@ -29,7 +29,6 @@ MODULE gw_ri_rs_kp_utils
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
                                               cp_fm_struct_type
-   USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit
    USE gw_ri_rs_kp_q0_corr,             ONLY: add_gamma_corr_ll,&
                                               gamma_value_from_shell_average,&
                                               q_mesh_and_gamma_shell_weights,&
@@ -42,7 +41,6 @@ MODULE gw_ri_rs_kp_utils
    USE kinds,                           ONLY: dp,&
                                               int_1_size,&
                                               int_8
-   USE kpoint_lattice_fft,              ONLY: fft_profile_enabled
    USE kpoint_types,                    ONLY: kpoint_type
    USE machine,                         ONLY: m_flush,&
                                               m_walltime
@@ -73,7 +71,7 @@ MODULE gw_ri_rs_kp_utils
         add_sigma_x_of_steep_functions, ao_image_values_on_grid, bloch_orbitals_on_grid, &
         budget_after_reserve, bytes_per_GB, cells_of_k_mesh, columns_per_mpi_batch, &
         compensation_potential_adjoint, complex_bytes, compute_G_ll_k_from_MOs, &
-        compute_K_q_from_metric_and_coulomb, compute_metric_inverse_at_q_zero, &
+        compute_metric_inverse_at_q_zero, compute_ri_interaction_q, &
         coulomb_matrix_from_K_q, coulomb_of_ri_functions_and_compensation_gaussians, &
         coulomb_potential_at_grid_points, exchange_grid_blocks_and_columns, &
         hermitian_columns_from_real, index_of_cell_of_k_mesh, library_bytes, ll_batch_cols, &
@@ -368,7 +366,7 @@ CONTAINS
                   ! ε_00 - 1 ~ C(ω)/q and the q sum log-divergent. Remove it from the head of χ:
                   ! χ' = χ - L0 e e^H with L0 = Σ |m_ia|² at q = 0, so the physical O(q) dipole
                   ! charge is kept. e carries the Bloch phases exp(i q.τ_A) of the atoms
-                  ! (compute_K_q_from_metric_and_coulomb).
+                  ! (compute_ri_interaction_q).
                   IF (neutralise_charge) THEN
                      CALL neutralise_fitted_ll_charge(gwkp_env%leak_l0(j_w), &
                                                       gwkp_env%leak_e(:, ikp_local), MWM_k_w)
@@ -751,17 +749,17 @@ CONTAINS
       INTEGER :: handle, i_batch, i_group, i_q_world, i_rank, i_root, i_size, i_source, i_t, &
          i_tag, i_time_group, i_time_local, iq, iq_local, ispin, max_batches, n_aux, n_cells, &
          n_grid, n_groups, n_ll_batches, n_local, n_needed_local, n_q, n_ref, n_threads, &
-         n_time_local, n_world, previous_batches, projection_workers, q_batch, q_room, unit_nr
+         n_time_local, n_world, previous_batches, projection_workers, q_batch, q_room
       INTEGER(KIND=int_8)                                :: n_ll_in_batch, n_ll_total
       INTEGER, ALLOCATABLE                               :: near_gamma_counts(:), &
                                                             near_gamma_order(:), needed_q(:), &
                                                             q_counts(:)
       LOGICAL, ALLOCATABLE                               :: cell_active(:), needed(:), &
                                                             needed_near_gamma(:)
-      REAL(KIND=dp) :: available_GB, budget, chi_seconds(7), chi_started, common_bytes, fft_bytes, &
+      REAL(KIND=dp) :: available_GB, budget, common_bytes, fft_bytes, &
          G_ll_bytes, input_bytes, live_bytes, ll_bytes, n_ll_max, n_q_max, n_q_of_rank, &
-         near_gamma_seconds, panel_bytes, peak, previous_peak, projection_bytes, rows_bytes, &
-         stage_budget, stage_started, time_bytes
+         panel_bytes, peak, previous_peak, projection_bytes, rows_bytes, &
+         stage_budget, time_bytes
       REAL(KIND=dp), ALLOCATABLE                         :: chi_R(:, :, :), &
                                                             greens_function_norms(:, :)
       TYPE(mp_comm_type)                                 :: column_env
@@ -883,7 +881,7 @@ CONTAINS
       END IF
       ! The step after χ(iτ) keeps χ(q,iω) of the q of the rank, adds K(q) (and for the RPA
       ! derivatives the eigenvectors of M(q) and V(q)) of every q of the rank, the work matrices
-      ! of compute_K_q_from_metric_and_coulomb, W(q,iω) of the q in transit in compute_W0 and, for
+      ! of compute_ri_interaction_q, W(q,iω) of the q in transit in compute_W0 and, for
       ! a slab on a Γ-centred mesh, V(0) of Σˣ.
       n_q_of_rank = REAL(SIZE(bs_env%ri_rs_kp%Z_lP_q, 3), dp)
       n_ref = n_aux
@@ -958,29 +956,16 @@ CONTAINS
          DO i_t = i_group + 1, bs_env%num_time_freq_points, n_groups
             i_time_local = (i_t - 1)/n_groups + 1
             DO ispin = 1, bs_env%n_spin
-               chi_seconds = 0.0_dp
-               IF (fft_profile_enabled) THEN
-                  chi_started = m_walltime()
-                  stage_started = chi_started
-               END IF
                ALLOCATE (G_grid_k(fft_stencil_work%n_ll, 1, bs_env%kpoints_G%nkp))
                CALL compute_G_ll_k_tau(bs_env, psi_values(:, :, :, ispin), chi_env, i_t, ispin, &
                                        .TRUE., fft_stencil_work, G_grid_k)
-               IF (fft_profile_enabled) chi_seconds(1) = m_walltime() - stage_started
-               IF (fft_profile_enabled) stage_started = m_walltime()
                CALL X_ll_k_to_cells(G_grid_k, fft_stencil_work, norm_squared=greens_function_norms(:, 1))
-               IF (fft_profile_enabled) chi_seconds(2) = m_walltime() - stage_started
-               IF (fft_profile_enabled) stage_started = m_walltime()
                CALL compute_G_ll_k_tau(bs_env, psi_values(:, :, :, ispin), chi_env, i_t, ispin, &
                                        .FALSE., fft_stencil_work, G_grid_k)
-               IF (fft_profile_enabled) chi_seconds(1) = chi_seconds(1) + m_walltime() - stage_started
-               IF (fft_profile_enabled) stage_started = m_walltime()
                IF (SIZE(near_gamma_order) > 0) ALLOCATE (chi_R(fft_stencil_work%n_ll, 1, n_cells))
                ! an unallocated chi_R is an absent optional argument
                CALL X_ll_k_to_cells(G_grid_k, fft_stencil_work, norm_squared=greens_function_norms(:, 2), &
                                     product_scale=bs_env%spin_degeneracy, values_R=chi_R)
-               IF (fft_profile_enabled) chi_seconds(2) = chi_seconds(2) + m_walltime() - stage_started
-               IF (fft_profile_enabled) stage_started = m_walltime()
                ! Each Green's function is filtered by its own Frobenius norm over the (r_l, r_l') of
                ! the batch,
                ! scaled to all (r_l, r_l'), so that the cells dropped in all batches stay below
@@ -991,20 +976,13 @@ CONTAINS
                greens_function_norms(:, :) = greens_function_norms/fft_stencil_work%fraction_of_all_ll
                cell_active(:) = .NOT. (SQRT(greens_function_norms(:, 1))/REAL(bs_env%n_atom, dp)**2 < bs_env%eps_filter) .AND. &
                                 .NOT. (SQRT(greens_function_norms(:, 2))/REAL(bs_env%n_atom, dp)**2 < bs_env%eps_filter)
-               IF (fft_profile_enabled) chi_seconds(3) = m_walltime() - stage_started
-               IF (fft_profile_enabled) stage_started = m_walltime()
                DEALLOCATE (G_grid_k)
                ALLOCATE (chi_grid_q(fft_stencil_work%n_ll, 1, SIZE(needed_q)))
-               CALL X_ll_fft_execute(fft_stencil_work, chi_grid_q, cell_active, &
-                                     'GW chi (K2R extraction feeds R2K input)', values_R=chi_R)
-               IF (fft_profile_enabled) chi_seconds(4) = m_walltime() - stage_started
+               CALL X_ll_fft_execute(fft_stencil_work, chi_grid_q, cell_active, values_R=chi_R)
 
-               IF (fft_profile_enabled) stage_started = m_walltime()
                CALL project_X_ll_to_ri_basis(chi_grid_q, chi_env, fft_stencil_work, q_counts, n_grid, n_aux, &
                                              Z_time, chi_partial(:n_needed_local), i_time_local, &
-                                             q_batch, &
-                                             projection_workers, &
-                                             chi_seconds(6))
+                                             q_batch, projection_workers)
                DEALLOCATE (chi_grid_q)
                IF (ALLOCATED(chi_R)) THEN
                   ALLOCATE (chi_grid_q(fft_stencil_work%n_ll, 1, SIZE(near_gamma_order)))
@@ -1017,24 +995,8 @@ CONTAINS
                                                 near_gamma_counts, n_grid, n_aux, &
                                                 Z_time(:, :, n_needed_local + 1:), &
                                                 chi_partial(n_needed_local + 1:), &
-                                                i_time_local, 1, projection_workers, &
-                                                near_gamma_seconds)
-                  chi_seconds(6) = chi_seconds(6) + near_gamma_seconds
+                                                i_time_local, 1, projection_workers)
                   DEALLOCATE (chi_grid_q)
-               END IF
-               IF (fft_profile_enabled) chi_seconds(5) = MAX(0.0_dp, m_walltime() - stage_started - chi_seconds(6))
-               IF (fft_profile_enabled) chi_seconds(7) = m_walltime() - chi_started
-               unit_nr = 0
-               IF (fft_profile_enabled) unit_nr = cp_logger_get_default_io_unit()
-               IF (unit_nr > 0) THEN
-                  WRITE (unit_nr, '(T2,A)') 'GW_CHI_PROFILE| logger-rank wall seconds, no MPI reduction'
-                  WRITE (unit_nr, '(T2,A,4I12)') "GW_CHI_PROFILE| time/spin/(r_l, r_l')/cells: ", &
-                     i_t, ispin, fft_stencil_work%n_ll, n_cells
-                  WRITE (unit_nr, '(T2,A,2I12)') 'GW_CHI_PROFILE| received q batch capacity / full local: ', &
-                     MIN(q_batch, n_needed_local), n_needed_local
-                  ! product+R2K includes allocations, input release and nested FFT profile output.
-                  WRITE (unit_nr, '(T2,A,7F12.6)') &
-                     'GW_CHI_PROFILE| build+alloc/K2R/filter/product+R2K/transfer/projection/total: ', chi_seconds
                END IF
                CALL count_time_loop_k_points(bs_env, INT(COUNT(needed), int_8))
             END DO
@@ -1094,7 +1056,7 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief K(q) = M(q)^-1 V(q)^1/2 and the charge neutralisation of χ_PQ(q,iω): the vectors
 !>        e(q) = M(q) D(q) c/|c| with the Bloch phases D_PP(q) = exp(i q.τ_A(P)) of the atoms
-!>        (compute_K_q_from_metric_and_coulomb) and L0(iω) (compute_charge_leak_q0). For the RPA
+!>        (compute_ri_interaction_q) and L0(iω) (compute_charge_leak_q0). For the RPA
 !>        derivatives c/|c|, M(0)⁻¹ c/|c| and the Bloch phases are kept.
 !> The head of W in the mesh cell around the Γ-point is corrected separately from these operators,
 !> with the charges of the fitted densities of the grid points for a slab. For Σˣ of a slab on a
@@ -1177,15 +1139,15 @@ CONTAINS
       gwkp_env%full_slab_coulomb_at_q_zero = bs_env%do_gw .AND. slab_without_frozen_core
       ! Slab (Σˣ) or slab and wire (E^EXX of RPA) on a Γ-centred mesh: V(0) in full. RPA makes K(0)
       ! positive with μ ĉ ĉᴴ (split_indefinite_coulomb_zero).
-      CALL compute_K_q_from_metric_and_coulomb(bs_env%ri_rs_kp, qs_env, charge_hat, &
-                                               gwkp_env%leak_e, gwkp_env%leak_bloch_phases, &
-                                               gwkp_env%ri_function_atom, &
-                                               full_coulomb_zero=MERGE(slab_without_frozen_core, &
-                                                                       low_dimensional_without_frozen_core, &
-                                                                       bs_env%do_gw), &
-                                               positive_coulomb_zero=low_dimensional_without_frozen_core .AND. &
-                                               .NOT. bs_env%do_gw, &
-                                               coulomb_of_functions=gwkp_env%compensation_potential_fit)
+      CALL compute_ri_interaction_q(bs_env%ri_rs_kp, qs_env, charge_hat, &
+                                    gwkp_env%leak_e, gwkp_env%leak_bloch_phases, &
+                                    gwkp_env%ri_function_atom, &
+                                    full_coulomb_zero=MERGE(slab_without_frozen_core, &
+                                                            low_dimensional_without_frozen_core, &
+                                                            bs_env%do_gw), &
+                                    positive_coulomb_zero=low_dimensional_without_frozen_core .AND. &
+                                    .NOT. bs_env%do_gw, &
+                                    coulomb_of_functions=gwkp_env%compensation_potential_fit)
       DEALLOCATE (charge_coefficients, charge_hat)
       IF (gwkp_env%rpa_derivative) THEN
          ALLOCATE (gwkp_env%leak_bloch_phase_gradient(3, bs_env%n_atom), SOURCE=0.0_dp)
@@ -1520,7 +1482,6 @@ CONTAINS
          CPABORT("Periodic RI-RS GW requires the direct Gamma auxiliary fit")
       END IF
       CPASSERT(SIZE(bs_env%ri_rs_kp%Z_lP_q, 2) == bs_env%n_RI)
-      CPASSERT(ALLOCATED(bs_env%ri_rs_kp%K_q))
       nkp = bs_env%nkp_scf_desymm
       n_near_gamma = bs_env%ri_rs_kp%n_q_chi_W - nkp
       ! Slab: V(q) on the refined mesh of G (prepare_ri_rs), otherwise on the k mesh
@@ -1531,8 +1492,6 @@ CONTAINS
       head_metric_zero = ri_metric_head_zero(bs_env%ri_metric)
       head_cell_coefficient = (MERGE(twopi, fourpi, ALL(bs_env%periodic == [1, 1, 0]))/head_metric_zero**2)*head_cell_coefficient
       CALL coulomb_matrix_from_K_q(bs_env%ri_rs_kp, coulomb_q)
-      DEALLOCATE (bs_env%ri_rs_kp%K_q)
-      IF (ALLOCATED(bs_env%ri_rs_kp%coulomb_zero_vector)) DEALLOCATE (bs_env%ri_rs_kp%coulomb_zero_vector)
       refined_mesh = ANY(bs_env%kpoints_sigma_mesh%nkp_grid /= bs_env%kpoints_scf_desymm%nkp_grid)
       n_cells_sigma = bs_env%kpoints_sigma_mesh%nkp
       ALLOCATE (cell_active(n_cells_sigma), SOURCE=.TRUE.)
@@ -1604,8 +1563,7 @@ CONTAINS
                                     with_frozen_core_bands=.TRUE.)
             CALL X_ll_k_to_cells(G_grid_k, fft_G, values_R=Sigma_grid_R, multiply_R=V_grid_R, &
                                  product_scale=-1.0_dp)
-            CALL X_ll_fft_execute(fft_G, G_grid_k, cell_active, &
-                                  'GW self-energy (K2R extraction feeds R2K input)', Sigma_grid_R)
+            CALL X_ll_fft_execute(fft_G, G_grid_k, cell_active, Sigma_grid_R)
             CALL self_energy_ll_to_Bloch(bs_env, G_grid_k, Sigma_grid_R, bs_env%para_env, &
                                          fft_G, gwkp_env%sigma_projection, gwkp_env%band_orbitals, &
                                          ispin, gwkp_env%sigma_x_bands(:, :, ispin), .FALSE.)
@@ -1829,8 +1787,7 @@ CONTAINS
                   CALL gwkp_env%group_env%sum(greens_function_norms)
                   greens_function_norms(:) = greens_function_norms/fft_G%fraction_of_all_ll
                   cell_active(:) = .NOT. (SQRT(greens_function_norms)/REAL(bs_env%n_atom, dp)**2 < bs_env%eps_filter)
-                  CALL X_ll_fft_execute(fft_G, G_grid_k, cell_active, &
-                                        'GW self-energy (K2R extraction feeds R2K input)', Sigma_grid_R)
+                  CALL X_ll_fft_execute(fft_G, G_grid_k, cell_active, Sigma_grid_R)
                   CALL self_energy_ll_to_Bloch(bs_env, G_grid_k, Sigma_grid_R, gwkp_env%group_env, &
                                                fft_G, gwkp_env%sigma_projection, &
                                                gwkp_env%band_orbitals, &

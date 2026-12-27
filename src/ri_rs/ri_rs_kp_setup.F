@@ -12,12 +12,20 @@
 ! **************************************************************************************************
 MODULE ri_rs_kp_setup
    USE auto_ri_types,                   ONLY: auto_ri_type
+   USE cp_control_types,                ONLY: dft_control_type
    USE cp_fm_struct,                    ONLY: cp_fm_struct_type
    USE input_constants,                 ONLY: rskp_backend_gemm
    USE kinds,                           ONLY: default_string_length,&
                                               dp
    USE kpoint_types,                    ONLY: kpoint_create,&
+                                              kpoint_grid_shape,&
                                               kpoint_type
+   USE qs_environment_types,            ONLY: get_qs_env,&
+                                              qs_environment_type
+   USE qs_kind_types,                   ONLY: qs_kind_type
+   USE qs_ks_types,                     ONLY: get_ks_env
+   USE qs_upf_inverse_hfx,              ONLY: qs_upf_ri_rs_kp
+   USE qs_upf_inverse_types,            ONLY: qs_upf_inverse_scf_type
    USE ri_rs_ao_on_grid,                ONLY: compute_ao_and_ri_support_radii
    USE ri_rs_grid_setup,                ONLY: setup_ri_rs_grid
    USE ri_rs_kp_compute_Z_lP,           ONLY: compute_Z_lP_q
@@ -56,13 +64,14 @@ CONTAINS
 !> \param derivatives keep the intermediates of the derivatives with respect to Z_lP, M and V
 !> \param qpoints mesh of the momentum transfers q = k - k' with the size of the k mesh; default:
 !>        the k mesh
+!> \param hfx_env SCF environment for the USPP/PAW exchange fit
 !> \param q_near_gamma further q points of χ, W and V in units of the reciprocal lattice vectors,
 !>        with every q also -q; they follow the nkp mesh points in ri_rs_kp%qpoints
 !> \param q_only_coulomb further q points of V alone, with every q also -q; they come last
 ! **************************************************************************************************
    SUBROUTINE ri_rs_kp_create(ri_rs_kp, ri_rs, kpoints, nkp, auto_ri, ao_image_cells, &
                               ri_matrix_struct, eps_filter, regularization_RI, derivatives, &
-                              qpoints, q_near_gamma, q_only_coulomb)
+                              qpoints, hfx_env, q_near_gamma, q_only_coulomb)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(ri_rs_env), INTENT(INOUT), TARGET             :: ri_rs
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -73,12 +82,17 @@ CONTAINS
       REAL(KIND=dp), INTENT(IN)                          :: eps_filter, regularization_RI
       LOGICAL, INTENT(IN)                                :: derivatives
       TYPE(kpoint_type), OPTIONAL, POINTER               :: qpoints
+      TYPE(qs_environment_type), OPTIONAL, POINTER       :: hfx_env
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: q_near_gamma(:, :), q_only_coulomb(:, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ri_rs_kp_create'
 
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: correction(:, :, :)
       INTEGER                                            :: first, handle, i_group, iatom, ikind, &
                                                             ikp, last, last_q_of_group(0:3), n_atom
+      TYPE(dft_control_type), POINTER                    :: control
+      TYPE(qs_kind_type), POINTER                        :: kinds(:)
+      TYPE(qs_upf_inverse_scf_type), POINTER             :: state
 
       CALL timeset(routineN, handle)
 
@@ -165,8 +179,14 @@ CONTAINS
       END DO
       CALL local_index_of_q_points_of_rank(ri_rs_kp%index_of_minus_q, ri_rs%para_env%num_pe, &
                                            ri_rs_kp%local_index_of_q)
+      IF (ri_rs%use_upf_augmentation) THEN
+         CPASSERT(PRESENT(hfx_env))
+         CALL get_qs_env(hfx_env, qs_kind_set=kinds, dft_control=control)
+         CALL get_ks_env(hfx_env%ks_env, upf_inverse=state)
+         CALL qs_upf_ri_rs_kp(state, kinds, ri_rs_kp, control%qs_control%eps_ppnl, correction)
+      END IF
       CALL compute_Z_lP_q(ri_rs_kp, ri_rs%grid_points, ri_rs_kp%local_index_of_q, &
-                          Z_lP_q=ri_rs_kp%Z_lP_q, Z_lP_zero=ri_rs_kp%Z_lP_zero)
+                          Z_lP_q=ri_rs_kp%Z_lP_q, Z_lP_zero=ri_rs_kp%Z_lP_zero, correction=correction)
 
       CALL timestop(handle)
 
@@ -243,7 +263,7 @@ CONTAINS
       IF (PRESENT(gamma_centred)) no_shift = gamma_centred
       NULLIFY (kpoints)
       CALL kpoint_create(kpoints)
-      n_mesh(:) = kpoints_scf%nkp_grid
+      n_mesh(:) = kpoint_grid_shape(kpoints_scf)
       kpoints%kp_scheme = "GENERAL"
       kpoints%nkp_grid(:) = n_mesh
       kpoints%nkp = PRODUCT(n_mesh)

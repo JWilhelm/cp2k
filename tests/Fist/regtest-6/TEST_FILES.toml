@@ -51,13 +51,13 @@
 "extern_pot-test-01.inp"    = [{matcher = "M002", tol = 1.0E-14, ref = -0.237349831229E+01}]
 "extern_pot-test-02.inp"    = [{matcher = "M002", tol = 1.0E-14, ref = -0.237349831229E+01}]
 "extern_pot-test-03.inp"    = [{matcher = "M002", tol = 1.0E-14, ref = -0.237349831229E+01}]
-#external potential that couples X, Y and Z: analytical against numerical forces
-"extern_pot-xyz-debug.inp"  = []
 #external potential on all atoms, then a second one on a list of atoms
 "ext_pot_all_then_list.inp" = [
   {matcher = "M011", tol = 1.0E-12, ref = 11.438543511364513},
   {matcher = "FIST_atom_1_force_x", tol = 1.0E-8, ref = -9.43710789E-02},
 ]
+#external potential that couples X, Y and Z: analytical against numerical forces
+"extern_pot-xyz-debug.inp"  = []
 # list of atoms on an input line with more than 1024 characters
 "argon_long_input_line.inp" = [{matcher = "M011", tol = 1.0E-14, ref = 0.343}]
 #Siepmann-Sprik potential test

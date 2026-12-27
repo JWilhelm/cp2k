@@ -59,7 +59,7 @@ MODULE rpa_ri_rs_kp_forces_stress_utils
         X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, X_ll_k_to_cells, &
         accumulate_exchange_phi_z, add_exchange_singular_weight, add_hermitian_columns_to_real, &
         add_ll_matrices_times_vectors, ao_bloch_sums_on_grid, budget_after_reserve, &
-        columns_per_mpi_batch, complex_bytes, coulomb_interaction_of_ll, coulomb_matrix_from_K_q, &
+        columns_per_mpi_batch, complex_bytes, coulomb_interaction_of_ll, &
         eps_pseudo_inverse, exchange_energy_and_derivative_from_Phi_PQ, &
         exchange_operator_times_orbitals, exchange_singular_mesh_sum, finish_exchange_derivatives, &
         hermitian_columns_from_real, indices_of_minus_q, library_bytes, ll_batch_cols, &
@@ -190,6 +190,7 @@ CONTAINS
 !> \param bs_env SCF mesh, imaginary-time grid, RI-RS grid, spin degeneracy s and para_env that
 !>        owns the k points
 !> \param gwkp_env W_PQ_tau = dE_c/dχ_PQ(q,iτ) of the solved q, ψ_nk(r_l) of the SCF mesh
+!> \param coulomb_q Fitted Coulomb interaction for the q points owned by this rank
 !> \param one_body_mo ⟨ψ_pk|O|ψ_qk⟩, indexed (p, q, local k, spin) as theta, allocated only with
 !>        core functions
 !> \param theta Θ_pq(k), indexed (p, q, local k, spin), for the k points owned in bs_env%para_env,
@@ -205,10 +206,11 @@ CONTAINS
 !>        (diffuse part μ, n, local k, spin); for the pair k, -k their sum at the first one, as
 !>        only the real part of Tr[D† dC̃] enters
 ! **************************************************************************************************
-   SUBROUTINE compute_rpa_theta(bs_env, gwkp_env, one_body_mo, theta, theta_energy, xi, &
+   SUBROUTINE compute_rpa_theta(bs_env, gwkp_env, coulomb_q, one_body_mo, theta, theta_energy, xi, &
                                 projection_gradient)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(INOUT), TARGET             :: gwkp_env
+      TYPE(ri_matrix_of_q_type), INTENT(IN)              :: coulomb_q(:)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: one_body_mo(:, :, :, :)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: theta(:, :, :, :), &
                                                             theta_energy(:, :, :, :)
@@ -234,7 +236,6 @@ CONTAINS
                                                             greens_function_norms(:, :), &
                                                             W_R(:, :, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
-      TYPE(ri_matrix_of_q_type), ALLOCATABLE             :: coulomb_q(:)
       TYPE(X_ll_fft_type)                                :: fft_of_q_mesh, fft_work
 
       CALL timeset(routineN, handle)
@@ -259,8 +260,8 @@ CONTAINS
       local_k(:) = PACK([(ikp_local, ikp_local=1, nkp_local)], &
                         needed_k(para_env%mepos + 1:nkp:n_rank))
       ! A G ψ, Ξ, and the MO coefficients, Θ, Θ̃; with core functions also the diffuse parts, a
-      ! second set of MO coefficients and D*. W_PQ_tau and ψ_nk(r_l) are already counted in the
-      ! available memory.
+      ! second set of MO coefficients and D*. W_PQ_tau, ψ_nk(r_l) and coulomb_q are already
+      ! allocated.
       with_core_functions = ALLOCATED(bs_env%valence_aos)
       fixed_bytes = complex_bytes*REAL(n_grid, dp)*REAL(n_ao, dp)* &
                     REAL(nkp_local*(MERGE(2, 1, with_core_functions) + bs_env%n_spin), dp) + &
@@ -290,10 +291,6 @@ CONTAINS
          mo_coeff_exchange => mo_coeff
          psi_exchange => gwkp_env%psi_lm_k
       END IF
-      ! E^EXX = Σ_R Σ_ll' V_ll'(R) Φ_l'l(R) with Φ = -(s/2) D², D = G^occ(iτ = 0), and V the grid
-      ! transform of Z K Zᴴ, K = M⁻¹ V M⁻¹: dE^EXX/dD = -s V D, the term of Θ and Ξ with A -> -K
-      ! and G^occ at τ = 0 (exchange_operator_times_orbitals).
-      CALL coulomb_matrix_from_K_q(bs_env%ri_rs_kp, coulomb_q)
 
       CALL start_time_loop_progress(bs_env, 'Θ(iτ)', 'k points of G and S', 1, n_rank, &
                                     INT(n_ll_batches*bs_env%n_spin, int_8)* &
@@ -342,8 +339,7 @@ CONTAINS
                   ELSE
                      CALL X_ll_k_to_cells(values_k, fft_work, multiply_R=W_R, product_scale=1.0_dp)
                   END IF
-                  CALL X_ll_fft_execute(fft_work, values_k(:, :, 1:n_k_needed), cell_active, &
-                                        'RPA Θ: product A G of a time point')
+                  CALL X_ll_fft_execute(fft_work, values_k(:, :, 1:n_k_needed), cell_active)
                   CALL band_weights_of_greens_function(bs_env, para_env, ispin, i_t, &
                                                        i_component == 1, band_weights, &
                                                        band_weight_derivatives)
@@ -414,7 +410,7 @@ CONTAINS
       IF (with_core_functions) DEALLOCATE (diffuse_functions, mo_coeff_exchange_separate)
 
       DEALLOCATE (band_weights, band_weight_derivatives)
-      DEALLOCATE (needed_k, k_order, k_counts, local_k, minus_k, coulomb_q, J_psi, mo_coeff, &
+      DEALLOCATE (needed_k, k_order, k_counts, local_k, minus_k, J_psi, mo_coeff, &
                   greens_function_norms, cell_active)
       IF (ALLOCATED(one_body_mo)) DEALLOCATE (one_body_mo)
 
@@ -688,13 +684,15 @@ CONTAINS
 !>        Φ_PQ to gamma_K (dE^EXX/dK), so that R, B and the metric adjoints belong to E_c + E^EXX.
 !> \param bs_env SCF mesh, imaginary-time grid, RI-RS grid, spin degeneracy s and para_env
 !> \param gwkp_env W_PQ_tau = A of the solved q, Z_lP_q and ψ_nk(r_l) of the SCF mesh
+!> \param coulomb_q Fitted Coulomb interaction for the q points owned by this rank
 !> \param chi_z_adjoint R_lP(q), indexed
 !>        (l, P, solved q owned by this rank, MOD(q,P), in the order of bs_env%ri_rs_kp%local_index_of_q);
 !>        added to if already allocated
 ! **************************************************************************************************
-   SUBROUTINE compute_chi_z_adjoint(bs_env, gwkp_env, chi_z_adjoint)
+   SUBROUTINE compute_chi_z_adjoint(bs_env, gwkp_env, coulomb_q, chi_z_adjoint)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       TYPE(gwkp_type), INTENT(INOUT), TARGET             :: gwkp_env
+      TYPE(ri_matrix_of_q_type), INTENT(IN)              :: coulomb_q(:)
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(INOUT)       :: chi_z_adjoint(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_chi_z_adjoint'
@@ -711,8 +709,7 @@ CONTAINS
       REAL(KIND=dp)                                      :: fixed_bytes
       REAL(KIND=dp), ALLOCATABLE                         :: greens_function_norms(:, :)
       TYPE(mp_para_env_type), POINTER                    :: para_env
-      TYPE(ri_matrix_of_q_type), ALLOCATABLE             :: coulomb_interaction_q(:), &
-                                                            exchange_chi_q(:)
+      TYPE(ri_matrix_of_q_type), ALLOCATABLE             :: exchange_chi_q(:)
       TYPE(X_ll_fft_type)                                :: fft_work
 
       CALL timeset(routineN, handle)
@@ -731,17 +728,13 @@ CONTAINS
       CALL mesh_points_in_exchange_order(needed, para_env%num_pe, 0, needed_q, q_counts)
       n_q_needed = SIZE(needed_q)
       CPASSERT(q_counts(para_env%mepos) == n_q_local)
-      ! R(q), Z A of one τ, K(q) and Φ_PQ(q); W_PQ_tau and Z_lP_q are already counted in the
-      ! available memory.
+      ! R(q), Z A of one τ and Φ_PQ(q). W_PQ_tau, Z_lP_q and coulomb_q are already allocated.
       fixed_bytes = complex_bytes*REAL(n_grid, dp)*REAL(n_RI, dp)*REAL(2*n_q_local, dp) + &
-                    2.0_dp*real_bytes*REAL(n_RI, dp)**2*REAL(n_q_local, dp)
+                    real_bytes*REAL(n_RI, dp)**2*REAL(n_q_local, dp)
       n_ll_batches = rpa_derivative_ll_batches(bs_env, fixed_bytes, 'dE_c/dZ_lP(q)')
       IF (.NOT. ALLOCATED(chi_z_adjoint)) ALLOCATE (chi_z_adjoint(n_grid, n_RI, n_q_local), SOURCE=z_zero)
       ALLOCATE (z_interaction(n_grid, n_RI, n_q_local), interaction(n_RI, n_RI))
       ALLOCATE (greens_function_norms(n_cells, 2), cell_active(n_cells))
-      ! E^EXX = (1/N_k) Σ_q Tr[K(q) Φ_PQ(q)], Φ_PQ = Zᴴ Φ Z with Φ_ll'(R) = -(s/2) D_ll'(R)²,
-      ! D = G^occ(iτ = 0): R += Φ Z K, and dE^EXX/dK = Φ_PQ/N_k is added to gamma_K
-      CALL coulomb_matrix_from_K_q(bs_env%ri_rs_kp, coulomb_interaction_q)
 
       CALL start_time_loop_progress(bs_env, 'dE_c/dZ_lP(q)', 'k points of G and q points of χ', 1, &
                                     para_env%num_pe, &
@@ -780,8 +773,7 @@ CONTAINS
                                        bs_env%eps_filter) .AND. &
                                 .NOT. (SQRT(greens_function_norms(:, 2))/REAL(bs_env%n_atom, dp)**2 < &
                                        bs_env%eps_filter)
-               CALL X_ll_fft_execute(fft_work, chi_grid_q, cell_active, &
-                                     'RPA χ Z A: product G^occ G^emp of a time point')
+               CALL X_ll_fft_execute(fft_work, chi_grid_q, cell_active)
                CALL add_ll_matrices_times_vectors(chi_grid_q, para_env, fft_work, &
                                                   q_counts, z_interaction, &
                                                   chi_z_adjoint)
@@ -810,17 +802,17 @@ CONTAINS
          CALL X_ll_fft_release(fft_work)
          DEALLOCATE (G_grid_k, chi_grid_q)
       END DO
-      CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_interaction_q, 1.0_dp, &
+      ! Φ_PQ = Zᴴ Φ Z with Φ_ll'(R) = -(s/2) D_ll'(R)², D = G^occ(iτ = 0). Add Φ Z K to R.
+      CALL finish_exchange_derivatives(bs_env%ri_rs_kp, coulomb_q, 1.0_dp, &
                                        z_interaction, exchange_chi_q, chi_z_adjoint)
       gwkp_env%k_points_total = 0
       ! E^EXX = (1/N_k) Σ_q Tr[K(q) Φ_PQ(q)] without the correction of the 1/q² singularity
-      CALL exchange_energy_and_derivative_from_Phi_PQ(bs_env%ri_rs_kp, coulomb_interaction_q, &
-                                                      exchange_chi_q, &
+      CALL exchange_energy_and_derivative_from_Phi_PQ(bs_env%ri_rs_kp, coulomb_q, exchange_chi_q, &
                                                       gwkp_env%e_exx_from_exchange_adjoint, &
                                                       gwkp_env%gamma_K)
 
       DEALLOCATE (needed, needed_q, q_counts, greens_function_norms, cell_active, &
-                  coulomb_interaction_q, exchange_chi_q, z_interaction, interaction)
+                  exchange_chi_q, z_interaction, interaction)
       ! dE_c/dχ_PQ(q,iτ) and ψ_nk(r_l) are last used here
       DEALLOCATE (gwkp_env%W_PQ_tau, gwkp_env%psi_lm_k)
       IF (ALLOCATED(gwkp_env%psi_valence_rows_lm_k)) DEALLOCATE (gwkp_env%psi_valence_rows_lm_k)
