@@ -166,8 +166,8 @@ MODULE hfx_ri_rs_kp
    ! largest l with a separating exponent of its own (SEPARATE_CORE_VALENCE_BASIS)
    INTEGER, PARAMETER, PRIVATE                        :: l_max_separating_exponent = 19
 
-   PUBLIC :: add_hfx_forces_and_virial_to_fock_4c, add_hfx_response_forces_stress, &
-             add_hfx_response_matrix, hfx_matrices_at_band_kpoints, hfx_ri_rs_kp_update_ks
+   PUBLIC :: add_hfx_response_forces_stress, add_hfx_response_matrix, &
+             hfx_matrices_at_band_kpoints, hfx_ri_rs_kp_update_ks
 
 CONTAINS
 
