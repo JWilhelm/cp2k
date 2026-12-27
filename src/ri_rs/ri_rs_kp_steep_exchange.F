@@ -2070,21 +2070,52 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'bloch_sums_of_cells'
 
-      INTEGER                                            :: first_k, handle, k_per_thread, n_cells, &
-                                                            n_elements, n_k, n_k_block, n_threads
-      REAL(KIND=dp), ALLOCATABLE                         :: cos_phase(:, :), f_im(:, :), f_re(:, :), &
-                                                            phase(:, :), sin_phase(:, :)
+      INTEGER                                            :: handle, n_columns, n_k, n_rows
+      REAL(KIND=dp), ALLOCATABLE                         :: f_im(:, :), f_re(:, :)
 
       CALL timeset(routineN, handle)
 
-      n_elements = SIZE(f_cells, 1)*SIZE(f_cells, 2)
+      n_rows = SIZE(f_cells, 1)
+      n_columns = SIZE(f_cells, 2)
+      n_k = SIZE(k_frac, 2)
+      ALLOCATE (f_re(n_rows*n_columns, n_k), f_im(n_rows*n_columns, n_k), SOURCE=0.0_dp)
+      CALL add_bloch_sums_of_cells(k_frac, cells, f_cells, f_re, f_im)
+      ALLOCATE (f_k(n_rows, n_columns, n_k))
+      f_k(:, :, :) = RESHAPE(CMPLX(f_re, f_im, KIND=dp), [n_rows, n_columns, n_k])
+
+      CALL timestop(handle)
+
+   END SUBROUTINE bloch_sums_of_cells
+
+! **************************************************************************************************
+!> \brief Adds Σ_R cos(2π k·R) F_R and Σ_R sin(2π k·R) F_R for a list of k to the real and to the
+!>        imaginary part of F(k), blocks of k on the OpenMP threads. Each column of f_re and f_im
+!>        holds all elements of the matrix F(k) of one k.
+!> \param k_frac k in fractional coordinates
+!> \param cells cells R
+!> \param f_cells F_R
+!> \param f_re real part of F(k)
+!> \param f_im imaginary part of F(k)
+! **************************************************************************************************
+   SUBROUTINE add_bloch_sums_of_cells(k_frac, cells, f_cells, f_re, f_im)
+      REAL(KIND=dp), INTENT(IN)                          :: k_frac(:, :)
+      INTEGER, INTENT(IN)                                :: cells(:, :)
+      REAL(KIND=dp), CONTIGUOUS, INTENT(IN)              :: f_cells(:, :, :)
+      REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT)           :: f_re(:, :), f_im(:, :)
+
+      INTEGER                                            :: first_k, k_per_thread, n_cells, &
+                                                            n_elements, n_k, n_k_block, n_threads
+      REAL(KIND=dp), ALLOCATABLE                         :: cos_phase(:, :), phase(:, :), &
+                                                            sin_phase(:, :)
+
+      n_elements = SIZE(f_re, 1)
       n_cells = SIZE(cells, 2)
       n_k = SIZE(k_frac, 2)
+      IF (n_k == 0) RETURN
       ALLOCATE (phase(n_cells, n_k), cos_phase(n_cells, n_k), sin_phase(n_cells, n_k))
       phase(:, :) = twopi*MATMUL(TRANSPOSE(REAL(cells, dp)), k_frac)
       cos_phase(:, :) = COS(phase)
       sin_phase(:, :) = SIN(phase)
-      ALLOCATE (f_re(n_elements, n_k), f_im(n_elements, n_k))
       n_threads = 1
 !$    n_threads = omp_get_max_threads()
       k_per_thread = (n_k + n_threads - 1)/n_threads
@@ -2094,17 +2125,15 @@ CONTAINS
       DO first_k = 1, n_k, k_per_thread
          n_k_block = MIN(k_per_thread, n_k - first_k + 1)
          CALL dgemm('N', 'N', n_elements, n_k_block, n_cells, 1.0_dp, f_cells, n_elements, &
-                    cos_phase(:, first_k:), MAX(1, n_cells), 0.0_dp, f_re(1, first_k), n_elements)
+                    cos_phase(:, first_k:), MAX(1, n_cells), 1.0_dp, &
+                    f_re(:, first_k:first_k + n_k_block - 1), n_elements)
          CALL dgemm('N', 'N', n_elements, n_k_block, n_cells, 1.0_dp, f_cells, n_elements, &
-                    sin_phase(:, first_k:), MAX(1, n_cells), 0.0_dp, f_im(1, first_k), n_elements)
+                    sin_phase(:, first_k:), MAX(1, n_cells), 1.0_dp, &
+                    f_im(:, first_k:first_k + n_k_block - 1), n_elements)
       END DO
       !$OMP END PARALLEL DO
-      ALLOCATE (f_k(SIZE(f_cells, 1), SIZE(f_cells, 2), n_k))
-      f_k(:, :, :) = RESHAPE(CMPLX(f_re, f_im, KIND=dp), [SIZE(f_cells, 1), SIZE(f_cells, 2), n_k])
 
-      CALL timestop(handle)
-
-   END SUBROUTINE bloch_sums_of_cells
+   END SUBROUTINE add_bloch_sums_of_cells
 
 ! **************************************************************************************************
 !> \brief The k of every rank, for the collective sums over cells distributed over the ranks.
@@ -2130,9 +2159,12 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief F(k) = Σ_R e^{ik·R} F_R for the k of this rank, with the cells R distributed over the
-!>        ranks: every rank sums its own cells for the k of each rank, and the partial sums are
-!>        added on the rank of the k. Collective: all ranks call it equally often, a rank without
-!>        k with an empty list.
+!>        ranks. Of two ways the one that sends less data is taken, the first one only if its
+!>        buffer for the F_R of another rank is not larger than F(k):
+!>        many k:     every rank sends its F_R to all ranks, which add them to the F(k) of their k;
+!>        many cells: every rank sums its own cells for the k of each rank, and the partial sums
+!>                    are added on the rank of the k.
+!>        Collective: all ranks call it equally often, a rank without k with an empty list.
 !> \param env ...
 !> \param k_frac k of this rank in fractional coordinates
 !> \param cells cells R of this rank
@@ -2149,21 +2181,52 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'bloch_sums_of_distributed_cells'
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: partial_sum(:, :, :)
-      INTEGER                                            :: handle, rank
-      INTEGER, ALLOCATABLE                               :: n_k_of_rank(:)
-      REAL(KIND=dp), ALLOCATABLE                         :: k_of_rank(:, :, :)
+      INTEGER                                            :: handle, n_columns, n_k, n_rows, rank
+      INTEGER, ALLOCATABLE                               :: cells_of_rank(:, :), n_cells_of_rank(:), &
+                                                            n_k_of_rank(:)
+      REAL(KIND=dp), ALLOCATABLE                         :: f_cells_of_rank(:, :, :), f_im(:, :), &
+                                                            f_re(:, :), k_of_rank(:, :, :)
 
       CALL timeset(routineN, handle)
 
+      n_rows = SIZE(f_cells, 1)
+      n_columns = SIZE(f_cells, 2)
+      n_k = SIZE(k_frac, 2)
       CALL kpoints_of_all_ranks(env, k_frac, n_k_of_rank, k_of_rank)
-      DO rank = 0, env%num_pe - 1
-         IF (n_k_of_rank(rank) == 0) CYCLE
-         CALL bloch_sums_of_cells(k_of_rank(:, 1:n_k_of_rank(rank), rank), cells, f_cells, partial_sum)
-         CALL env%sum(partial_sum, rank)
-         IF (rank == env%mepos) CALL MOVE_ALLOC(partial_sum, f_k)
-         IF (ALLOCATED(partial_sum)) DEALLOCATE (partial_sum)
-      END DO
-      IF (.NOT. ALLOCATED(f_k)) ALLOCATE (f_k(SIZE(f_cells, 1), SIZE(f_cells, 2), 0))
+      ALLOCATE (n_cells_of_rank(0:env%num_pe - 1), SOURCE=0)
+      n_cells_of_rank(env%mepos) = SIZE(cells, 2)
+      CALL env%sum(n_cells_of_rank)
+      ! F(k) is complex: twice the data of a real F_R. The second condition limits the memory: the
+      ! F_R received from one rank need no more than the largest F(k) of a rank
+      IF (SUM(n_cells_of_rank) <= 2*SUM(n_k_of_rank) .AND. &
+          MAXVAL(n_cells_of_rank) <= 2*MAXVAL(n_k_of_rank)) THEN
+         ALLOCATE (f_re(n_rows*n_columns, n_k), f_im(n_rows*n_columns, n_k), SOURCE=0.0_dp)
+         DO rank = 0, env%num_pe - 1
+            IF (n_cells_of_rank(rank) == 0) CYCLE
+            ALLOCATE (cells_of_rank(3, n_cells_of_rank(rank)), &
+                      f_cells_of_rank(n_rows, n_columns, n_cells_of_rank(rank)))
+            IF (rank == env%mepos) THEN
+               cells_of_rank(:, :) = cells
+               f_cells_of_rank(:, :, :) = f_cells
+            END IF
+            CALL env%bcast(cells_of_rank, rank)
+            CALL env%bcast(f_cells_of_rank, rank)
+            CALL add_bloch_sums_of_cells(k_frac, cells_of_rank, f_cells_of_rank, f_re, f_im)
+            DEALLOCATE (cells_of_rank, f_cells_of_rank)
+         END DO
+         ALLOCATE (f_k(n_rows, n_columns, n_k))
+         f_k(:, :, :) = RESHAPE(CMPLX(f_re, f_im, KIND=dp), [n_rows, n_columns, n_k])
+      ELSE
+         DO rank = 0, env%num_pe - 1
+            IF (n_k_of_rank(rank) == 0) CYCLE
+            CALL bloch_sums_of_cells(k_of_rank(:, 1:n_k_of_rank(rank), rank), cells, f_cells, &
+                                     partial_sum)
+            CALL env%sum(partial_sum, rank)
+            IF (rank == env%mepos) CALL MOVE_ALLOC(partial_sum, f_k)
+            IF (ALLOCATED(partial_sum)) DEALLOCATE (partial_sum)
+         END DO
+         IF (.NOT. ALLOCATED(f_k)) ALLOCATE (f_k(n_rows, n_columns, 0))
+      END IF
 
       CALL timestop(handle)
 
