@@ -298,9 +298,9 @@ MODULE ri_rs_kp_types
       REAL(KIND=dp), ALLOCATABLE                :: radius(:), coulomb_kernel(:, :, :), &
                                                    gaunt(:, :, :), radial_basis(:, :, :)
       INTEGER, ALLOCATABLE                      :: n_rad(:)
-      ! coefficients (local function, function) of the steep functions of the atom and, with the
-      ! cells R of this rank as last index, of the diffuse functions
-      INTEGER, ALLOCATABLE                      :: used_cells(:)
+      ! coefficients (local function, function) of the steep functions of the atom, and of the
+      ! diffuse functions with the cell R as last index: rows of this rank for all cells (cells)
+      INTEGER, ALLOCATABLE                      :: used_cells(:), cells(:, :)
       REAL(KIND=dp), ALLOCATABLE                :: hard(:, :), valence_cells(:, :, :)
       ! Bloch sums F(k) of the coefficients of the diffuse functions at the SCF k points of this
       ! rank, kept for the next SCF steps
