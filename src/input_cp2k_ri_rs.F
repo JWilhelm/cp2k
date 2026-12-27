@@ -106,7 +106,9 @@ CONTAINS
                           "all-electron Hartree-Fock exchange with k-points need "// &
                           "this split, because the real-space grid of RI-RS can only "// &
                           "represent the diffuse parts; the basis set of the SCF is "// &
-                          "not changed. Give one value for all angular momenta or one "// &
+                          "not changed. Hartree-Fock exchange without k-points splits "// &
+                          "the functions only if this keyword is given. "// &
+                          "Give one value for all angular momenta or one "// &
                           "value per angular momentum l = 0, 1, 2, ...; the last value "// &
                           "holds for all higher l; a set with several l uses the "// &
                           "smallest of its values. A value above the "// &

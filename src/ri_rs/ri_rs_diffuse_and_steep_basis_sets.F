@@ -55,6 +55,9 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:), POINTER               :: values
 
       CALL section_vals_val_get(section, "SEPARATE_CORE_VALENCE_BASIS", r_vals=values)
+      IF (SIZE(values) == 0 .OR. ANY(values <= 0.0_dp)) THEN
+         CPABORT("SEPARATE_CORE_VALENCE_BASIS needs positive exponents")
+      END IF
       n_l = MIN(SIZE(values), SIZE(separating_exponent))
       separating_exponent(0:n_l - 1) = values(1:n_l)
       separating_exponent(n_l:) = values(n_l)

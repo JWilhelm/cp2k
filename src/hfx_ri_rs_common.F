@@ -175,7 +175,9 @@ CONTAINS
       hfx%ri_rs%use_upf_augmentation = qs_upf_inverse_scf_active(qs_env%ks_env)
       IF (hfx%auto_ri%enabled) THEN
          CALL create_auto_ri_reference_pool(qs_env, TRIM(ao_basis_type), hfx%auto_ri, ri_metric, &
-                                            para_env, unit_nr, ao_basis_set=basis_set_AO_valence)
+                                            para_env, unit_nr, ao_basis_set=basis_set_AO_valence, &
+                                            up_to_steepest_product= &
+                                            PRESENT(basis_set_AO_valence) .AND. .NOT. with_kpoints)
       END IF
       ALLOCATE (hfx%basis_set_AO(nkind), hfx%basis_set_RI(nkind))
       CALL basis_set_list_setup(hfx%basis_set_AO, TRIM(ao_basis_type), qs_kind_set)
