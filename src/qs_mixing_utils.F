@@ -7,6 +7,7 @@
 
 ! **************************************************************************************************
 MODULE qs_mixing_utils
+   USE admm_methods,                    ONLY: bvk_wigner_seitz_weights
    USE bibliography,                    ONLY: Sundararaman2017,&
                                               cite_reference
    USE cell_types,                      ONLY: cell_type
@@ -585,7 +586,7 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: col_size, row_size
       LOGICAL                                            :: periodic
       REAL(KIND=dp)                                      :: k_offset(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: phase(:)
+      REAL(KIND=dp), ALLOCATABLE                         :: phase(:), share(:)
       TYPE(dbcsr_iterator_type)                          :: iter
       TYPE(kp_transform_plan_type)                       :: plan
 
@@ -598,6 +599,7 @@ CONTAINS
          ! The phase factors are real if 2*k_0*N is an integer
          IF (periodic) periodic = ALL(ABS(2*k_offset*nkp_grid - ANINT(2*k_offset*nkp_grid)) < phase_tolerance)
          IF (periodic) THEN
+            CALL bvk_wigner_seitz_weights(sab_nl, kpoints, share)
             DO image = 1, nimages
                cell = kpoints%index_to_cell(:, image)
                folded_cell = MODULO(cell, nkp_grid)
@@ -605,11 +607,15 @@ CONTAINS
                phase(image) = ANINT(COS(twopi*DOT_PRODUCT(k_offset, cell - folded_cell)))
             END DO
          END IF
-         ! Blocks sorted by atom pair, then by cell
-         CALL kp_transform_plan_create(plan, sab_nl, kpoints%cell_to_index, nimages, group_entries=.TRUE.)
+         ! Blocks sorted by atom pair, then by cell. SHARE is absent if it is not allocated.
+         CALL kp_transform_plan_create(plan, sab_nl, kpoints%cell_to_index, nimages, group_entries=.TRUE., &
+                                       add_weights=share)
+         ! Each block occurs once in the neighbor list
+         CPASSERT(plan%ngroup == plan%nentry)
          CALL MOVE_ALLOC(plan%row, p_blocks%row)
          CALL MOVE_ALLOC(plan%col, p_blocks%col)
          CALL MOVE_ALLOC(plan%image, p_blocks%image)
+         CALL MOVE_ALLOC(plan%add_weight, p_blocks%share)
       ELSE
          nblock = dbcsr_get_num_blocks(matrix_p)
          ALLOCATE (p_blocks%row(nblock), p_blocks%col(nblock))
@@ -624,6 +630,7 @@ CONTAINS
       END IF
 
       nblock = SIZE(p_blocks%row)
+      IF (.NOT. ALLOCATED(p_blocks%share)) ALLOCATE (p_blocks%share(nblock), source=1.0_dp)
       ALLOCATE (p_blocks%position(nblock), p_blocks%weight(nblock))
       ALLOCATE (mesh_cell_position(MAXVAL(mesh_cell)), source=0)
       CALL dbcsr_get_info(matrix_p, row_blk_size=row_size, col_blk_size=col_size)
@@ -671,9 +678,7 @@ CONTAINS
          p(1::2) = REAL(p_vector, dp)
          p(2::2) = AIMAG(p_vector)
       END IF
-      ! Backwards: of several equal blocks, the one with the lowest cell index is copied last.
-      ! An atomic guess is zero in all other cells.
-      DO i = SIZE(p_blocks%row), 1, -1
+      DO i = 1, SIZE(p_blocks%row)
          CALL dbcsr_get_block_p(rho_ao(p_blocks%image(i))%matrix, p_blocks%row(i), p_blocks%col(i), block, found)
          ! The initial guess can lack blocks
          IF (.NOT. found .AND. .NOT. to_matrix) CYCLE
@@ -682,7 +687,9 @@ CONTAINS
          IF (to_matrix) THEN
             block(:, :) = p_block/p_blocks%weight(i)
          ELSE
-            p_block(:, :) = p_blocks%weight(i)*block
+            ! A restart from another k-point mesh or a shorter neighbor list can give different blocks:
+            ! average the nearest ones, as in the RI-RS exchange.
+            p_block(:, :) = p_block + p_blocks%share(i)*p_blocks%weight(i)*block
          END IF
       END DO
       IF (.NOT. to_matrix) p_vector(:) = CMPLX(p(1::2), p(2::2), dp)

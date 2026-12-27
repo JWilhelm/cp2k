@@ -160,7 +160,8 @@ MODULE admm_methods
              calc_admm_ovlp_forces_kp, &
              admm_projection_derivative, &
              admm_ks_matrices_at_band_kpoints, &
-             kpoint_calc_admm_matrices
+             kpoint_calc_admm_matrices, &
+             bvk_wigner_seitz_weights
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'admm_methods'
 

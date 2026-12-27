@@ -67,6 +67,9 @@ MODULE qs_density_mixing_types
       INTEGER                                           :: n_complex = 0
       INTEGER, ALLOCATABLE                              :: row(:), col(:), image(:), position(:)
       REAL(KIND=dp), ALLOCATABLE                        :: weight(:)
+      ! Share of each block in the common value of equal blocks: 1/m for the m blocks with the
+      ! shortest distance of the two atoms, otherwise zero.
+      REAL(KIND=dp), ALLOCATABLE                        :: share(:)
    END TYPE density_matrix_blocks_type
 
    TYPE mixing_storage_type

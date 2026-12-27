@@ -70,3 +70,7 @@
 ]
 # Even MONKHORST-PACK mesh, shifted by half a mesh step: the density matrix changes sign from cell to cell of the supercell
 "17_RIRS_HSE06_Si_shifted_k_mesh_band_structure.inp"  = [{matcher = "BS_band_5_energy", tol = 1e-6, ref = 10.69569347}]
+# SCF started from the restart file of a PBE calculation with another k-point mesh and a shorter neighbor list:
+# three steps of Broyden mixing with the density matrix of that file
+"18_PBE_Si_energy.inp"                                = [{matcher = "M011", tol = 1e-8, ref = -7.818063430924926}]
+"19_RIRS_HSE06_Si_restart_from_PBE.inp"               = [{matcher = "M011", tol = 1e-8, ref = -7.838442185528256}]
