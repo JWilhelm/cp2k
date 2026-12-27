@@ -55,6 +55,7 @@ MODULE ri_rs_gamma_exchange
    USE message_passing,                      ONLY: mp_mem_avail_per_rank_GB,&
                                                    mp_para_env_type
    USE mp2_ri_2c,                            ONLY: RI_2c_integral_mat
+   USE omp_lib,                              ONLY: omp_get_max_threads
    USE parallel_gemm_api,                    ONLY: parallel_gemm
    USE physcon,                              ONLY: angstrom
    USE qs_environment_types,                 ONLY: get_qs_env,&
@@ -62,7 +63,9 @@ MODULE ri_rs_gamma_exchange
    USE ri_rs_gamma_dbcsr_matrices,           ONLY: contract_grid_block_batches,&
                                                    copy_ri_matrix_to_z_layout,&
                                                    create_fm_from_dbcsr,&
+                                                   create_product_matrix,&
                                                    create_square_dbcsr_distribution,&
+                                                   extract_grid_batch,&
                                                    release_dbcsr_distribution_and_matrices
    USE ri_rs_gamma_forces_stress,            ONLY: forces_stress_from_two_centre_integrals
    USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions,&
@@ -89,11 +92,11 @@ MODULE ri_rs_gamma_exchange
    ! factor keeps the lattice sum of erfc(η r)/r short, the more expensive part of the Ewald sum
    REAL(KIND=dp), PARAMETER, PRIVATE :: ewald_eta_factor = 3.0_dp
    ! Largest number of grid points of a block of W_ll' and smallest number of blocks of a rank
-   INTEGER, PARAMETER, PRIVATE :: max_points_per_block = 128, min_blocks_per_rank = 3
-   ! Rows of W_ll' in one distributed matrix product, in blocks
-   INTEGER, PARAMETER, PRIVATE :: blocks_per_slab = 16
-   ! Matrices of the size of Z_lP that exist at the same time while W_ll' is calculated
-   REAL(KIND=dp), PARAMETER, PRIVATE :: copies_of_Z_lP = 5.0_dp
+   INTEGER, PARAMETER, PRIVATE :: max_points_per_block = 512, min_blocks_per_rank = 3
+   ! Rows of W_ll' that are calculated together, and number of matrices of the size of such a slab
+   ! that exist at the same time
+   INTEGER, PARAMETER, PRIVATE :: max_points_per_slab = 4096
+   REAL(KIND=dp), PARAMETER, PRIVATE :: slab_matrices = 5.0_dp
    ! Largest number of elements of the columns of Γ_PQ on one rank in the reciprocal sum, 160 MB
    REAL(KIND=dp), PARAMETER, PRIVATE :: max_elements_gamma_columns = 1.0E7_dp
 
@@ -860,8 +863,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Coulomb interaction of the RI-RS points, W_l'l = Σ_PQ Z_l'P Ṽ_PQ Z_lQ with Ṽ = M⁺ V M⁺
-!>        (blocks needed by density_matrix_times_interaction_times_ao_values), and ϕ_μ(r_l) of every
-!>        block of grid points, if not calculated before for this geometry and if they fit into memory
+!>        and ϕ_μ(r_l) of the blocks of grid points that the rank needs for the exchange matrix, if not
+!>        calculated before for this geometry and if they fit into the memory
 !> \param ri_rs Z_lP and ϕ_μ(r_l)
 !> \param matrix_M_inverse M⁺
 !> \param matrix_VM V M⁺
@@ -869,91 +872,100 @@ CONTAINS
 !> \param interaction W_l'l and ϕ_μ(r_l)
 ! **************************************************************************************************
    SUBROUTINE interaction_on_grid_points(ri_rs, matrix_M_inverse, matrix_VM, para_env, interaction)
-      TYPE(ri_rs_env), INTENT(IN)                        :: ri_rs
-      TYPE(dbcsr_type), INTENT(IN)                       :: matrix_M_inverse, matrix_VM
+      TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
+      TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix_M_inverse, matrix_VM
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(interaction_on_grid_type), INTENT(INOUT)      :: interaction
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'interaction_on_grid_points'
 
-      INTEGER                                            :: col_range(2, 2), first, first_col, &
-                                                            handle, I, i_range, mu, n, n_ao, &
-                                                            n_blocks, n_col, n_grid, n_RI, n_slab
-      REAL(KIND=dp)                                      :: free_GB, needed_bytes
+      INTEGER                                            :: blocks_per_rank, first, handle, I, last, &
+                                                            mu, n, n_ao, n_blocks, n_columns, &
+                                                            n_grid, n_rows, n_rows_done, &
+                                                            n_threads, n_used
+      INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: columns, sizes_grid
+      REAL(KIND=dp)                                      :: elements_of_W, free_GB, needed_bytes
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: phi
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env, blacs_env_columns
-      TYPE(cp_fm_struct_type), POINTER                   :: columns_struct, slab_struct
-      TYPE(cp_fm_type)                                   :: fm_M_inverse, fm_slab, fm_VM, fm_Z, &
-                                                            fm_ZM, fm_ZV
+      TYPE(cp_fm_struct_type), POINTER                   :: columns_struct
+      TYPE(cp_fm_type)                                   :: fm_W
+      TYPE(dbcsr_type)                                   :: matrix_W, matrix_Z, matrix_ZM, matrix_ZV
 
       IF (ALLOCATED(interaction%ao_values)) RETURN
       CALL timeset(routineN, handle)
 
-      CALL dbcsr_get_info(ri_rs%mat_Z_lP, nfullrows_total=n_grid, nfullcols_total=n_RI)
+      CALL dbcsr_get_info(ri_rs%mat_Z_lP, nfullrows_total=n_grid, row_blk_size=sizes_grid)
       CALL dbcsr_get_info(ri_rs%mat_phi_mu_l, nfullcols_total=n_ao)
-      n = MAX(1, MIN(max_points_per_block, n_grid/(min_blocks_per_rank*para_env%num_pe)))
-      n_slab = MIN(n_grid, blocks_per_slab*n)
+      ! blocks of a rank (the last ranks may have fewer or none)
+      blocks_per_rank = MAX(min_blocks_per_rank, &
+                            (n_grid - 1)/(max_points_per_block*para_env%num_pe) + 1)
+      n = (n_grid - 1)/(blocks_per_rank*para_env%num_pe) + 1
+      n_blocks = (n_grid - 1)/n + 1
 
-      ! memory of W_l'l, ϕ_μ(r_l) of all grid points on every rank, a slab of W_l'l, and Z_lP
+      ! largest part of W_l'l on a rank (32-bit indices)
+      elements_of_W = REAL(n_grid, dp)*REAL(MIN(n_grid, blocks_per_rank*n), dp)
+      ! memory of W_l'l, slabs of the products, at most all ϕ_μ(r_l), and the work arrays of the
+      ! threads in density_matrix_times_interaction_times_ao_values
+      n_threads = 1
+!$    n_threads = omp_get_max_threads()
+      CALL para_env%max(n_threads)
+      needed_bytes = real_bytes*(elements_of_W + slab_matrices*REAL(n_grid, dp)* &
+                                 REAL(MIN(n_grid, MAX(max_points_per_slab, MAXVAL(sizes_grid))), dp)/ &
+                                 para_env%num_pe + &
+                                 REAL(n_grid, dp)*n_ao + REAL(n_threads, dp)*n*(n + 2*n_ao))
       CALL mp_mem_avail_per_rank_GB(para_env, free_GB)
-      needed_bytes = real_bytes*REAL(n_grid, dp)* &
-                     (REAL(n_grid, dp)/para_env%num_pe + REAL(n + n_ao, dp) + &
-                      copies_of_Z_lP*REAL(n_RI, dp)/para_env%num_pe)
-      ! 32-bit indices of the part of W_l'l of one rank
       IF ((free_GB > 0.0_dp .AND. needed_bytes > budget_after_reserve(free_GB)) .OR. &
-          REAL(n_grid, dp)*REAL(n_grid + n, dp)/para_env%num_pe > REAL(HUGE(1), dp)) THEN
+          elements_of_W > REAL(HUGE(1), dp)) THEN
          CALL timestop(handle)
          RETURN
       END IF
 
-      ! 1. (Z Ṽ)_lP = Σ_Q (Z M⁺)_lQ (V M⁺)_QP
-      NULLIFY (blacs_env, blacs_env_columns, columns_struct, slab_struct)
-      CALL cp_blacs_env_create(blacs_env, para_env)
-      CALL create_fm_from_dbcsr(ri_rs%mat_Z_lP, blacs_env, fm_Z)
-      CALL create_fm_from_dbcsr(matrix_M_inverse, blacs_env, fm_M_inverse)
-      CALL cp_fm_create(fm_ZM, fm_Z%matrix_struct)
-      CALL parallel_gemm("N", "N", n_grid, n_RI, n_RI, 1.0_dp, fm_Z, fm_M_inverse, 0.0_dp, fm_ZM)
-      CALL cp_fm_release(fm_M_inverse)
-      CALL create_fm_from_dbcsr(matrix_VM, blacs_env, fm_VM)
-      CALL cp_fm_create(fm_ZV, fm_Z%matrix_struct)
-      CALL parallel_gemm("N", "N", n_grid, n_RI, n_RI, 1.0_dp, fm_ZM, fm_VM, 0.0_dp, fm_ZV)
-      CALL cp_fm_release(fm_ZM)
-      CALL cp_fm_release(fm_VM)
-
-      ! 2. W_l'l = Σ_P Z_l'P (Z Ṽ)_lP, slabs of rows l', with complete columns l on every rank
+      ! 1. W_l'l = Σ_PQR Z_l'P M⁺_PQ (V M⁺)_QR Z_lR, slabs of rows l' (blocks first to last of
+      !    the DBCSR matrix Z), with complete columns l on every rank
       interaction%points_per_block = n
-      n_blocks = (n_grid - 1)/n + 1
+      NULLIFY (blacs_env, blacs_env_columns, columns_struct)
+      CALL cp_blacs_env_create(blacs_env, para_env)
       CALL cp_blacs_env_create(blacs_env_columns, para_env, grid_2d=[1, para_env%num_pe])
       CALL cp_fm_struct_create(columns_struct, context=blacs_env_columns, nrow_global=n_grid, &
-                               ncol_global=n_grid, ncol_block=n, square_blocks=.FALSE., &
-                               force_block=.TRUE.)
+                               ncol_global=n_grid, ncol_block=blocks_per_rank*n, &
+                               square_blocks=.FALSE., force_block=.TRUE.)
       CALL cp_fm_create(interaction%W, columns_struct)
-      CALL cp_fm_struct_create(slab_struct, context=blacs_env, nrow_global=n_slab, &
-                               ncol_global=n_grid)
-      CALL cp_fm_create(fm_slab, slab_struct)
-      DO first = 1, n_grid, n_slab
-         n = MIN(n_slab, n_grid - first + 1)
-         ! density_matrix_times_interaction_times_ao_values uses in a column block J only the
-         ! row blocks J, ..., J + n_blocks/2 (block 1 follows the last block), so a slab of rows
-         ! needs its own columns and the n_blocks/2 blocks before them
-         first_col = first - n_blocks/2*interaction%points_per_block
-         col_range(:, 1) = [MAX(1, first_col), first + n - 1]
-         col_range(:, 2) = [MAX(first + n, first_col + n_blocks*interaction%points_per_block), n_grid]
-         DO i_range = 1, 2
-            first_col = col_range(1, i_range)
-            n_col = col_range(2, i_range) - first_col + 1
-            IF (n_col < 1) CYCLE
-            CALL parallel_gemm("N", "T", n, n_col, n_RI, 1.0_dp, fm_Z, fm_ZV, 0.0_dp, fm_slab, &
-                               a_first_row=first, b_first_row=first_col, c_first_col=first_col)
-            CALL cp_fm_to_fm_submat_general(fm_slab, interaction%W, n, n_col, 1, first_col, first, &
-                                            first_col, blacs_env)
+      last = 0
+      n_rows_done = 0
+      DO WHILE (last < SIZE(sizes_grid))
+         first = last + 1
+         n_rows = 0
+         DO WHILE (last < SIZE(sizes_grid))
+            IF (last >= first .AND. n_rows + sizes_grid(last + 1) > max_points_per_slab) EXIT
+            last = last + 1
+            n_rows = n_rows + sizes_grid(last)
          END DO
+         CALL extract_grid_batch(ri_rs%mat_Z_lP, first, last, matrix_Z)
+         CALL create_product_matrix(matrix_Z, matrix_M_inverse, "N", matrix_ZM)
+         CALL dbcsr_multiply("N", "N", 1.0_dp, matrix_Z, matrix_M_inverse, 0.0_dp, matrix_ZM)
+         CALL dbcsr_release(matrix_Z)
+         CALL create_product_matrix(matrix_ZM, matrix_VM, "N", matrix_ZV)
+         CALL dbcsr_multiply("N", "N", 1.0_dp, matrix_ZM, matrix_VM, 0.0_dp, matrix_ZV)
+         CALL dbcsr_release(matrix_ZM)
+         CALL create_product_matrix(matrix_ZV, ri_rs%mat_Z_lP, "T", matrix_W)
+         CALL dbcsr_multiply("N", "T", 1.0_dp, matrix_ZV, ri_rs%mat_Z_lP, 0.0_dp, matrix_W)
+         CALL dbcsr_release(matrix_ZV)
+         CALL create_fm_from_dbcsr(matrix_W, blacs_env, fm_W)
+         CALL dbcsr_release(matrix_W)
+         CALL cp_fm_to_fm_submat_general(fm_W, interaction%W, n_rows, n_grid, 1, 1, &
+                                         n_rows_done + 1, 1, blacs_env)
+         CALL cp_fm_release(fm_W)
+         n_rows_done = n_rows_done + n_rows
       END DO
-      CALL cp_fm_release(fm_slab)
-      CALL cp_fm_release(fm_Z)
-      CALL cp_fm_release(fm_ZV)
 
-      ! 3. ϕ_μ(r_l) of the atomic orbitals μ that are not zero in a block I of grid points l
+      ! 2. ϕ_μ(r_l) of the atomic orbitals μ that are not zero in a block I of grid points l, for the
+      !    blocks that density_matrix_times_interaction_times_ao_values uses with the columns of W
+      CALL cp_fm_get_info(interaction%W, ncol_local=n_columns, col_indices=columns)
+      IF (n_columns > 0) THEN
+         interaction%first_block = (columns(1) - 1)/interaction%points_per_block + 1
+         interaction%last_block = (columns(n_columns) - 1)/interaction%points_per_block + 1
+      END IF
+      n_used = interaction%last_block - interaction%first_block + 1 + n_blocks/2
       CALL create_fm_from_dbcsr(ri_rs%mat_phi_mu_l, blacs_env, interaction%fm_phi)
       ALLOCATE (interaction%ao_values(n_blocks))
       DO I = 1, n_blocks
@@ -961,12 +973,14 @@ CONTAINS
          n = MIN(interaction%points_per_block, n_grid - first + 1)
          ALLOCATE (phi(n, n_ao))
          CALL cp_fm_get_submatrix(interaction%fm_phi, phi, start_row=first, n_rows=n)
-         ALLOCATE (interaction%ao_values(I)%ao, &
-                   SOURCE=PACK([(mu, mu=1, n_ao)], MAXVAL(ABS(phi), DIM=1) > 0.0_dp))
-         ALLOCATE (interaction%ao_values(I)%phi, SOURCE=TRANSPOSE(phi(:, interaction%ao_values(I)%ao)))
+         IF (n_columns > 0 .AND. MODULO(I - interaction%first_block, n_blocks) < n_used) THEN
+            ALLOCATE (interaction%ao_values(I)%ao, &
+                      SOURCE=PACK([(mu, mu=1, n_ao)], MAXVAL(ABS(phi), DIM=1) > 0.0_dp))
+            ALLOCATE (interaction%ao_values(I)%phi, &
+                      SOURCE=TRANSPOSE(phi(:, interaction%ao_values(I)%ao)))
+         END IF
          DEALLOCATE (phi)
       END DO
-      CALL cp_fm_struct_release(slab_struct)
       CALL cp_fm_struct_release(columns_struct)
       CALL cp_blacs_env_release(blacs_env_columns)
       CALL cp_blacs_env_release(blacs_env)
@@ -1056,31 +1070,29 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'density_matrix_times_interaction_times_ao_values'
 
       INTEGER                                            :: handle, I, J, l, l_0, l_2, n, n_2, n_ao, &
-                                                            n_block, n_blocks, n_grid, n_ranks, &
-                                                            offset, rank
+                                                            n_block, n_blocks, n_grid, offset
       REAL(KIND=dp)                                      :: weight
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: D_W, P_phi_block, X_block
 
       CALL timeset(routineN, handle)
 
       CALL cp_fm_get_info(X, nrow_global=n_ao, ncol_global=n_grid)
-      rank = X%matrix_struct%context%mepos(2)
-      n_ranks = X%matrix_struct%context%num_pe(2)
       n_block = interaction%points_per_block
       n_blocks = SIZE(interaction%ao_values)
 !$OMP PARALLEL DEFAULT(NONE) &
-!$OMP    SHARED(interaction, n_ao, n_block, n_blocks, n_grid, n_ranks, P_phi, rank, X) &
+!$OMP    SHARED(interaction, n_ao, n_block, n_blocks, n_grid, P_phi, X) &
 !$OMP    PRIVATE(D_W, I, J, l, l_0, l_2, n, n_2, offset, P_phi_block, weight, X_block)
       ALLOCATE (D_W(n_block, n_block), P_phi_block(n_ao, n_block), X_block(n_ao, n_block))
-!$OMP DO SCHEDULE(DYNAMIC)
-      DO J = rank + 1, n_blocks, n_ranks
-         l_0 = (J - 1)/n_ranks*n_block
-         n = MIN(n_block, n_grid - (J - 1)*n_block)
-         DO offset = 0, n_blocks/2
+!$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC)
+      DO offset = 0, n_blocks/2
+         DO J = interaction%first_block, interaction%last_block
+            l_0 = (J - interaction%first_block)*n_block
+            n = MIN(n_block, n_grid - (J - 1)*n_block)
             I = MODULO(J + offset - 1, n_blocks) + 1
             l_2 = (I - 1)*n_block
             n_2 = MIN(n_block, n_grid - l_2)
             weight = MERGE(0.5_dp, 1.0_dp, offset == 0 .OR. 2*offset == n_blocks)
+            CPASSERT(ALLOCATED(interaction%ao_values(I)%phi))
             ASSOCIATE (ao => interaction%ao_values(I)%ao, phi => interaction%ao_values(I)%phi)
                IF (SIZE(ao) == 0) CYCLE
                DO l = 1, n
@@ -1093,9 +1105,11 @@ CONTAINS
                END DO
                CALL dgemm("N", "N", SIZE(ao), n, n_2, 1.0_dp, phi, SIZE(ao), D_W, n_block, 0.0_dp, &
                           X_block, n_ao)
+!$OMP CRITICAL (sum_of_exchange_matrix_blocks)
                DO l = 1, n
                   X%local_data(ao, l_0 + l) = X%local_data(ao, l_0 + l) + X_block(1:SIZE(ao), l)
                END DO
+!$OMP END CRITICAL (sum_of_exchange_matrix_blocks)
             END ASSOCIATE
          END DO
       END DO

@@ -218,13 +218,14 @@ MODULE ri_rs_types
    END TYPE ao_values_of_grid_block_type
 
 ! **************************************************************************************************
-!> \brief Interaction W_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q of the grid points, columns l' distributed over
-!>        the ranks in blocks of points_per_block, and ϕ_μ(r_l) of every block of grid points l;
-!>        in a column block J only the row blocks J, ..., J + n_blocks/2 (cyclic) are used, the
-!>        others may be not set
+!> \brief Interaction W_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q of the grid points, every rank with complete
+!>        columns l' of neighbouring blocks of points_per_block points, and ϕ_μ(r_l) of the blocks
+!>        of grid points l that the rank uses: J, ..., J + n_blocks/2 (cyclic) for a column block J
 ! **************************************************************************************************
    TYPE interaction_on_grid_type
-      INTEGER                                            :: points_per_block = 0
+      ! first and last column block of W on this rank
+      INTEGER                                            :: points_per_block = 0, first_block = 1, &
+                                                            last_block = 0
       TYPE(cp_fm_type)                                   :: W = cp_fm_type(), fm_phi = cp_fm_type()
       TYPE(ao_values_of_grid_block_type), ALLOCATABLE, &
          DIMENSION(:)                                    :: ao_values
@@ -316,6 +317,8 @@ CONTAINS
       CALL cp_fm_release(interaction%W)
       CALL cp_fm_release(interaction%fm_phi)
       DEALLOCATE (interaction%ao_values)
+      interaction%first_block = 1
+      interaction%last_block = 0
 
    END SUBROUTINE interaction_on_grid_release
 

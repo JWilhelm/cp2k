@@ -60,7 +60,7 @@ MODULE ri_rs_gamma_dbcsr_matrices
              count_elements_of_batch_template, memory_of_grid_block_batch_GB, &
              choose_grid_block_batches, build_coulomb_matrix_in_ri_basis, pair_images, &
              ri_2c_matrix_gamma, copy_ri_matrix_to_z_layout, &
-             create_fm_from_dbcsr
+             create_fm_from_dbcsr, create_product_matrix, extract_grid_batch
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_gamma_dbcsr_matrices'
 
