@@ -1486,14 +1486,14 @@ CONTAINS
          IF (dft_control%qs_control%gapw) THEN
             CALL get_qs_env(qs_env=qs_env, rho_atom_set=rho_atom)
             CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, &
-                             para_env, rho_atom=rho_atom, auxiliary=auxiliary)
+                             para_env, rho_atom=rho_atom, auxiliary=auxiliary, qs_env=qs_env)
          ELSE IF (dft_control%qs_control%dftb .OR. dft_control%qs_control%xtb) THEN
             CALL charge_mixing_init(scf_env%mixing_store)
          ELSE IF (dft_control%qs_control%semi_empirical) THEN
             CPABORT('SE Code not possible')
          ELSE
             CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, &
-                             para_env, auxiliary=auxiliary)
+                             para_env, auxiliary=auxiliary, qs_env=qs_env)
          END IF
       END IF
 

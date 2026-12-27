@@ -949,10 +949,10 @@ CONTAINS
                   IF (dft_control%qs_control%gapw) THEN
                      CALL get_qs_env(qs_env, rho_atom_set=rho_atom)
                      CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                      rho_atom=rho_atom, auxiliary=hubbard_q)
+                                      rho_atom=rho_atom, auxiliary=hubbard_q, qs_env=qs_env)
                   ELSE
                      CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                      auxiliary=hubbard_q)
+                                      auxiliary=hubbard_q, qs_env=qs_env)
                   END IF
                END IF
                CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_reuse)
