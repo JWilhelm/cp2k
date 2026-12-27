@@ -13,6 +13,7 @@ MODULE qs_gspace_mixing
                                               Kerker1981,&
                                               cite_reference
    USE cp_control_types,                ONLY: dft_control_type
+   USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
    USE kinds,                           ONLY: dp
    USE mathconstants,                   ONLY: z_zero
    USE mathlib,                         ONLY: invert_matrix
@@ -32,7 +33,8 @@ MODULE qs_gspace_mixing
    USE qs_environment_types,            ONLY: get_qs_env,&
                                               qs_environment_type
    USE qs_ks_types,                     ONLY: qs_ks_env_type
-   USE qs_mixing_utils,                 ONLY: mixing_density
+   USE qs_mixing_utils,                 ONLY: rho_g_and_density_matrix_to_vector,&
+                                              vector_to_rho_g_and_density_matrix
    USE qs_rho_atom_types,               ONLY: rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
@@ -52,6 +54,8 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief  Driver for the g-space mixing, calls the proper routine given the
 !>requested method
+!>        If Hartree-Fock exchange is computed from the density matrix, the density matrix is mixed
+!>        with the same coefficients. Kerker damping acts on the density on the grid only.
 !> \param qs_env ...
 !> \param mixing_method ...
 !> \param mixing_store ...
@@ -82,6 +86,7 @@ CONTAINS
       LOGICAL                                            :: complete_upf_density, gapw
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_r
       TYPE(cp_1d_z_p_type), ALLOCATABLE                  :: density(:)
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: p_supercell
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
@@ -99,7 +104,8 @@ CONTAINS
          CALL qs_rho_get(rho, rho_g=rho_g, rho_r=rho_r, tot_rho_r=tot_rho_r)
 
          nspin = SIZE(rho_g, 1)
-         CALL mixing_density(mixing_store, rho_g, density, auxiliary)
+         CALL rho_g_and_density_matrix_to_vector(mixing_store, rho, density, p_supercell, para_env, &
+                                                 qs_env, auxiliary)
          ng = SIZE(density(1)%cc)
          CPASSERT(ng == SIZE(mixing_store%rhoin(1)%cc))
          gapw = dft_control%qs_control%gapw
@@ -181,16 +187,8 @@ CONTAINS
             END DO
          END IF
 
-         IF (mixing_store%naux > 0) THEN
-            IF (ALLOCATED(mixing_store%aux_buffer)) THEN
-               ng = SIZE(rho_g(1)%array)
-               DO ispin = 1, nspin
-                  rho_g(ispin)%array = density(ispin)%cc(:ng)
-                  auxiliary(:, ispin) = REAL(density(ispin)%cc(ng + 1:), dp)*rho_g(ispin)%pw_grid%vol
-               END DO
-            END IF
-            CALL para_env%bcast(auxiliary, 0)
-         END IF
+         CALL vector_to_rho_g_and_density_matrix(mixing_store, density, p_supercell, rho, para_env, &
+                                                 qs_env, auxiliary)
          ! A skipped update already has a consistent real-space density.
          IF (iter_count + 1 <= mixing_store%nskip_mixing) THEN
             CALL timestop(handle)
@@ -323,10 +321,11 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief G-space mixing performed via the Kerker damping on the density on the grid
-!>        thus affecting only the caluclation of the potential, but not the denisity matrix
+!>        If Hartree-Fock exchange is computed from the density matrix, the density matrix is mixed
+!>        with the same factor, but without the Kerker damping
 !> \param qs_env ...
 !> \param mixing_store ...
-!> \param density Local mixing vectors, including any auxiliary coordinates.
+!> \param density Local vectors with rho(G) and, if they are mixed, P and the auxiliary coordinates.
 !> \par History
 !>      02.2009
 !> \author MI
@@ -417,10 +416,10 @@ CONTAINS
 !> \brief Pulay Mixing using as metrics for the residual the Kerer damping factor
 !>        The mixing is applied directly on the density in reciprocal space,
 !>        therefore it affects the potentials
-!>        on the grid but not the density matrix
+!>        on the grid. The density matrix is only mixed if Hartree-Fock exchange is computed from it
 !> \param qs_env ...
 !> \param mixing_store ...
-!> \param density Local mixing vectors, including any auxiliary coordinates.
+!> \param density Local vectors with rho(G) and, if they are mixed, P and the auxiliary coordinates.
 !> \param para_env ...
 !> \param vol Cell volume for the Pulay metric.
 !> \par History
@@ -673,7 +672,7 @@ CONTAINS
 !>        are coupled in magnetic metals
 !> \param qs_env ...
 !> \param mixing_store ...
-!> \param density Local mixing vectors, including any auxiliary coordinates.
+!> \param density Local vectors with rho(G) and, if they are mixed, P and the auxiliary coordinates.
 !> \param para_env ...
 !> \par History
 !>      03.2009
@@ -949,7 +948,7 @@ CONTAINS
 !>        history entry and one set of Broyden coefficients, as in broyden_mixing
 !> \param qs_env ...
 !> \param mixing_store ...
-!> \param density Local mixing vectors, including any auxiliary coordinates.
+!> \param density Local vectors with rho(G) and, if they are mixed, P and the auxiliary coordinates.
 !> \param para_env ...
 ! **************************************************************************************************
 
@@ -1306,7 +1305,7 @@ CONTAINS
 !> \brief Multisecant scheme to perform charge density Mixing
 !>        The mixing is applied directly on the density in reciprocal space,
 !>        therefore it affects the potentials
-!>        on the grid but not the density matrix
+!>        on the grid. The density matrix is only mixed if Hartree-Fock exchange is computed from it
 !>
 !>        Multisecant form of Broyden's second method, L. D. Marks and D. R. Luke,
 !>        Phys. Rev. B 78, 075114 (2008). ρ_n(G) is the density used in step n and
@@ -1328,7 +1327,7 @@ CONTAINS
 !>        All sums over G contain the total density and the magnetization density.
 !> \param qs_env ...
 !> \param mixing_store ...
-!> \param density Local mixing vectors, including any auxiliary coordinates.
+!> \param density Local vectors with rho(G) and, if they are mixed, P and the auxiliary coordinates.
 !> \param para_env ...
 !> \param g2 Squared physical G vectors; auxiliary coordinates are not Fourier modes.
 !> \par History

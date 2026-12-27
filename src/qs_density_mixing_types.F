@@ -61,8 +61,11 @@ MODULE qs_density_mixing_types
    END TYPE cp_1d_z_p_type
 
    TYPE mixing_storage_type
+      ! Mix the density matrix P with the same coefficients as the density on the grid.
+      LOGICAL                                           :: mix_density_matrix = .FALSE.
       ! Replicated density coordinates are appended on world rank zero only.
       INTEGER                                           :: naux = 0
+      ! rho(G), P and the replicated coordinates of each spin. Not allocated if only rho(G) is mixed.
       COMPLEX(KIND=dp), ALLOCATABLE                     :: aux_buffer(:, :)
       ! Rank-local coordinates and consecutive residuals for complete Bloch densities.
       COMPLEX(dp), ALLOCATABLE                         :: vector_input(:, :), vector_residual(:, :)
@@ -576,7 +579,9 @@ CONTAINS
                           description="Mixing method to be applied. For complete Bloch densities, "// &
                           "the Broyden methods mix the distributed complex density matrices "// &
                           "using their k-point weights. With USPP or PAW in GAPW and GAPW_XC at Gamma, "// &
-                          "both methods mix the real density matrix. Kerker screening applies only to grid mixing.", &
+                          "both methods mix the real density matrix. Kerker screening applies only to grid mixing. "// &
+                          "With Hartree-Fock exchange computed from the density matrix, the methods on the grid "// &
+                          "mix the density matrix with the same coefficients.", &
                           repeats=.FALSE., &
                           usage="METHOD KERKER_MIXING", &
                           default_i_val=default_mix, &
