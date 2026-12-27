@@ -1410,7 +1410,7 @@ CONTAINS
                   CALL dbcsr_copy(mat_phi_scaled, bs_env%ri_rs%mat_phi_mu_l)
                   CALL dbcsr_scale_by_vector(mat_phi_scaled, w_grid(:, i_dir), side='left')
                   CALL dbcsr_multiply('T', 'N', 1.0_dp, mat_phi_scaled, bs_env%ri_rs%mat_phi_mu_l, &
-                                      0.0_dp, mat_Omega, filter_eps=bs_env%eps_filter)
+                                      0.0_dp, mat_Omega, filter_eps=bs_env%ri_rs%eps_filter_grid)
                   CALL copy_dbcsr_to_fm(mat_Omega, fm_ao_ao)
                END IF
                CALL parallel_gemm('N', 'N', n_ao, n_mo, n_ao, 1.0_dp, fm_ao_ao, &

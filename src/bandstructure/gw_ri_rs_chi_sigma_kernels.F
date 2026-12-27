@@ -131,7 +131,8 @@ CONTAINS
                CALL contract_grid_block_batches(L_A=bs_env%ri_rs%mat_phi_mu_l, M_A=matrix_G_occ_ao, &
                                                 L_B=bs_env%ri_rs%mat_phi_mu_l, M_B=matrix_G_vir_ao, &
                                                 L_out=bs_env%ri_rs%mat_Z_lP, mat_out=mat_chi_Gamma_tau(i_t:i_t), &
-                                                scale=bs_env%spin_degeneracy, eps=bs_env%eps_filter, &
+                                                scale=bs_env%spin_degeneracy, &
+                                                eps=bs_env%ri_rs%eps_filter_grid, &
                                                 para_env=bs_env%para_env, &
                                                 pan_first=pan_first, pan_last=pan_last, &
                                                 lb_eq_la=.TRUE., lout_eq_la=.FALSE., &
@@ -142,7 +143,8 @@ CONTAINS
                CALL contract_grid_block_batches(L_A=bs_env%ri_rs%mat_phi_mu_l, M_A=matrix_G_occ_ao, &
                                                 L_B=bs_env%ri_rs%mat_phi_mu_l, M_B=matrix_G_vir_ao, &
                                                 L_out=bs_env%ri_rs%mat_Z_lP, mat_out=mat_chi_Gamma_tau(i_t:i_t), &
-                                                scale=bs_env%spin_degeneracy, eps=bs_env%eps_filter, &
+                                                scale=bs_env%spin_degeneracy, &
+                                                eps=bs_env%ri_rs%eps_filter_grid, &
                                                 para_env=bs_env%para_env, &
                                                 pan_first=pan_first, pan_last=pan_last, &
                                                 lb_eq_la=.TRUE., lout_eq_la=.FALSE., &
@@ -252,7 +254,7 @@ CONTAINS
          CALL contract_grid_block_batches(L_A=bs_env%ri_rs%mat_phi_mu_l, M_A=matrix_D_ao, &
                                           L_B=bs_env%ri_rs%mat_Z_lP, M_B=matrix_V_aux, &
                                           L_out=bs_env%ri_rs%mat_phi_mu_l, mat_out=mat_Sigma_x_Gamma, &
-                                          scale=1.0_dp, eps=bs_env%eps_filter, &
+                                          scale=1.0_dp, eps=bs_env%ri_rs%eps_filter_grid, &
                                           para_env=bs_env%para_env, &
                                           pan_first=pan_first, pan_last=pan_last, &
                                           lb_eq_la=.FALSE., lout_eq_la=.TRUE., zero_out=.TRUE., &
@@ -556,7 +558,8 @@ CONTAINS
       CALL contract_grid_block_batches(L_A=bs_env%ri_rs%mat_phi_mu_l, M_A=matrix_G_ao, &
                                        L_B=bs_env%ri_rs%mat_Z_lP, M_B=matrix_W_aux, &
                                        L_out=bs_env%ri_rs%mat_phi_mu_l, mat_out=mat_Sigma, &
-                                       scale=1.0_dp, eps=bs_env%eps_filter, para_env=bs_env%para_env, &
+                                       scale=1.0_dp, eps=bs_env%ri_rs%eps_filter_grid, &
+                                       para_env=bs_env%para_env, &
                                        pan_first=pan_first, pan_last=pan_last, &
                                        lb_eq_la=.FALSE., lout_eq_la=.TRUE., zero_out=.TRUE., &
                                        cell=bs_env%ri_rs%cell, centroids=bs_env%ri_rs%chunk_centroids, &

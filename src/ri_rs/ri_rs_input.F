@@ -32,7 +32,7 @@ MODULE ri_rs_input
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_input'
 
-   PUBLIC :: read_ri_rs_input, set_ri_rs_gamma_ri_metric, set_ri_rs_kp_defaults
+   PUBLIC :: read_ri_rs_input, set_ri_rs_gamma_defaults, set_ri_rs_kp_defaults
 
    ! Value of erfc(ω r)/r at the range of the erfc RI metric
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_ri_metric_range = 1.0E-10_dp
@@ -75,14 +75,22 @@ CONTAINS
    END SUBROUTINE set_ri_rs_kp_defaults
 
 ! **************************************************************************************************
-!> \brief RI metric without k-points: erfc(ω r)/r for a periodic cell (default ω if none is given),
-!>        θ(R_c − r)/r for a molecule.
+!> \brief Defaults of RI-RS without k-points: filter threshold of the DBCSR products; RI metric
+!>        erfc(ω r)/r for a periodic cell (default ω if none is given), θ(R_c − r)/r for a molecule.
+!> \param ri_rs RI-RS parameters: eps_filter read from the input, eps_filter_grid on exit
 !> \param ri_metric RI metric with omega (periodic) or cutoff_radius (molecule) read
 !> \param periodic erfc RI metric of a periodic cell, else the truncated Coulomb RI metric
 ! **************************************************************************************************
-   SUBROUTINE set_ri_rs_gamma_ri_metric(ri_metric, periodic)
+   SUBROUTINE set_ri_rs_gamma_defaults(ri_rs, ri_metric, periodic)
+      TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(coulomb_operator_type), INTENT(INOUT)         :: ri_metric
       LOGICAL, INTENT(IN)                                :: periodic
+
+      REAL(KIND=dp), PARAMETER :: eps_factor_for_large_Z_lP = 1.0E-4_dp
+
+      ! Fit coefficients Z_lP reach 1E8 and amplify what is neglected on the grid. A factor of 1E-2
+      ! still gave errors of up to 24 meV.
+      ri_rs%eps_filter_grid = eps_factor_for_large_Z_lP*ri_rs%eps_filter
 
       IF (periodic) THEN
          IF (.NOT. (ri_metric%omega > 0.0_dp)) ri_metric%omega = default_omega_ri_metric
@@ -95,7 +103,7 @@ CONTAINS
          ri_metric%omega = 0.0_dp
       END IF
 
-   END SUBROUTINE set_ri_rs_gamma_ri_metric
+   END SUBROUTINE set_ri_rs_gamma_defaults
 
 ! **************************************************************************************************
 !> \brief Reads the input section RI_RS and its subsection GRID_OPTIMIZATION.

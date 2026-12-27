@@ -173,10 +173,11 @@ CONTAINS
                           "matrices, including DBCSR matrix multiplication. EPS_FILTER "// &
                           "usually controls the accuracy and runtime of low-scaling RPA and GW: "// &
                           "a smaller value increases numerical precision and computational "// &
-                          "cost. In DFT%XC%HF%RI_RS it sets the accuracy of the forces and the "// &
-                          "stress: for Si with the 3x3x3 k mesh, the stress agrees with "// &
-                          "finite differences of the energy to 0.1 bar with 1.0E-8 and to "// &
-                          "30 bar with 1.0E-4.", &
+                          "cost. RI-RS without k-points filters matrix products with the "// &
+                          "smaller threshold 1.0E-4*EPS_FILTER. In DFT%XC%HF%RI_RS "// &
+                          "it sets the accuracy of the forces and the stress: for Si with the "// &
+                          "3x3x3 k mesh, the stress agrees with finite differences of the "// &
+                          "energy to 0.1 bar with 1.0E-8 and to 30 bar with 1.0E-4.", &
                           usage="EPS_FILTER 1.0E-6", &
                           default_r_val=1.0E-8_dp)
       CALL section_add_keyword(section, keyword)

@@ -64,7 +64,7 @@ MODULE hfx_ri_rs_gamma
         choose_grid_block_batches, create_ao_matrix_in_phi_layout, &
         exchange_interaction_in_ri_basis, exchange_matrix_gamma, &
         grid_and_auto_ri_from_first_geometry, read_ri_rs_input, ri_2c_matrix_gamma, &
-        ri_rs_first_geometry_type, ri_sizes_of_atoms, set_ri_rs_gamma_ri_metric, &
+        ri_rs_first_geometry_type, ri_sizes_of_atoms, set_ri_rs_gamma_defaults, &
         store_grid_and_auto_ri_of_first_geometry
    USE ri_rs_types,                     ONLY: grid_panel_cache_release
 #include "./base/base_uses.f90"
@@ -177,7 +177,7 @@ CONTAINS
       ! 3. K^σ = −α s ϕᵀ [(ϕ P^σ ϕᵀ) ∘ (Z Ṽ Zᵀ)] ϕ over the grid panels, all spins in one pass;
       !    the panels Z_p Ṽ Zᵀ that fit the memory are kept for the next SCF steps
       CALL exchange_matrix_gamma(ri_rs_hfx%ri_rs, P_phi, ri_rs_hfx%matrix_V_aux, K_phi_p, &
-                                 -alpha_s, ri_rs_hfx%ri_rs%eps_filter, para_env, &
+                                 -alpha_s, para_env, &
                                  panel_cache=ri_rs_hfx%panel_cache)
 
       ! 4. K^σ += α s m S P^σ S (G = 0 term, m = (a + b) ξ − κ), K^σ added to the Kohn-Sham
@@ -203,7 +203,7 @@ CONTAINS
          IF (ri_rs_hfx%madelung_scale /= 0.0_dp) THEN
             CALL add_madelung_exchange_term(S_nosym, P_nosym(ispin), K_nosym, &
                                             alpha_s*ri_rs_hfx%madelung_scale, &
-                                            ri_rs_hfx%ri_rs%eps_filter)
+                                            ri_rs_hfx%ri_rs%eps_filter_grid)
          END IF
          ! upper triangle in the symmetric storage, restricted to the blocks of the KS matrix
          CALL dbcsr_create(K_upper, template=ks_matrix(ispin, 1)%matrix)
@@ -523,8 +523,8 @@ CONTAINS
    END SUBROUTINE auto_ri_basis_from_natural_orbitals
 
 ! **************************************************************************************************
-!> \brief Reads DFT%XC%HF%RI_RS and sets the RI metric m: erfc(ω_RI r)/r for periodic cells,
-!>        θ(R_c − r)/r for molecules.
+!> \brief Reads DFT%XC%HF%RI_RS, sets the filter threshold of the DBCSR products and the RI metric
+!>        m: erfc(ω_RI r)/r for periodic cells, θ(R_c − r)/r for molecules.
 !> \param ri_rs_section DFT%XC%HF%RI_RS input section
 !> \param periodic the cell has a periodic direction
 !> \param ri_rs_hfx RI-RS HFX data; input values on exit
@@ -597,8 +597,7 @@ CONTAINS
                                      "remove it")
          CALL section_vals_val_get(ri_rs_section, "CUTOFF_RADIUS_RI", r_val=ri_metric%cutoff_radius)
       END IF
-      ! m(r) = erfc(ω_RI r)/r (periodic), θ(R_c − r)/r (molecule)
-      CALL set_ri_rs_gamma_ri_metric(ri_metric, periodic)
+      CALL set_ri_rs_gamma_defaults(ri_rs_hfx%ri_rs, ri_metric, periodic)
 
    END SUBROUTINE read_hfx_ri_rs_gamma_section
 

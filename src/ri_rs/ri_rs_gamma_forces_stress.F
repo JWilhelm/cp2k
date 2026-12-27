@@ -394,7 +394,7 @@ CONTAINS
 
       ! 1. B_lP on all grid points and the change of D_ll', if the fit used all grid points
       IF (all_points) THEN
-         CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, 1, 0.0_dp, grid_idx, &
+         CALL build_phi_on_sphere(ri_rs, ri_rs%grid_points, 1, 0.0_dp, grid_idx, &
                                   n_rows, phi_atom, ao_atoms, ao_col_start, &
                                   periodic_images=periodic, all_points=.TRUE.)
          ALLOCATE (dE_dphi_atom(n_rows, SIZE(phi_atom, 2)))
@@ -417,7 +417,7 @@ CONTAINS
          IF (sizes_RI(atom) == 0) CYCLE
          IF (.NOT. all_points) THEN
             ! the grid points and the atomic orbitals of the fit of this atom
-            CALL build_phi_on_sphere(ri_rs, ri_rs%eps_filter, ri_rs%grid_points, atom, &
+            CALL build_phi_on_sphere(ri_rs, ri_rs%grid_points, atom, &
                                      ri_rs%ri_metric%cutoff_radius + &
                                      ri_rs%radius_ri_per_atom(atom), &
                                      grid_idx, n_rows, phi_atom, ao_atoms, ao_col_start, &

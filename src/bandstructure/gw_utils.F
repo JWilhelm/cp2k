@@ -174,8 +174,8 @@ MODULE gw_utils
    USE ri_rs_api,                       ONLY: &
         build_3c_integral_block, eps_pseudo_inverse, full_k_mesh_of_scf, local_complex_power, &
         min_screening_exponent, read_ri_rs_input, read_separating_exponents, ri_2c_matrix_gamma, &
-        ri_rs_set_basis_and_parallel_environment, set_ri_rs_gamma_ri_metric, &
-        set_ri_rs_kp_defaults, split_ao_functions_into_diffuse_and_steep_parts
+        ri_rs_set_basis_and_parallel_environment, set_ri_rs_gamma_defaults, set_ri_rs_kp_defaults, &
+        split_ao_functions_into_diffuse_and_steep_parts
    USE rpa_gw,                          ONLY: continuation_pade
    USE rpa_gw_im_time_util,             ONLY: build_ao_propagator
    USE scf_control_types,               ONLY: scf_control_type
@@ -422,8 +422,8 @@ CONTAINS
    END SUBROUTINE set_ri_rs_geometry_pointers
 
 ! **************************************************************************************************
-!> \brief Stores the settings of build_ri_rs_grid_and_Z_lP_gamma in bs_env%ri_rs: EPS_FILTER, the
-!>        restart prefix, the RT-BSE W0 cut radius and whether Z_lP is written to the restart file.
+!> \brief Stores the settings of build_ri_rs_grid_and_Z_lP_gamma in bs_env%ri_rs: the restart
+!>        prefix, the RT-BSE W0 cut radius and whether Z_lP is written to the restart file.
 !>        The GW builds the grid, with the grid-block centroids of the W0 cut, before the RT-BSE starts.
 !> \param qs_env ...
 !> \param bs_env ...
@@ -437,7 +437,6 @@ CONTAINS
 
       NULLIFY (input)
       CALL get_qs_env(qs_env, input=input)
-      bs_env%ri_rs%eps_filter = bs_env%eps_filter
       bs_env%ri_rs%restart_prefix = bs_env%prefix
       ! a positive RT-BSE W0 cut radius makes the RI-RS build the grid-block centroids
       CALL section_vals_val_get(input, "DFT%REAL_TIME_PROPAGATION%RTBSE%CUTOFF_RADIUS_W0", &
@@ -1451,8 +1450,10 @@ CONTAINS
          CALL set_ri_rs_kp_defaults(bs_env%ri_rs, bs_env%ri_metric, bs_env%regularization_RI, &
                                     bs_env%do_gw)
       ELSE
+         ! RI-RS: filter threshold of the DBCSR products, tighter than EPS_FILTER; RI metric of the
          ! Γ-point W: v(r) = erfc(ω r)/r; otherwise v(r) = θ(R - r)/r
-         CALL set_ri_rs_gamma_ri_metric(bs_env%ri_metric, bs_env%gamma_point_W)
+         bs_env%ri_rs%eps_filter = bs_env%eps_filter
+         CALL set_ri_rs_gamma_defaults(bs_env%ri_rs, bs_env%ri_metric, bs_env%gamma_point_W)
       END IF
 
       bs_env%eps_eigval_mat_RI = 0.0_dp
