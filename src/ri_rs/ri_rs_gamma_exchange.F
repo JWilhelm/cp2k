@@ -364,22 +364,21 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Exchange matrices K_i = f ϕᵀ [(ϕ P_i ϕᵀ) ∘ (Z Ṽ Zᵀ)] ϕ of the density matrices P_i (spins)
 !>        in one pass over the grid panels.
-!> \param ri_rs grid, ϕ_µ(r_l), Z_lP and the grid panels (choose_grid_block_batches)
+!> \param ri_rs grid, ϕ_µ(r_l), Z_lP, filter threshold and grid panels (choose_grid_block_batches)
 !> \param matrix_P P_i, AO x AO in the layout of create_ao_matrix_in_phi_layout (one or two)
 !> \param matrix_V_aux Ṽ in the column layout of Z_lP
 !> \param matrix_K K_i in the layout of create_ao_matrix_in_phi_layout, overwritten
 !> \param factor f (sign, spin factor and fraction of exact exchange)
-!> \param eps_filter filter threshold of the DBCSR multiplications
 !> \param para_env ranks of the matrices
 !> \param panel_cache panels Z_p Ṽ Zᵀ kept between calls (optional)
 ! **************************************************************************************************
-   SUBROUTINE exchange_matrix_gamma(ri_rs, matrix_P, matrix_V_aux, matrix_K, factor, eps_filter, &
-                                    para_env, panel_cache)
+   SUBROUTINE exchange_matrix_gamma(ri_rs, matrix_P, matrix_V_aux, matrix_K, factor, para_env, &
+                                    panel_cache)
       TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT)      :: matrix_P
       TYPE(dbcsr_type), INTENT(INOUT)                    :: matrix_V_aux
       TYPE(dbcsr_p_type), DIMENSION(:), INTENT(IN)       :: matrix_K
-      REAL(KIND=dp), INTENT(IN)                          :: factor, eps_filter
+      REAL(KIND=dp), INTENT(IN)                          :: factor
       TYPE(mp_para_env_type), POINTER                    :: para_env
       TYPE(grid_panel_cache_type), INTENT(INOUT), &
          OPTIONAL                                        :: panel_cache
@@ -395,7 +394,7 @@ CONTAINS
       CALL contract_grid_block_batches(L_A=ri_rs%mat_phi_mu_l, M_A=matrix_P, &
                                        L_B=ri_rs%mat_Z_lP, M_B=matrix_V_aux, &
                                        L_out=ri_rs%mat_phi_mu_l, mat_out=matrix_K, &
-                                       scale=factor, eps=eps_filter, para_env=para_env, &
+                                       scale=factor, eps=ri_rs%eps_filter_grid, para_env=para_env, &
                                        pan_first=ri_rs%pan_first, pan_last=ri_rs%pan_last, &
                                        lb_eq_la=.FALSE., lout_eq_la=.TRUE., zero_out=.TRUE., &
                                        cache=panel_cache, unit_nr=ri_rs%unit_nr)

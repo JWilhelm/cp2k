@@ -32,14 +32,9 @@ MODULE ri_rs_types
              ri_rs_ao_radius, ri_rs_first_geometry_type, three_centre_context_type, &
              three_centre_workspace_type, rows_of_rank, atom_ao_block_type, &
              ri_rs_set_basis_and_parallel_environment, grid_panel_cache_type, &
-             grid_panel_cache_release, eps_factor_for_large_Z_lP
+             grid_panel_cache_release
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_types'
-
-   ! Fit coefficients Z_lP reach 1E8 and amplify what is neglected on the grid. Matrix products on
-   ! the grid, AO values and AO / RI support radii therefore use this factor times EPS_FILTER.
-   ! A factor of 1E-2 still gave errors of up to 24 meV.
-   REAL(KIND=dp), PARAMETER         :: eps_factor_for_large_Z_lP = 1.0E-4_dp
 
    ! Atom-relative RI-RS grids
    TYPE ri_rs_atomic_grid_type
@@ -89,7 +84,7 @@ MODULE ri_rs_types
       LOGICAL                                          :: use_grid_and_ri_of_first_geometry = .FALSE.
       ! the AUTO_RI basis is that of the first geometry: the first geometry has stored one
       LOGICAL                                          :: use_auto_ri_of_first_geometry = .FALSE.
-      ! AO values ϕ_μ(r_l) are cut at the radius of ao_radius_factor*EPS_FILTER (RPA: 0.01)
+      ! k-points: ϕ_μ(r_l) is cut at the radius of ao_radius_factor*EPS_FILTER (RPA: 0.01)
       REAL(KIND=dp)                                    :: ao_radius_factor = 1.0_dp
       REAL(KIND=dp)                                    :: tikhonov = 1.0E-08_dp
       REAL(KIND=dp)                                    :: cutoff_radius_ri_ao = -1.0_dp
@@ -116,8 +111,11 @@ MODULE ri_rs_types
       ! χ_PQ = Zᵀ χ Z, and CUTOFF_RADIUS_RL_W > 0 cuts the grid pairs of the periodic images
       LOGICAL                                          :: periodic_chi_and_W = .FALSE.
       ! Settings of the Γ-only / molecular build, build_ri_rs_grid_and_Z_lP_gamma:
-      ! EPS_FILTER: threshold of Z_lP; AO values use eps_factor_for_large_Z_lP*eps_filter
+      ! EPS_FILTER of the input, filter threshold of Z_lP
       REAL(KIND=dp)                                    :: eps_filter = -1.0_dp
+      ! filter threshold of the DBCSR products, of ϕ_μ(r_l) and of the AO / RI support radii,
+      ! tighter than EPS_FILTER, set in set_ri_rs_gamma_defaults
+      REAL(KIND=dp)                                    :: eps_filter_grid = -1.0_dp
       ! prefix of the Z_lP restart file <restart_prefix>Z_lP.matrix
       CHARACTER(LEN=default_path_length)               :: restart_prefix = ""
       ! cut radius of grid-block pairs, a positive value builds the grid-block centroids (W0 cut of RT-BSE)

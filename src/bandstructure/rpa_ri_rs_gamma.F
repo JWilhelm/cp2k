@@ -187,7 +187,7 @@ CONTAINS
       ! K^σ = −ϕᵀ [(ϕ D^σ ϕᵀ) ∘ (Z Ṽ Zᵀ)] ϕ, one pass over the grid panels for all spins
       CALL choose_grid_block_batches(bs_env%ri_rs, bs_env%para_env, cutoff=0.0_dp, unit_nr=u)
       CALL exchange_matrix_gamma(bs_env%ri_rs, matrix_D, matrix_V_aux, matrix_K_p, -1.0_dp, &
-                                 bs_env%eps_filter, bs_env%para_env)
+                                 bs_env%para_env)
       CALL dbcsr_release(matrix_V_aux)
 
       ! E^EXX = (g_s/2) Σ_σ Tr[D^σ K^σ], with K^σ += m S D^σ S in 2D and 3D
@@ -202,7 +202,7 @@ CONTAINS
          e_grid = e_grid + 0.5_dp*bs_env%spin_degeneracy*trace_D_K
          IF (madelung_scale /= 0.0_dp) THEN
             CALL add_madelung_exchange_term(matrix_S, matrix_D(ispin), matrix_K(ispin), &
-                                            madelung_scale, bs_env%eps_filter)
+                                            madelung_scale, bs_env%ri_rs%eps_filter_grid)
             CALL dbcsr_dot(matrix_D(ispin), matrix_K(ispin), trace_D_K)
          END IF
          e_exx = e_exx + 0.5_dp*bs_env%spin_degeneracy*trace_D_K

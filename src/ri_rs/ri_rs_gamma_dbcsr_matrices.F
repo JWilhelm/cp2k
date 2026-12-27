@@ -49,8 +49,7 @@ MODULE ri_rs_gamma_dbcsr_matrices
    USE ri_rs_memory_budget,             ONLY: budget_after_reserve,&
                                               bytes_per_GB,&
                                               real_bytes
-   USE ri_rs_types,                     ONLY: eps_factor_for_large_Z_lP,&
-                                              grid_panel_cache_type,&
+   USE ri_rs_types,                     ONLY: grid_panel_cache_type,&
                                               ri_rs_ao_radius,&
                                               ri_rs_env
 #include "../base/base_uses.f90"
@@ -177,7 +176,6 @@ CONTAINS
 !> \param basis_set_AO AO basis sets, one per atomic kind
 !> \param matrix_template template for the process grid and AO column block sizes
 !> \param para_env parallel environment
-!> \param eps_filter block screening threshold
 !> \param unit_nr output unit
 !> \param periodic_images select the image sum Φ_µ of the Γ-point
 !> \param cutoff_radius_w0 cut radius of grid-block pairs (bohr), e.g. the W0 cut of RT-BSE; a
@@ -186,13 +184,12 @@ CONTAINS
 !>        block centres for the grid-pair cutoff CUTOFF_RADIUS_RL_W
 ! **************************************************************************************************
    SUBROUTINE build_ao_values_on_grid_dbcsr(ri_rs, basis_set_AO, matrix_template, &
-                                            para_env, eps_filter, unit_nr, periodic_images, &
+                                            para_env, unit_nr, periodic_images, &
                                             cutoff_radius_w0, periodic_pair_cutoff)
       TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(gto_basis_set_p_type), INTENT(IN)             :: basis_set_AO(:)
       TYPE(dbcsr_type), INTENT(IN)                       :: matrix_template
       TYPE(mp_para_env_type), POINTER                    :: para_env
-      REAL(KIND=dp), INTENT(IN)                          :: eps_filter
       INTEGER, INTENT(IN)                                :: unit_nr
       LOGICAL, INTENT(IN)                                :: periodic_images
       REAL(KIND=dp), INTENT(IN)                          :: cutoff_radius_w0
@@ -365,7 +362,7 @@ CONTAINS
             row_first = 1
             DO ib = 1, n_batch
                row_last = row_first + r_blk_sizes(batch_blk(ib)) - 1
-               IF (MAXVAL(ABS(atom_col_buffer(row_first:row_last, :))) > eps_filter) THEN
+               IF (MAXVAL(ABS(atom_col_buffer(row_first:row_last, :))) > ri_rs%eps_filter_grid) THEN
                   CALL dbcsr_put_block(ri_rs%mat_phi_mu_l, row=batch_blk(ib), col=iatom, &
                                        block=atom_col_buffer(row_first:row_last, :))
                END IF
@@ -1280,7 +1277,7 @@ CONTAINS
 !>                   L_out,near
 !>        with X_p the grid rows of batch p and X_near those of its near set (all rows without a
 !>        cutoff); with a cutoff r_c only the grid block pairs with d(c_b, c_c) ≤ r_c are formed.
-!>        The sequence of EPS_FILTER screening and floating-point reductions may differ from
+!>        The sequence of screening with eps and floating-point reductions may differ from
 !>        a full-grid evaluation.
 !>
 !>        The contractions (signs and spin factors in gw_ri_rs_chi_sigma_kernels):
@@ -1298,7 +1295,7 @@ CONTAINS
 !> \param L_out grid-by-output-basis matrix for back-projection
 !> \param mat_out borrowed pointers to pre-created outputs, one per M_A, with the column blocking of L_out
 !> \param scale prefactor of the Hadamard product, including the caller's sign/spin convention
-!> \param eps EPS_FILTER; the filtered matrix products use eps_factor_for_large_Z_lP*eps
+!> \param eps DBCSR multiplication screening threshold
 !> \param para_env communicator containing all matrix ranks
 !> \param pan_first first global grid row-block of each ordered, nonoverlapping batch
 !> \param pan_last last global grid row-block of each batch; batches together cover the grid
@@ -1344,7 +1341,6 @@ CONTAINS
       LOGICAL                                            :: B_kept, have_LB_pan, kept_exists, &
                                                             release_B, use_cutoff
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: grid_used, usedA, usedB
-      REAL(KIND=dp)                                      :: eps_product
       TYPE(dbcsr_type)                                   :: A_pan(2), LB_pan, LB_panC, MA_sub, &
                                                             MB_sub, tmp2, tmpA, tmpB
       TYPE(dbcsr_type), POINTER                          :: B_pan, batch_out, RB_A, RB_B, RB_out
@@ -1356,7 +1352,6 @@ CONTAINS
       CPASSERT(SIZE(M_A) >= 1 .AND. SIZE(M_A) <= 2)
       CPASSERT(SIZE(mat_out) == SIZE(M_A))
 
-      eps_product = eps_factor_for_large_Z_lP*eps
       use_cutoff = PRESENT(centroids) .AND. PRESENT(cutoff)
       IF (use_cutoff) use_cutoff = cutoff > 0.0_dp
       IF (PRESENT(grid_occupation)) grid_occupation = 0.0_dp
@@ -1443,8 +1438,7 @@ CONTAINS
             ! computing distant blocks entirely within the chosen grid cutoff.
             CALL extract_masked_blocks(M_A(i_A), usedA, MA_sub, compress_rows=.TRUE.)
             CALL create_product_matrix(LA_panC, MA_sub, 'N', tmpA)
-            CALL dbcsr_multiply('N', 'N', 1.0_dp, LA_panC, MA_sub, 0.0_dp, tmpA, &
-                                filter_eps=eps_product)
+            CALL dbcsr_multiply('N', 'N', 1.0_dp, LA_panC, MA_sub, 0.0_dp, tmpA, filter_eps=eps)
             CALL dbcsr_release(MA_sub)
             IF (use_cutoff) THEN
                CALL build_geo_template_batch(LA_pan, LA_near, centroids, cutoff, blk0, A_pan(i_A), &
@@ -1453,7 +1447,7 @@ CONTAINS
                CALL create_product_matrix(tmpA, RB_A, 'T', A_pan(i_A))
             END IF
             CALL dbcsr_multiply('N', 'T', 1.0_dp, tmpA, RB_A, 0.0_dp, A_pan(i_A), &
-                                filter_eps=eps_product, retain_sparsity=use_cutoff)
+                                filter_eps=eps, retain_sparsity=use_cutoff)
             CALL dbcsr_release(tmpA)
 
             ! Grid-basis occupation of A_pan(i_A) = ϕ G ϕᵀ, accumulated over all batches into the
@@ -1491,8 +1485,7 @@ CONTAINS
             IF (lb_eq_la) THEN
                CALL extract_masked_blocks(M_B, usedA, MB_sub, compress_rows=.TRUE.)
                CALL create_product_matrix(LA_panC, MB_sub, 'N', tmpB)
-               CALL dbcsr_multiply('N', 'N', 1.0_dp, LA_panC, MB_sub, 0.0_dp, tmpB, &
-                                   filter_eps=eps_product)
+               CALL dbcsr_multiply('N', 'N', 1.0_dp, LA_panC, MB_sub, 0.0_dp, tmpB, filter_eps=eps)
             ELSE
                IF (.NOT. have_LB_pan) THEN
                   CALL extract_grid_batch(L_B, blk0, blk1, LB_pan)
@@ -1502,8 +1495,7 @@ CONTAINS
                CALL extract_masked_blocks(LB_pan, usedB, LB_panC, compress_rows=.FALSE.)
                CALL extract_masked_blocks(M_B, usedB, MB_sub, compress_rows=.TRUE.)
                CALL create_product_matrix(LB_panC, MB_sub, 'N', tmpB)
-               CALL dbcsr_multiply('N', 'N', 1.0_dp, LB_panC, MB_sub, 0.0_dp, tmpB, &
-                                   filter_eps=eps_product)
+               CALL dbcsr_multiply('N', 'N', 1.0_dp, LB_panC, MB_sub, 0.0_dp, tmpB, filter_eps=eps)
                CALL dbcsr_release(LB_panC)
             END IF
             CALL dbcsr_release(MB_sub)
@@ -1530,13 +1522,11 @@ CONTAINS
             ! Reuse A_pan storage for its Hadamard product with the shared B batch.
             CALL dbcsr_hadamard_product_inplace(A_pan(i_A), B_pan, scale)
             CALL create_product_matrix(A_pan(i_A), RB_out, 'N', tmp2)
-            CALL dbcsr_multiply('N', 'N', 1.0_dp, A_pan(i_A), RB_out, 0.0_dp, tmp2, &
-                                filter_eps=eps_product)
+            CALL dbcsr_multiply('N', 'N', 1.0_dp, A_pan(i_A), RB_out, 0.0_dp, tmp2, filter_eps=eps)
             CALL dbcsr_release(A_pan(i_A))
 
             ! mat_out += L_out_pan^T * tmp2.
-            CALL dbcsr_multiply('T', 'N', 1.0_dp, batch_out, tmp2, 1.0_dp, mat_out(i_A)%matrix, &
-                                filter_eps=eps_product)
+            CALL dbcsr_multiply('T', 'N', 1.0_dp, batch_out, tmp2, 1.0_dp, mat_out(i_A)%matrix, filter_eps=eps)
             CALL dbcsr_release(tmp2)
          END DO
          CALL timestop(handle_part)

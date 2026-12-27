@@ -209,13 +209,14 @@ CONTAINS
                                            rtbse_env%bs_env%ri_rs%chunk_centroids, &
                                            rtbse_env%cutoff_radius_w0)
          ! under retain_sparsity DBCSR does not filter the second multiply (dbcsr_mm_multrec.F),
-         ! so a radius wider than the cell equals the uncut build only while eps_filter prunes nothing on W0
+         ! so a radius wider than the cell equals the uncut build only while eps_filter_grid prunes
+         ! nothing on W0
          CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
-                                 rtbse_env%mat_W0_grid, rtbse_env%bs_env%eps_filter, &
+                                 rtbse_env%mat_W0_grid, rtbse_env%bs_env%ri_rs%eps_filter_grid, &
                                  retain_sparsity=.TRUE.)
       ELSE
          CALL dbcsr_contract_ABA("N", rtbse_env%bs_env%ri_rs%mat_Z_lP, matrix_W_aux, &
-                                 rtbse_env%mat_W0_grid, rtbse_env%bs_env%eps_filter)
+                                 rtbse_env%mat_W0_grid, rtbse_env%bs_env%ri_rs%eps_filter_grid)
       END IF
 
       rtbse_env%W0_grid_built = .TRUE.
@@ -356,7 +357,7 @@ CONTAINS
                               matrix_Sigma_AO, 0.0_dp)
 
       ! Σ is linear in W, so ALPHA scales Σ here and its W^0 keeps V's block pattern, which the
-      ! Hartree's harvest above reads; a grid of αV would lose its blocks to eps_filter as α -> 0
+      ! Hartree's harvest above reads; a grid of αV would lose its blocks to the filter as α -> 0
       IF (rtbse_env%screening == rtp_bse_screening_alpha) THEN
          sigma_scale = prefactor*rtbse_env%alpha_screening
       ELSE
