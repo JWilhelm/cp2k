@@ -444,9 +444,9 @@ CONTAINS
          ELSE IF (dft_control%qs_control%gapw) THEN
             CALL get_qs_env(qs_env=qs_env, rho_atom_set=rho_atom)
             CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, &
-                             para_env, rho_atom=rho_atom, qs_env=qs_env)
+                             para_env, rho_atom=rho_atom)
          ELSE
-            CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, qs_env=qs_env)
+            CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env)
          END IF
       END IF
 

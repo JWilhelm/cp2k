@@ -4012,15 +4012,16 @@ CONTAINS
    END SUBROUTINE bvk_wigner_seitz_weights_scale_images
 
 ! **************************************************************************************************
-!> \brief Find the cells R whose matrices X(R) = Σ_k w_k X(k) exp(-2πi k·R) are equal up to a sign. On a
-!>        regular N1 x N2 x N3 k-point mesh with an offset of zero or half a mesh step,
+!> \brief Find the cells R whose matrices X(R) = Σ_k w_k X(k) exp(-2πi k·R) are equal up to a sign.
+!>        On a regular N1 x N2 x N3 k-point mesh with an offset of zero or half a mesh step,
 !>
 !>            X(R + T) = ± X(R)   for   T = (n1*N1, n2*N2, n3*N3),
 !>
 !>        so one matrix for each cell MODULO(R, N) of the Born-von Karman supercell is enough.
 !> \param kpoints ...
 !> \param nimages Number of cells R.
-!> \param ncells Number of cells of the supercell. Equal to nimages if the images are not reduced.
+!> \param ncells Number of different cells MODULO(R, N). Equal to nimages if no matrices are equal
+!>        or if the k points are not such a mesh.
 !> \param cell_of_image Number of the cell MODULO(R, N) for every R, negative for the minus sign.
 ! **************************************************************************************************
    SUBROUTINE bvk_supercell_cell_and_sign_of_images(kpoints, nimages, ncells, cell_of_image)
@@ -4030,40 +4031,50 @@ CONTAINS
 
       REAL(KIND=dp), PARAMETER                           :: offset_tolerance = 1.0E-9_dp
 
-      INTEGER                                            :: cell(3), ik, img, nkp_grid(3), &
+      INTEGER                                            :: cell(3), icell, ik, img, nkp_grid(3), &
                                                             translation(3), twice_offset(3)
+      INTEGER, ALLOCATABLE                               :: cell_number(:)
       REAL(KIND=dp)                                      :: offset(3)
 
       ncells = nimages
       cell_of_image(:) = [(img, img=1, nimages)]
       IF (nimages == 1) RETURN
       nkp_grid(:) = kpoint_grid_shape(kpoints)
-      IF (PRODUCT(nkp_grid) >= nimages) RETURN
       ! k points with zero weight (band structure) do not contribute to X(R)
-      IF (.NOT. regular_kpoint_grid(kpoints%xkp(:, PACK([(ik, ik=1, kpoints%nkp)], kpoints%wkp /= 0.0_dp)), &
+      IF (.NOT. regular_kpoint_grid(kpoints%xkp(:, PACK([(ik, ik=1, kpoints%nkp)], &
+                                                        kpoints%wkp /= 0.0_dp)), &
                                     nkp_grid, k_offset=offset, allow_incomplete=.TRUE.)) RETURN
       ! The mesh offset must be zero or half a mesh step (up to rounding errors)
       twice_offset(:) = NINT(2.0_dp*nkp_grid*offset)
       IF (ANY(ABS(nkp_grid*offset - 0.5_dp*twice_offset) > offset_tolerance)) RETURN
 
-      ncells = PRODUCT(nkp_grid)
+      ! Number only the cells MODULO(R, N) that occur
+      ALLOCATE (cell_number(PRODUCT(nkp_grid)), SOURCE=0)
+      ncells = 0
       DO img = 1, nimages
          cell(:) = MODULO(kpoints%index_to_cell(:, img), nkp_grid)
          translation(:) = (kpoints%index_to_cell(:, img) - cell)/nkp_grid
-         cell_of_image(img) = 1 + cell(1) + nkp_grid(1)*(cell(2) + nkp_grid(2)*cell(3))
-         IF (MODULO(DOT_PRODUCT(twice_offset, translation), 2) == 1) cell_of_image(img) = -cell_of_image(img)
+         icell = 1 + cell(1) + nkp_grid(1)*(cell(2) + nkp_grid(2)*cell(3))
+         IF (cell_number(icell) == 0) THEN
+            ncells = ncells + 1
+            cell_number(icell) = ncells
+         END IF
+         cell_of_image(img) = cell_number(icell)
+         IF (MODULO(DOT_PRODUCT(twice_offset, translation), 2) == 1) THEN
+            cell_of_image(img) = -cell_of_image(img)
+         END IF
       END DO
 
    END SUBROUTINE bvk_supercell_cell_and_sign_of_images
 
 ! **************************************************************************************************
-!> \brief Average the matrices X(R'+T), which are equal up to a sign, into one matrix for every cell R'
-!>        of the Born-von Karman supercell,
+!> \brief Average the matrices X(R'+T), which are equal up to a sign, into one matrix for every
+!>        cell R' of the Born-von Karman supercell,
 !>
 !>            X(R') = Σ_T ± w(R'+T) X(R'+T),
 !>
-!>        with the weights w of bvk_wigner_seitz_weights: only the blocks with the shortest atom distance
-!>        are used. This matters after a restart from another k-point mesh, when the X(R'+T) differ.
+!>        with the weights w of bvk_wigner_seitz_weights: only the blocks with the shortest atom
+!>        distance are used. This matters after a restart from another k-point mesh, when the X(R'+T) differ.
 !> \param images Matrices X(R) (spin, image)
 !> \param sab_nl symmetric neighbor list
 !> \param kpoints k-point mesh and image indices
@@ -4096,7 +4107,8 @@ CONTAINS
       IF (ncells == nimages) THEN
          DO img = 1, nimages
             DO ispin = 1, nspins
-               CALL dbcsr_copy(supercell(ispin, img)%matrix, images(ispin, img)%matrix, keep_sparsity=.TRUE.)
+               CALL dbcsr_copy(supercell(ispin, img)%matrix, images(ispin, img)%matrix, &
+                               keep_sparsity=.TRUE.)
             END DO
          END DO
          CALL timestop(handle)
@@ -4115,7 +4127,8 @@ CONTAINS
             IF (.NOT. found) CYCLE
             CALL dbcsr_get_block_p(supercell(ispin, icell)%matrix, row, col, supercell_block, found)
             CPASSERT(found)
-            supercell_block(:, :) = supercell_block + SIGN(weight(ientry), REAL(cell_of_image(img), dp))*block
+            supercell_block(:, :) = supercell_block + &
+                                    SIGN(weight(ientry), REAL(cell_of_image(img), dp))*block
          END DO
       END DO
 
@@ -4139,14 +4152,12 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'bvk_supercell_to_images'
 
-      INTEGER                                            :: col, handle, iatom, icell, img, ispin, &
-                                                            jatom, ncells, nimages, nspins, row
+      INTEGER                                            :: col, handle, icell, ientry, img, ispin, &
+                                                            ncells, nimages, nspins, row
       INTEGER, ALLOCATABLE                               :: cell_of_image(:)
-      INTEGER, DIMENSION(3)                              :: cell
       LOGICAL                                            :: found
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: block, supercell_block
-      TYPE(neighbor_list_iterator_p_type), &
-         DIMENSION(:), POINTER                           :: nl_iterator
+      TYPE(kp_transform_plan_type)                       :: neighbor_plan
 
       CALL timeset(routineN, handle)
 
@@ -4157,7 +4168,8 @@ CONTAINS
       IF (ncells == nimages) THEN
          DO img = 1, nimages
             DO ispin = 1, nspins
-               CALL dbcsr_copy(images(ispin, img)%matrix, supercell(ispin, img)%matrix, keep_sparsity=.TRUE.)
+               CALL dbcsr_copy(images(ispin, img)%matrix, supercell(ispin, img)%matrix, &
+                               keep_sparsity=.TRUE.)
             END DO
          END DO
          CALL timestop(handle)
@@ -4165,12 +4177,11 @@ CONTAINS
       END IF
 
       ! Only the blocks of the neighbor list are copied
-      CALL neighbor_list_iterator_create(nl_iterator, sab_nl)
-      DO WHILE (neighbor_list_iterate(nl_iterator) == 0)
-         CALL get_iterator_info(nl_iterator, iatom=iatom, jatom=jatom, cell=cell)
-         row = MIN(iatom, jatom)
-         col = MAX(iatom, jatom)
-         img = kpoints%cell_to_index(cell(1), cell(2), cell(3))
+      CALL kp_transform_plan_create(neighbor_plan, sab_nl, kpoints%cell_to_index, nimages)
+      DO ientry = 1, neighbor_plan%nentry
+         row = neighbor_plan%row(ientry)
+         col = neighbor_plan%col(ientry)
+         img = neighbor_plan%image(ientry)
          icell = ABS(cell_of_image(img))
          DO ispin = 1, nspins
             CALL dbcsr_get_block_p(images(ispin, img)%matrix, row, col, block, found)
@@ -4180,7 +4191,6 @@ CONTAINS
             block(:, :) = SIGN(1, cell_of_image(img))*supercell_block
          END DO
       END DO
-      CALL neighbor_list_iterator_release(nl_iterator)
 
       CALL timestop(handle)
 

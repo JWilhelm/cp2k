@@ -14,7 +14,12 @@ MODULE qs_gspace_mixing
                                               cite_reference
    USE cp_control_types,                ONLY: dft_control_type
    USE cp_dbcsr_api,                    ONLY: dbcsr_p_type
+   USE cp_dbcsr_operations,             ONLY: dbcsr_deallocate_matrix_set
    USE kinds,                           ONLY: dp
+   USE kpoint_methods,                  ONLY: bvk_supercell_from_images,&
+                                              bvk_supercell_to_images
+   USE kpoint_types,                    ONLY: get_kpoint_info,&
+                                              kpoint_type
    USE mathconstants,                   ONLY: z_zero
    USE mathlib,                         ONLY: invert_matrix
    USE message_passing,                 ONLY: mp_para_env_type
@@ -35,6 +40,7 @@ MODULE qs_gspace_mixing
    USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_mixing_utils,                 ONLY: rho_g_and_density_matrix_to_vector,&
                                               vector_to_rho_g_and_density_matrix
+   USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_rho_atom_types,               ONLY: rho_atom_type
    USE qs_rho_types,                    ONLY: qs_rho_get,&
                                               qs_rho_type
@@ -83,11 +89,14 @@ CONTAINS
       COMPLEX(KIND=dp)                                   :: tmp
       INTEGER                                            :: handle, iatom, ig, ispin, natom, ng, &
                                                             nspin
-      LOGICAL                                            :: complete_upf_density, gapw
+      LOGICAL                                            :: complete_upf_density, do_kpoints, gapw
       REAL(KIND=dp), DIMENSION(:), POINTER               :: tot_rho_r
       TYPE(cp_1d_z_p_type), ALLOCATABLE                  :: density(:)
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: p_supercell
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: density_matrix, rho_ao_kp
       TYPE(dft_control_type), POINTER                    :: dft_control
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: sab_nl
       TYPE(pw_c1d_gs_type), DIMENSION(:), POINTER        :: rho_g
       TYPE(pw_r3d_rs_type), DIMENSION(:), POINTER        :: rho_r
       TYPE(qs_ks_env_type), POINTER                      :: ks_env
@@ -100,12 +109,17 @@ CONTAINS
                  dft_control%qs_control%semi_empirical)) THEN
 
          CPASSERT(ASSOCIATED(mixing_store))
-         NULLIFY (rho_atom, rho_g, rho_r, tot_rho_r)
-         CALL qs_rho_get(rho, rho_g=rho_g, rho_r=rho_r, tot_rho_r=tot_rho_r)
+         NULLIFY (density_matrix, rho_atom, rho_g, rho_r, tot_rho_r)
+         CALL qs_rho_get(rho, rho_ao_kp=rho_ao_kp, rho_g=rho_g, rho_r=rho_r, tot_rho_r=tot_rho_r)
 
          nspin = SIZE(rho_g, 1)
-         CALL rho_g_and_density_matrix_to_vector(mixing_store, rho, density, p_supercell, para_env, &
-                                                 qs_env, auxiliary)
+         IF (mixing_store%mix_density_matrix) THEN
+            CALL get_qs_env(qs_env, do_kpoints=do_kpoints, kpoints=kpoints, sab_orb=sab_nl)
+            IF (do_kpoints) CALL get_kpoint_info(kpoints, sab_nl=sab_nl)
+            CALL bvk_supercell_from_images(rho_ao_kp, sab_nl, kpoints, density_matrix)
+         END IF
+         CALL rho_g_and_density_matrix_to_vector(mixing_store, rho_g, para_env, density, &
+                                                 density_matrix, auxiliary)
          ng = SIZE(density(1)%cc)
          CPASSERT(ng == SIZE(mixing_store%rhoin(1)%cc))
          gapw = dft_control%qs_control%gapw
@@ -187,8 +201,12 @@ CONTAINS
             END DO
          END IF
 
-         CALL vector_to_rho_g_and_density_matrix(mixing_store, density, p_supercell, rho, para_env, &
-                                                 qs_env, auxiliary)
+         CALL vector_to_rho_g_and_density_matrix(mixing_store, density, para_env, rho_g, &
+                                                 density_matrix, auxiliary)
+         IF (mixing_store%mix_density_matrix) THEN
+            CALL bvk_supercell_to_images(density_matrix, sab_nl, kpoints, rho_ao_kp)
+            CALL dbcsr_deallocate_matrix_set(density_matrix)
+         END IF
          ! A skipped update already has a consistent real-space density.
          IF (iter_count + 1 <= mixing_store%nskip_mixing) THEN
             CALL timestop(handle)

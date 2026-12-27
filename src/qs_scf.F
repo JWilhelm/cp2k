@@ -109,7 +109,8 @@ MODULE qs_scf
                                               default_string_length,&
                                               dp
    USE kpoint_io,                       ONLY: write_kpoints_restart
-   USE kpoint_methods,                  ONLY: kpoint_initialize_mo_set,&
+   USE kpoint_methods,                  ONLY: bvk_supercell_from_images,&
+                                              kpoint_initialize_mo_set,&
                                               kpoint_initialize_mos
    USE kpoint_types,                    ONLY: get_kpoint_info,&
                                               kpoint_env_type,&
@@ -203,6 +204,7 @@ MODULE qs_scf
                                               mo_set_restrict,&
                                               mo_set_type,&
                                               reassign_allocated_mos
+   USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_ot,                           ONLY: qs_ot_complex_multiply,&
                                               qs_ot_new_preconditioner
    USE qs_ot_kp,                        ONLY: qs_ot_get_orbitals_local_batch,&
@@ -502,7 +504,8 @@ CONTAINS
       TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(cp_result_type), POINTER                      :: results
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_ks
-      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: matrix_ks_kp, matrix_s_kp, rho_ao_kp
+      TYPE(dbcsr_p_type), DIMENSION(:, :), POINTER       :: density_matrix, matrix_ks_kp, &
+                                                            matrix_s_kp, rho_ao_kp
       TYPE(dbcsr_type), POINTER                          :: mo_coeff_deriv
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(energy_correction_type), POINTER              :: ec_env
@@ -510,6 +513,8 @@ CONTAINS
       TYPE(mo_set_type), DIMENSION(:), POINTER           :: mos, mos_last_converged
       TYPE(mp_comm_type)                                 :: external_comm
       TYPE(mp_para_env_type), POINTER                    :: para_env
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: sab_nl
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(pw_env_type), POINTER                         :: pw_env
       TYPE(qs_charges_type), POINTER                     :: qs_charges
@@ -946,14 +951,24 @@ CONTAINS
                   END IF
                   scf_env%mixing_store%ncall = 0
                   scf_env%mixing_store%ncall_p = 0
+                  ! If P is not mixed, density_matrix is not associated and counts as an absent argument
+                  NULLIFY (density_matrix)
+                  IF (scf_env%mixing_store%mix_density_matrix) THEN
+                     CALL get_qs_env(qs_env, sab_orb=sab_nl)
+                     IF (do_kpoints) CALL get_kpoint_info(kpoints, sab_nl=sab_nl)
+                     CALL bvk_supercell_from_images(rho_ao_kp, sab_nl, kpoints, density_matrix)
+                  END IF
+                  ! Only GAPW mixes the density around the atoms (GMIX_P)
                   IF (dft_control%qs_control%gapw) THEN
                      CALL get_qs_env(qs_env, rho_atom_set=rho_atom)
                      CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                      rho_atom=rho_atom, auxiliary=hubbard_q, qs_env=qs_env)
+                                      rho_atom=rho_atom, auxiliary=hubbard_q, &
+                                      density_matrix=density_matrix)
                   ELSE
                      CALL mixing_init(scf_env%mixing_method, rho, scf_env%mixing_store, para_env, &
-                                      auxiliary=hubbard_q, qs_env=qs_env)
+                                      auxiliary=hubbard_q, density_matrix=density_matrix)
                   END IF
+                  CALL dbcsr_deallocate_matrix_set(density_matrix)
                END IF
                CALL init_scf_loop(scf_env, qs_env, scf_section, kp_ot_entry_reuse)
                energy_only = .FALSE.

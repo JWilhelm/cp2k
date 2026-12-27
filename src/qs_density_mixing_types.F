@@ -65,8 +65,6 @@ MODULE qs_density_mixing_types
       LOGICAL                                           :: mix_density_matrix = .FALSE.
       ! Replicated density coordinates are appended on world rank zero only.
       INTEGER                                           :: naux = 0
-      ! rho(G), P and the replicated coordinates of each spin. Not allocated if only rho(G) is mixed.
-      COMPLEX(KIND=dp), ALLOCATABLE                     :: aux_buffer(:, :)
       ! Rank-local coordinates and consecutive residuals for complete Bloch densities.
       COMPLEX(dp), ALLOCATABLE                         :: vector_input(:, :), vector_residual(:, :)
       INTEGER                                           :: vector_next = 1, vector_count = 0, vector_iteration = -1
@@ -270,7 +268,6 @@ CONTAINS
 
       INTEGER                                            :: i, j, k
 
-      IF (ALLOCATED(mixing_store%aux_buffer)) DEALLOCATE (mixing_store%aux_buffer)
       CALL mixing_vector_history_release(mixing_store)
       IF (ALLOCATED(mixing_store%broyden_gram)) DEALLOCATE (mixing_store%broyden_gram)
       mixing_store%naux = 0
