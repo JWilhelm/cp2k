@@ -53,12 +53,9 @@ MODULE gw_ri_rs_kp_q0_corr
    USE gw_ri_rs_kp_types,               ONLY: gamma_atom_projection_type,&
                                               gamma_correction_type,&
                                               gwkp_type
-   USE input_constants,                 ONLY: do_potential_short,&
-                                              do_potential_truncated
    USE input_section_types,             ONLY: section_vals_get,&
                                               section_vals_get_subs_vals,&
                                               section_vals_type
-   USE integral_library_types,          ONLY: coulomb_operator_type
    USE kinds,                           ONLY: dp,&
                                               int_8
    USE kpoint_coulomb_2c,               ONLY: add_ewald_reciprocal,&
@@ -117,7 +114,7 @@ MODULE gw_ri_rs_kp_q0_corr
 
    PUBLIC :: add_gamma_corr_ll, gamma_point_correction, prepare_ri_rs_gamma_correction, &
              gamma_value_from_shell_average, q_mesh_and_gamma_shell_weights, &
-             singular_head_cell_coefficients, ri_metric_head_zero
+             singular_head_cell_coefficients
 
    INTEGER, PARAMETER :: gamma_reduce_elements = INT(32.0_dp*1024.0_dp**2/complex_bytes)
    ! smallest and largest number of sub-cubes along an edge of a cube of the adaptive k mesh of the
@@ -365,7 +362,7 @@ CONTAINS
 !> The q → 0 limit of the dielectric function is a quadratic form in q̂ per frequency,
 !> ε_00(q̂) = q̂ᵀ E q̂ in 3D and ε_00(q) = 1 + 2π|q| q̂ᵀ A q̂ in 2D. Head and wings follow from the
 !> SCF transition dipoles, the other elements from Z_lP(q=0), fitted at q = 0 with all Gaussian
-!> RI functions.
+!> RI functions. The charges of the grid points in the head and the wings are n_l(0)/√Ω.
 !> \param bs_env ...
 !> \param qs_env ...
 !> \param gwkp_env RI-RS work data and Γ-point correction.
@@ -399,6 +396,8 @@ CONTAINS
       is_slab = ALL(bs_env%periodic == [1, 1, 0])
       volume = bs_env%ri_rs%cell%deth
       IF (is_slab) CALL slab_reciprocal_vectors(bs_env, slab_b, volume)
+      ! n_l(0)/√Ω, for a slab Ω is the area of the layer
+      ALLOCATE (gwkp_env%gamma_model_charges, SOURCE=bs_env%ri_rs_kp%Z_lP_zero(:, 1, 1)/SQRT(volume))
       CALL q_mesh_and_gamma_shell_weights(bs_env, q_mesh, shell_weights)
       ALLOCATE (response_tensor(3, 3, bs_env%num_time_freq_points))
       ! The finite RI metric at q=0 retains its complete Gaussian channel.
@@ -506,7 +505,7 @@ CONTAINS
                     F_external, bs_env%n_RI, response_cartesian, bs_env%n_RI, &
                     z_zero, F_response_cartesian, bs_env%n_RI)
          CALL zgemm('N', 'N', bs_env%ri_rs%n_grid_points, 3, bs_env%n_RI, &
-                    CMPLX(MERGE(twopi, fourpi, is_slab)/ri_metric_head_zero(bs_env%ri_metric), 0.0_dp, dp), &
+                    CMPLX(MERGE(twopi, fourpi, is_slab), 0.0_dp, dp), &
                     bs_env%ri_rs_kp%Z_lP_zero(:, 2:, 1), bs_env%ri_rs%n_grid_points, F_response_cartesian, bs_env%n_RI, &
                     z_zero, gwkp_env%gamma_correction%wing_cartesian(:, :, j_w), bs_env%ri_rs%n_grid_points)
          ! The Schur complement S = 4π e† B⁻¹ e is Hermitian, so for real q̂ only the symmetric real
@@ -1477,7 +1476,7 @@ CONTAINS
       LOGICAL                                            :: is_slab
       LOGICAL, ALLOCATABLE                               :: metallic(:)
       REAL(KIND=dp) :: alpha, bmat(3, 3), cell_image_weight, dy, dy_bare, eigenvalues(3), gauss, &
-         head, head_scale, measure, mesh_step(3), mesh_weight, p(3), p_max, q(3), r(3), rho, &
+         head, measure, mesh_step(3), mesh_weight, p(3), p_max, q(3), r(3), rho, &
          tensor_inverse(3, 3), wing(3), y, y_bare
       REAL(KIND=dp), ALLOCATABLE                         :: cell_images(:, :), determinant(:), &
                                                             g_vectors(:, :), screened_exponent(:), &
@@ -1491,7 +1490,6 @@ CONTAINS
       nk = PRODUCT(bs_env%nkp_grid_chi_eps_W_orig)
       n_cells = SIZE(cells, 2)
       n_frequency = bs_env%num_time_freq_points
-      head_scale = 1.0_dp/ri_metric_head_zero(bs_env%ri_metric)**2
       CALL reciprocal_lattice(bs_env, bmat, n_dim, measure)
       alpha = gaussian_exponent_of_gamma_model(bs_env, bs_env%nkp_grid_chi_eps_W_orig, bmat, n_dim)
       ! 3D: exponent a = α/λ_max(E) of the screened Gaussian, which reaches exp(-36) at
@@ -1534,7 +1532,7 @@ CONTAINS
          ! the q mesh
          CALL slab_zone_integral_of_model(bs_env, q_mesh(:, 1), response_tensor, &
                                           free_carrier_screening, alpha, &
-                                          head_scale, head_integral, &
+                                          head_integral, &
                                           zone_integral%wing_cell_frequency)
          ALLOCATE (zone_integral%head_cell_tau(SIZE(head_integral, 1), n_frequency))
          zone_integral%head_cell_tau(:, :) = MATMUL(head_integral, &
@@ -1559,7 +1557,7 @@ CONTAINS
                      ! integrand gives -i R'/(2α) times that
                      gauss = (pi/alpha)**1.5_dp*EXP(-0.25_dp*DOT_PRODUCT(r, r)/alpha)
                      head_frequency(i_cell, i_frequency) = head_frequency(i_cell, i_frequency) + &
-                                                           bloch_phase*measure*head_scale*fourpi* &
+                                                           bloch_phase*measure*fourpi* &
                                                            (gauss/free_carrier_screening(i_frequency) - y_bare)
                      model%wing_cell_frequency(:, i_frequency, i_cell) = &
                         model%wing_cell_frequency(:, i_frequency, i_cell) + &
@@ -1572,7 +1570,7 @@ CONTAINS
                                                         SQRT(free_carrier_screening(i_frequency)), &
                                                         y, dy)
                   head_frequency(i_cell, i_frequency) = head_frequency(i_cell, i_frequency) + &
-                                                        bloch_phase*measure*head_scale*fourpi* &
+                                                        bloch_phase*measure*fourpi* &
                                                         (y/SQRT(determinant(i_frequency)) - y_bare)
                   IF (rho > 0.0_dp) model%wing_cell_frequency(:, i_frequency, i_cell) = &
                      model%wing_cell_frequency(:, i_frequency, i_cell) - &
@@ -1611,7 +1609,7 @@ CONTAINS
                                                   response_tensor(:, :, i_frequency), &
                                                   free_carrier_screening(i_frequency), &
                                                   screened_exponent(i_frequency), alpha, head, wing)
-               mesh_values(1, i_frequency, iq) = mesh_values(1, i_frequency, iq) + head_scale*head
+               mesh_values(1, i_frequency, iq) = mesh_values(1, i_frequency, iq) + head
                mesh_values(2:4, i_frequency, iq) = mesh_values(2:4, i_frequency, iq) + wing
             END DO
          END DO
@@ -1652,11 +1650,11 @@ CONTAINS
 !>        one without the Drude term 4πD/ω² (ω > 0) and the Thomas-Fermi term k² (ω = 0). The free
 !>        carriers give W and Σ^c a sharp pole at the plasma frequency, which is close to the
 !>        quasiparticle energies at low carrier density and is not continued by Padé.
-!>        At q -> 0 the head of W couples an orbital only to itself, with the head M(0)/√V of the
-!>        charges Z_l0 of a normalized density (M: RI metric, V: volume). The sum of ΔW(q) over the
+!>        At q -> 0 the head of W couples an orbital only to itself, with the charge
+!>        1/√V of a normalized density (V: volume). The sum of ΔW(q) over the
 !>        k mesh is its value in the cell R = 0, so (self_energy_of_free_carriers)
 !>
-!>          W_D(iτ) = M(0)²/V Re ΔW_head(R=0,iτ),   Σ_D,nn(k,∓iτ) = ∓W_D(iτ) w∓_nk(τ)
+!>          W_D(iτ) = 1/V Re ΔW_head(R=0,iτ),   Σ_D,nn(k,∓iτ) = ∓W_D(iτ) w∓_nk(τ)
 !>
 !>        with the weights w∓_nk(τ) of band n in G. The wings are left out.
 !>        Nothing is allocated without free carriers, or when the dielectric tensor without them is
@@ -1709,7 +1707,7 @@ CONTAINS
       ASSOCIATE (cells => bs_env%ri_rs_kp%cells_R_of_k_mesh)
          DO i_cell = 1, SIZE(cells, 2)
             IF (ANY(cells(:, i_cell) /= 0)) CYCLE
-            free_carrier_W_tau(:) = ri_metric_head_zero(bs_env%ri_metric)**2/bs_env%ri_rs%cell%deth* &
+            free_carrier_W_tau(:) = 1.0_dp/bs_env%ri_rs%cell%deth* &
                                     REAL(gamma_correction%head_cell_tau(i_cell, :) - &
                                          correction_no_drude%head_cell_tau(i_cell, :), dp)
          END DO
@@ -1728,17 +1726,15 @@ CONTAINS
 !> \param response_tensor A(ω)
 !> \param free_carrier_screening κ(ω)
 !> \param alpha Gaussian exponent α
-!> \param head_scale factor of the head
 !> \param head_integral integral of the head, indexed (cell, ω)
 !> \param wing_integral integral of the wing vector, indexed (direction, ω, cell)
 ! **************************************************************************************************
    SUBROUTINE slab_zone_integral_of_model(bs_env, q_first, response_tensor, &
                                           free_carrier_screening, alpha, &
-                                          head_scale, head_integral, wing_integral)
+                                          head_integral, wing_integral)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       REAL(KIND=dp), INTENT(IN)                          :: q_first(3), response_tensor(:, :, :), &
-                                                            free_carrier_screening(:), alpha, &
-                                                            head_scale
+                                                            free_carrier_screening(:), alpha
       COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: head_integral(:, :), &
                                                             wing_integral(:, :, :)
 
@@ -1772,7 +1768,7 @@ CONTAINS
       DO first_node = 1, SIZE(weights), nodes_per_batch
          n_batch = MIN(nodes_per_batch, SIZE(weights) - first_node + 1)
          !$OMP PARALLEL DEFAULT(NONE) &
-         !$OMP SHARED(alpha, bs_env, cells, first_node, free_carrier_screening, head_scale, model_at_node) &
+         !$OMP SHARED(alpha, bs_env, cells, first_node, free_carrier_screening, model_at_node) &
          !$OMP SHARED(n_batch, n_frequency, n_local, nodes, phase_of_cell, q_first, response_tensor, weights) &
          !$OMP PRIVATE(bloch_phase, cell_image_weight, cell_images, head, i_cell, i_frequency, i_image, i_local) &
          !$OMP PRIVATE(i_node, r, wing)
@@ -1784,7 +1780,7 @@ CONTAINS
                                                   free_carrier_screening(i_frequency), alpha, &
                                                   alpha, head, wing)
                model_at_node(1, i_frequency, i_node) = weights(first_node + i_node - 1)* &
-                                                       head_scale*head
+                                                       head
                model_at_node(2:4, i_frequency, i_node) = weights(first_node + i_node - 1)*wing
             END DO
          END DO
@@ -5562,27 +5558,5 @@ CONTAINS
       index_to_cell = list(:, 1:n)
       DEALLOCATE (list)
    END SUBROUTINE gw_gamma_cell_index_union
-
-! **************************************************************************************************
-!> \brief Zero-wave-vector Fourier value of the selected RI metric kernel.
-!> \param ri_metric ...
-!> \return ...
-! **************************************************************************************************
-   FUNCTION ri_metric_head_zero(ri_metric) RESULT(head)
-      TYPE(coulomb_operator_type), INTENT(IN)            :: ri_metric
-      REAL(KIND=dp)                                      :: head
-
-      IF (ri_metric%potential_type == do_potential_short) THEN
-         IF (ri_metric%omega <= 0.0_dp) THEN
-            CPABORT('RI attenuation must be positive')
-         END IF
-         head = pi/ri_metric%omega**2
-      ELSE
-         IF (ri_metric%potential_type /= do_potential_truncated) THEN
-            CPABORT('Unsupported RI metric')
-         END IF
-         head = twopi*ri_metric%cutoff_radius**2
-      END IF
-   END FUNCTION ri_metric_head_zero
 
 END MODULE gw_ri_rs_kp_q0_corr

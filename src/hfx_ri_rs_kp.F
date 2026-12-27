@@ -130,7 +130,7 @@ MODULE hfx_ri_rs_kp
         X_ll_fft_batch_bytes, X_ll_fft_create, X_ll_fft_execute, X_ll_fft_release, X_ll_fft_type, &
         X_ll_k_to_cells, accumulate_exchange_phi_z, add_exchange_energy_singular_correction, &
         add_ll_matrices_times_vectors, add_sigma_x_of_steep_functions, ao_bloch_sums_on_grid, &
-        budget_after_reserve, charge_column_prefactor, columns_per_mpi_batch, &
+        budget_after_reserve, columns_per_mpi_batch, &
         compensation_potential_adjoint, complex_bytes, compute_G_ll_k_from_MOs, &
         compute_ri_interaction_q, coulomb_of_ri_functions_and_compensation_gaussians, &
         coulomb_potential_at_grid_points, exchange_energy_and_derivative_from_Phi_PQ, &
@@ -1688,8 +1688,7 @@ CONTAINS
                                           ri_rs_hfx%coulomb_q, ri_rs_hfx%ll(i)%V_R, reuse=previous)
          previous => ri_rs_hfx%ll(i)%plan
       END DO
-      ALLOCATE (ri_rs_hfx%grid_charges, SOURCE=REAL(ri_rs_hfx%ri_rs_kp%Z_lP_zero(:, 1, 1), dp)/ &
-                charge_column_prefactor(ri_rs_hfx%ri_rs_kp))
+      ALLOCATE (ri_rs_hfx%grid_charges, SOURCE=REAL(ri_rs_hfx%ri_rs_kp%Z_lP_zero(:, 1, 1), dp))
       ! Only the derivatives need the fit coefficients and RI Coulomb matrices after this point.
       IF (.NOT. ri_rs_hfx%ri_rs%forces_in_run) THEN
          DEALLOCATE (ri_rs_hfx%coulomb_q, ri_rs_hfx%ri_rs_kp%Z_lP_q, ri_rs_hfx%ri_rs_kp%Z_lP_zero)

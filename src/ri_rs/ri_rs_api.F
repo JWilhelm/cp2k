@@ -49,7 +49,6 @@ MODULE ri_rs_api
         ll_indices, max_number_of_nearest_cells, mesh_points_in_exchange_order, &
         project_X_ll_to_ri_basis, project_ri_matrix_to_X_ll, ri_columns_per_batch, &
         supercell_images_of_cell, unpack_ll_columns
-   USE ri_rs_kp_compute_Z_lP,                ONLY: charge_column_prefactor
    USE ri_rs_kp_compute_d_lP_numeric,        ONLY: write_ri_rs_progress
    USE ri_rs_kp_exchange_energy,             ONLY: &
         accumulate_exchange_phi_z, add_exchange_energy_singular_correction, &
@@ -61,14 +60,10 @@ MODULE ri_rs_api
                                                    forces_stress_from_fit_coefficients,&
                                                    forces_stress_from_metric_and_coulomb,&
                                                    metric_and_coulomb_adjoints
-   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions,&
-                                                   charges_of_ri_functions,&
-                                                   compute_metric_inverse_at_q_zero,&
-                                                   compute_ri_interaction_q,&
-                                                   coulomb_matrix_from_K_q,&
-                                                   neutralise_fitted_ll_charge,&
-                                                   ri_2c_integrals_cells_to_q,&
-                                                   ri_2c_integrals_of_all_cells
+   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: &
+        atom_contractions, charges_of_ri_functions, compute_metric_inverse_at_q_zero, &
+        compute_ri_interaction_q, conserve_charge_of_fit_kp, coulomb_matrix_from_K_q, &
+        neutralise_fitted_ll_charge, ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells
    USE ri_rs_kp_orbitals_on_grid,            ONLY: ao_bloch_sums_on_grid,&
                                                    ao_image_values_on_grid,&
                                                    bloch_orbitals_on_grid,&
@@ -189,9 +184,8 @@ MODULE ri_rs_api
              mo_coefficients_of_rank
 
    ! RI metric M(q), fitted interaction M(q)⁻¹ V(q) M(q)⁻¹, K(q) and charge neutralisation
-   PUBLIC :: atom_contractions, charge_column_prefactor, charges_of_ri_functions, &
-             compute_ri_interaction_q, &
-             compute_metric_inverse_at_q_zero, coulomb_matrix_from_K_q, &
+   PUBLIC :: atom_contractions, charges_of_ri_functions, compute_ri_interaction_q, &
+             compute_metric_inverse_at_q_zero, conserve_charge_of_fit_kp, coulomb_matrix_from_K_q, &
              neutralise_fitted_ll_charge, ri_2c_integrals_cells_to_q, ri_2c_integrals_of_all_cells
 
    ! matrices X_ll'(k) and X_ll'(R) on (r_l, r_l'): FFT, projection on the RI basis

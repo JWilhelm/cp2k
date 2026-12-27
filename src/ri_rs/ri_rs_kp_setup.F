@@ -70,10 +70,11 @@ CONTAINS
 !> \param q_near_gamma further q points of χ, W and V in units of the reciprocal lattice vectors,
 !>        with every q also -q; they follow the nkp mesh points in ri_rs_kp%qpoints
 !> \param q_only_coulomb further q points of V alone, with every q also -q; they come last
+!> \param conserve_charge compute the charge weights n_l(q) for conserve_charge_of_fit_kp; default: no
 ! **************************************************************************************************
    SUBROUTINE ri_rs_kp_create(ri_rs_kp, ri_rs, kpoints, nkp, auto_ri, ao_image_cells, &
                               ri_matrix_struct, eps_filter, regularization_RI, derivatives, &
-                              qpoints, hfx_env, q_near_gamma, q_only_coulomb)
+                              qpoints, hfx_env, q_near_gamma, q_only_coulomb, conserve_charge)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(ri_rs_env), INTENT(INOUT), TARGET             :: ri_rs
       TYPE(kpoint_type), POINTER                         :: kpoints
@@ -86,6 +87,7 @@ CONTAINS
       TYPE(kpoint_type), OPTIONAL, POINTER               :: qpoints
       TYPE(qs_environment_type), OPTIONAL, POINTER       :: hfx_env
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: q_near_gamma(:, :), q_only_coulomb(:, :)
+      LOGICAL, INTENT(IN), OPTIONAL                      :: conserve_charge
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'ri_rs_kp_create'
 
@@ -136,6 +138,7 @@ CONTAINS
       ri_rs_kp%eps_filter = eps_filter
       ri_rs_kp%regularization_RI = regularization_RI
       ri_rs_kp%keep_derivative_intermediates = derivatives
+      IF (PRESENT(conserve_charge)) ri_rs_kp%conserve_charge = conserve_charge
       ALLOCATE (ri_rs_kp%ao_image_cells, SOURCE=ao_image_cells)
 
       ! AUTO_RI: the RI functions of an atom are the optimized contractions

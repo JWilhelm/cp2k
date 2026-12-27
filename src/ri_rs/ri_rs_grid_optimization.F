@@ -81,7 +81,7 @@ MODULE ri_rs_grid_optimization
              translation_equivalent_atom_images, ri_rs_fit_error_and_grid_gradient, &
              solve_Z_lP_of_cluster, store_Z_lP_columns, scatter_Z_lP_blocks, &
              z_lp_block_buffer_type, jacobi_scale_of_ri_rs_fit, &
-             factorize_ri_rs_fit_matrix, create_ri_rs_fit_rhs, scale_rows_by_diag
+             factorize_ri_rs_fit_matrix, create_ri_rs_fit_rhs, scale_rows_by_diag, jacobi_floor
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_grid_optimization'
 

@@ -28,7 +28,7 @@ MODULE gw_ri_rs_kp_types
              sigma_projection_type
 
    ! Γ-point correction of W per real-space cell R, kept factored from the grid vectors:
-   ! head_cell_tau(R,τ) multiplies Z_l0 Z_l'0*, and the wing of R at τ is
+   ! head_cell_tau(R,τ) multiplies n_l(0) n_l'(0)*/Ω (gamma_model_charges), and the wing of R at τ is
    ! Σ_ω cos(τ,ω) wing_cartesian(:,:,ω) wing_cell_frequency(:,ω,R).
    TYPE :: gamma_correction_type
       COMPLEX(KIND=dp), ALLOCATABLE :: head_cell_tau(:, :), wing_cartesian(:, :, :), &
@@ -60,13 +60,11 @@ MODULE gw_ri_rs_kp_types
       ! Band Bloch orbitals on the RI-RS grid, only of the band k points owned in the Σ ranks, MOD(k-1,P).
       COMPLEX(dp), ALLOCATABLE                  :: band_orbitals(:, :, :, :)
       TYPE(sigma_projection_type)               :: sigma_projection
-      ! Charge neutralisation of the fitted densities ψ*ψ in χ(q), see compute_W0: e(q) = M(q) c/|c|
+      ! RPA: charge neutralisation of the fitted densities ψ*ψ in χ(q), see compute_W0: e(q) = M(q) c/|c|
       ! per owned q, L0(iω) = (s/N_k) Σ_k,ia |m_ia|² w_ia(iω).
       COMPLEX(dp), ALLOCATABLE                  :: leak_e(:, :)
       REAL(dp), ALLOCATABLE                     :: leak_l0(:)
-      ! Charges of the Γ-point model of V_ll'(q) and W_ll'(q): for a slab the charges
-      ! Σ_P Z_lP(0) [M(0)⁻¹ c]_P of the RI-fitted densities of the grid points, scaled like Z_l0(0),
-      ! in 3D the exact charges Z_l0(0)
+      ! GW: charges n_l(0)/√Ω of the Γ-point model of V_ll'(q) and W_ll'(q); for a slab Ω is the area of the layer
       COMPLEX(dp), ALLOCATABLE                  :: gamma_model_charges(:)
       ! Slab on a Γ-centred mesh without frozen core bands: Σˣ uses V(q = 0) in full instead of the
       ! average over the neighbours of the Γ-point
@@ -75,7 +73,7 @@ MODULE gw_ri_rs_kp_types
       ! reciprocal lattice vectors) at which Wᶜ is computed for its value at q = 0, and their
       ! weights (q_mesh_and_gamma_shell_weights)
       REAL(dp), ALLOCATABLE                     :: q_near_gamma(:, :), weights_near_gamma(:)
-      ! Slab and wire: charges q_l = Σ_P Z_lP(0) [M(0)⁻¹ c]_P of the RI-fitted densities of the grid
+      ! RPA of a slab or wire: charges q_l = Σ_P Z_lP(0) [M(0)⁻¹ c]_P of the RI-fitted densities of the grid
       ! points, the weight of the q -> 0 singularity of V_ll'(q)
       COMPLEX(dp), ALLOCATABLE                  :: fitted_grid_charges(:)
       ! |c|, the norm of the charges c_P of the RI functions

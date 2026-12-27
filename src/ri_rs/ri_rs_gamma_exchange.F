@@ -81,7 +81,7 @@ MODULE ri_rs_gamma_exchange
    USE r12_fundamentals,                     ONLY: r12_fundamentals_init
    USE ri_rs_ao_on_grid,                     ONLY: lattice_images_in_range
    USE ri_rs_gamma_dbcsr_matrices,           ONLY: contract_grid_block_batches,&
-                                                   copy_ri_matrix_to_z_layout,&
+                                                   copy_ri_matrix_to_Z_columns,&
                                                    create_fm_from_dbcsr,&
                                                    create_product_matrix,&
                                                    create_square_dbcsr_distribution,&
@@ -209,9 +209,9 @@ CONTAINS
       n_RI = metric_inverse%matrix_struct%nrow_global
       CALL parallel_gemm("N", "N", n_RI, n_RI, n_RI, 1.0_dp, fm_V(1, 1), metric_inverse, 0.0_dp, fm_VM)
       CALL cp_fm_release(fm_V)
-      CALL copy_ri_matrix_to_z_layout(fm_VM, mat_Z_lP, "V_M_inverse", matrix_VM)
+      CALL copy_ri_matrix_to_Z_columns(fm_VM, mat_Z_lP, matrix_VM)
       CALL cp_fm_release(fm_VM)
-      CALL copy_ri_matrix_to_z_layout(metric_inverse, mat_Z_lP, "M_inverse", matrix_M_inverse)
+      CALL copy_ri_matrix_to_Z_columns(metric_inverse, mat_Z_lP, matrix_M_inverse)
 
       CALL timestop(handle)
 

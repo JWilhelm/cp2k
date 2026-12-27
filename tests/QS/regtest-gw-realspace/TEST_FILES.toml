@@ -92,7 +92,7 @@
 "18_RIRS_G0W0_PBE_O2_SMEAR_MULTIPLICITY_1.inp" = [{matcher = "E_molecule_G0W0_gap", tol = 1e-03, ref = 17.037}]
 
 # Wire (PERIODIC X): chain of H2 molecules, Gamma-point correction of W for one periodic direction.
-"19_RIRS_G0W0_PBE_1D_Gamma_H2_GPW.inp" = [{matcher = "E_G0W0_direct_gap", tol = 1e-03, ref = 23.838}]
+"19_RIRS_G0W0_PBE_1D_Gamma_H2_GPW.inp" = [{matcher = "E_G0W0_direct_gap", tol = 1e-03, ref = 21.203}]
 
 # Slab in the yz plane (PERIODIC YZ): 10_RIRS_G0W0_PBE_2D_Gamma_H2_GPW.inp with the Cartesian axes and cell
 # vectors cyclically permuted, (x, y, z) -> (z, x, y); same physical system, same gap.
@@ -106,8 +106,8 @@
 # 1+1, 2+1 and 1+2 occupied+virtual states per spin, with offsets 1, 0 and 1 in the shared 2+2 window.
 "22_RIRS_EVGW0_PBE_1D_Gamma_SeH_SOC.inp" = [
   {matcher = "E_SCF_SOC_gap", tol = 5e-04, ref = 0.310},
-  {matcher = "E_G0W0_SOC_gap", tol = 3e-04, ref = 4.922},
-  {matcher = "E_evGW0_SOC_gap", tol = 3e-04, ref = 5.379}
+  {matcher = "E_G0W0_SOC_gap", tol = 3e-04, ref = 4.865},
+  {matcher = "E_evGW0_SOC_gap", tol = 3e-04, ref = 5.266}
 ]
 
 # He dimer: Z_lP reaches 1E8. Neglecting matrix products on the grid below 1E-8 makes the gap wrong by 2 eV.

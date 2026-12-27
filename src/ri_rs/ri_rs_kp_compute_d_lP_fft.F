@@ -119,24 +119,21 @@ MODULE ri_rs_kp_compute_d_lP_fft
 CONTAINS
 
 ! **************************************************************************************************
-!> \brief d_lP(T) from Eqs. (3)-(6) of the module header and the charges Q_l = w Σ_gS f_l(r_g+S)².
+!> \brief d_lP(T) from Eqs. (3)-(6) of the module header.
 !>        The ranks form groups of rows l. Every rank of a group integrates over its share of the
 !>        points r_g; the group sums d_lP(T) and splits it into the rows l of its ranks.
 !> \param ri_rs_kp RI-RS k-point data
 !> \param grid_points RI-RS points r_l, indexed (Cartesian direction, l)
 !> \param cells_R_d_lP cells T of d_lP(T), indexed (3, T)
 !> \param d_lP_R d_lP(T), indexed (l of this rank, P, stored translation of map)
-!> \param charge_lq Q_l at q = 0, indexed (l, 1)
 !> \param map stored translation of every cell T
 !> \param budget_GB free memory per rank, negative if unknown
 ! **************************************************************************************************
-   SUBROUTINE compute_d_lP_R_fft(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, charge_lq, map, &
-                                 budget_GB)
+   SUBROUTINE compute_d_lP_R_fft(ri_rs_kp, grid_points, cells_R_d_lP, d_lP_R, map, budget_GB)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       REAL(KIND=dp), INTENT(IN)                          :: grid_points(:, :)
       INTEGER, INTENT(IN)                                :: cells_R_d_lP(:, :)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: d_lP_R(:, :, :)
-      COMPLEX(KIND=dp), ALLOCATABLE, INTENT(OUT)         :: charge_lq(:, :)
       TYPE(ri_rs_translation_map_type), INTENT(IN)       :: map
       REAL(KIND=dp), INTENT(IN)                          :: budget_GB
 
@@ -145,8 +142,7 @@ CONTAINS
       INTEGER                                            :: first_group_l, first_l, handle, i_T, &
                                                             last_group_l, last_l
       REAL(KIND=dp)                                      :: start_time
-      REAL(KIND=dp), ALLOCATABLE                         :: charge(:), d_lP_group(:, :, :), &
-                                                            d_lP_rows(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE                         :: d_lP_group(:, :, :), d_lP_rows(:, :, :)
       TYPE(d_lP_fft_type)                                :: fft
       TYPE(mp_comm_type)                                 :: group_comm
       TYPE(radial_interpolation_type), ALLOCATABLE       :: ri_potentials(:)
@@ -163,11 +159,9 @@ CONTAINS
 
       CALL lattice_transform_of_ao_at_r_l(ri_rs_kp, fft, first_group_l, last_group_l)
 
-      ! d_lP(q) = w Σ_g ρ_lg(q) V_gP(q),   Q_l = w Σ_g ρ_lg(0)
-      ALLOCATE (charge(ri_rs_kp%ri_rs%n_grid_points), SOURCE=0.0_dp)
+      ! d_lP(q) = w Σ_g ρ_lg(q) V_gP(q)
       CALL integrate_d_lP_q(ri_rs_kp, fft, ri_potentials, first_group_l, last_group_l, &
-                            group_comm, start_time, d_lP_group, charge(first_group_l:last_group_l))
-      charge(fft%l_of_row) = charge(first_group_l:last_group_l)
+                            group_comm, start_time, d_lP_group)
       DEALLOCATE (fft%X, ri_potentials)
 
       ! d_lP(T) = 1/N_q Σ_q exp(-iq·T) exp(iq·W_l) d_lP(q)
@@ -180,9 +174,6 @@ CONTAINS
                                      last_l - first_l + 1, d_lP_rows)
       DEALLOCATE (d_lP_group)
       CALL group_comm%free()
-      CALL ri_rs_kp%ri_rs%para_env%sum(charge)
-      ALLOCATE (charge_lq(ri_rs_kp%ri_rs%n_grid_points, 1))
-      charge_lq(:, 1) = CMPLX(charge, 0.0_dp, dp)
 
       IF (ALLOCATED(map%cells)) THEN
          CALL MOVE_ALLOC(d_lP_rows, d_lP_R)
@@ -992,7 +983,7 @@ CONTAINS
    END SUBROUTINE lattice_transform_of_ao
 
 ! **************************************************************************************************
-!> \brief d_lP(q) = w Σ_g ρ_lg(q) V_gP(q) and Q_l = w Σ_g ρ_lg(0) of the points r_g of this rank.
+!> \brief d_lP(q) = w Σ_g ρ_lg(q) V_gP(q) of the points r_g of this rank.
 !> \param ri_rs_kp RI-RS k-point data
 !> \param fft integration points, translations and q points
 !> \param ri_potentials radial tables of V_P
@@ -1002,10 +993,9 @@ CONTAINS
 !> \param start_time start of the calculation of d_lP for the progress lines
 !> \param d_lP d_lP(q) of one of each pair q, -q, indexed (l, P, q): the real part at slot_of_q and
 !>        the imaginary part at slot_of_minus_q; for q = -q only the real part, which is all of d_lP(q)
-!> \param charge Q_l of the rows l of the group
 ! **************************************************************************************************
    SUBROUTINE integrate_d_lP_q(ri_rs_kp, fft, ri_potentials, first_group_l, last_group_l, &
-                               group_comm, start_time, d_lP, charge)
+                               group_comm, start_time, d_lP)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
       TYPE(radial_interpolation_type), INTENT(IN)        :: ri_potentials(:)
@@ -1013,7 +1003,6 @@ CONTAINS
       TYPE(mp_comm_type), INTENT(IN)                     :: group_comm
       REAL(KIND=dp), INTENT(IN)                          :: start_time
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: d_lP(:, :, :)
-      REAL(KIND=dp), INTENT(INOUT)                       :: charge(:)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'integrate_d_lP_q'
 
@@ -1028,7 +1017,7 @@ CONTAINS
       next_progress = 1
 
       !$OMP PARALLEL DEFAULT(NONE) SHARED(ri_rs_kp, fft, ri_potentials, first_group_l, batch, &
-      !$OMP        charge, group_comm, d_lP, next_progress, start_time) &
+      !$OMP        group_comm, d_lP, next_progress, start_time) &
       !$OMP PRIVATE(arrays, block, i_batch, i_P)
       !$OMP DO SCHEDULE(STATIC)
       DO i_P = 1, ri_rs_kp%n_RI
@@ -1041,8 +1030,7 @@ CONTAINS
          ! Every thread adds to the rows l of its blocks
          !$OMP DO SCHEDULE(DYNAMIC)
          DO block = 1, fft%n_blocks
-            CALL add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, batch, arrays, block, first_group_l, &
-                                             d_lP, charge)
+            CALL add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, batch, arrays, block, first_group_l, d_lP)
          END DO
          !$OMP END DO
          CALL write_progress_of_batches(ri_rs_kp, fft, group_comm, 'd_lP integration batch done', &
@@ -1167,19 +1155,16 @@ CONTAINS
 !> \param batch functions at the points r_g of the batch
 !> \param arrays work arrays of the thread
 !> \param block number of the block
-!> \param first_group_l first row l of d_lP and charge
+!> \param first_group_l first row l of d_lP
 !> \param d_lP d_lP(q), see integrate_d_lP_q
-!> \param charge Q_l
 ! **************************************************************************************************
-   SUBROUTINE add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, batch, arrays, block, first_group_l, d_lP, &
-                                          charge)
+   SUBROUTINE add_block_of_rows_to_d_lP_q(ri_rs_kp, fft, batch, arrays, block, first_group_l, d_lP)
       TYPE(ri_rs_kp_type), POINTER                       :: ri_rs_kp
       TYPE(d_lP_fft_type), INTENT(IN)                    :: fft
       TYPE(d_lP_batch_type), INTENT(IN)                  :: batch
       TYPE(d_lP_block_type), INTENT(INOUT)               :: arrays
       INTEGER, INTENT(IN)                                :: block, first_group_l
       REAL(KIND=dp), CONTIGUOUS, INTENT(INOUT)           :: d_lP(first_group_l:, :, :)
-      REAL(KIND=dp), INTENT(INOUT)                       :: charge(first_group_l:)
 
       COMPLEX(KIND=dp), ALLOCATABLE                      :: d_lP_block(:, :)
       COMPLEX(KIND=dp), CONTIGUOUS, POINTER              :: rho_q(:, :, :)
@@ -1198,10 +1183,6 @@ CONTAINS
       rho_q(1:n_rows, 1:n_points, 1:fft%n_stored) => arrays%rho_q
       CALL transform_f_l_squared_to_q(fft, batch%signed_slots(:, :, fft%nearest_atom(first_l)), &
                                       n_rows, n_points, f, rho_q)
-      ! q = 0 is the first point of the mesh or, for a shifted mesh, stored behind the mesh
-      slot = MERGE(fft%n_stored, 1, fft%n_stored > fft%n_mesh_points)
-      charge(first_l:last_l) = charge(first_l:last_l) + &
-                               fft%points%weight*SUM(REAL(rho_q(:, :, slot), dp), DIM=2)
       ! d_lP(q) = w Σ_g ρ_lg(q) V_gP(q)
       DO i_q = 1, fft%n_q - fft%n_real_q
          slot = fft%slot_of_q(i_q)

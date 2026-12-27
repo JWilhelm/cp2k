@@ -382,7 +382,7 @@ CONTAINS
          END DO
 
          CALL one_centre_exchange_and_multipoles(steep_env, atom_positions, is_steep, &
-                                                 first_function_of_atom, &
+                                                 first_function_of_atom, valence_functions, &
                                                  own_coeff(:, :, :, ispin), coeff_occ, &
                                                  ch_function, ch_comp, sigma_terms(:, :, 1), &
                                                  matrices, multipole_occ, multipole_own, &
