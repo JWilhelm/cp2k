@@ -2424,7 +2424,7 @@ CONTAINS
       TYPE(section_type), POINTER                        :: section
 
       TYPE(keyword_type), POINTER                        :: keyword
-      TYPE(section_type), POINTER                        :: subsection
+      TYPE(section_type), POINTER                        :: print_key, subsection
 
       CPASSERT(.NOT. ASSOCIATED(section))
       CALL section_create(section, __LOCATION__, name="BANDSTRUCTURE", &
@@ -2462,6 +2462,26 @@ CONTAINS
       CALL section_release(subsection)
 
       CALL create_floquet_section(subsection)
+      CALL section_add_subsection(section, subsection)
+      CALL section_release(subsection)
+
+      CALL section_create(subsection, __LOCATION__, name="PRINT", &
+                          description="Names of the files with the results of this section.", &
+                          n_keywords=0, n_subsections=1, repeats=.FALSE.)
+      NULLIFY (print_key)
+      CALL cp_print_key_section_create(print_key, __LOCATION__, "RESULT_FILES", &
+                                       description="FILENAME sets the beginning of the names of all result "// &
+                                       "files, such as the band structure and the density of states. By "// &
+                                       "default, it is the project name: "// &
+                                       "`<project>-bandstructure_SCF_and_G0W0`. `FILENAME run1` gives "// &
+                                       "`<project>-run1-bandstructure_SCF_and_G0W0`, and `FILENAME ./run1` "// &
+                                       "gives `run1-bandstructure_SCF_and_G0W0`. A folder in FILENAME must "// &
+                                       "exist. A complete file name (`=name`) is not possible because several "// &
+                                       "files are written. This section only sets the names: the files are "// &
+                                       "always written, OFF is not possible and EACH has no effect.", &
+                                       filename="", print_level=silent_print_level, common_iter_levels=3)
+      CALL section_add_subsection(subsection, print_key)
+      CALL section_release(print_key)
       CALL section_add_subsection(section, subsection)
       CALL section_release(subsection)
 
@@ -2592,7 +2612,7 @@ CONTAINS
                           description="Method for the analytic continuation of the self-energy Σ(iω) "// &
                           "to real frequencies. NEVANLINNA only uses functions with a positive spectral "// &
                           "function on the real-frequency axis. It comes with an error estimate for the "// &
-                          "analytic continuation: in the file bandstructure_SCF_and_G0W0, GW levels with "// &
+                          "analytic continuation: in the file `<project>-bandstructure_SCF_and_G0W0`, GW levels with "// &
                           "unstable analytic continuation are marked with *, and GW levels with multiple "// &
                           "solutions of the quasiparticle equation are marked with m. PADE fits a Padé "// &
                           "approximant to Σ(iω) below FREQ_MAX_FIT. GW with k-points at the "// &
@@ -2627,7 +2647,7 @@ CONTAINS
                           "$H^\text{QP}_{mn} = \varepsilon_n^\text{DFT}\delta_{mn} + \Sigma^\text{x}_{mn} - "// &
                           "v^\text{xc}_{mn} + \Sigma^\text{c}_{mn}$ is built in the Kohn-Sham MO basis; its "// &
                           "occupied-virtual blocks are set to zero. The quasiparticle energies are written to "// &
-                          "the file Quasiparticle_energies_singlepole. Available in the tensor-based "// &
+                          "the file `<project>-Quasiparticle_energies_singlepole`. Available in the tensor-based "// &
                           "Gamma-point code and, with the RI_RS section, in the RI-RS code for molecules "// &
                           "and for periodic Gamma-only cells (PERIODIC X, Y, Z, XY, XZ, YZ or XYZ, no k-points in "// &
                           "the SCF; Gamma-point W). Static COHSEX is evaluated at the Gamma-point only: "// &
@@ -2842,7 +2862,7 @@ CONTAINS
       CALL keyword_create(keyword, __LOCATION__, name="PRINT_SPIN_TEXTURE", &
                           description="Compute the spin expectation values <S_x>, <S_y>, <S_z> "// &
                           "(units of hbar/2) of the SOC spinor states at every band-structure "// &
-                          "k-point and write them to the file spin_texture_SOC. With "// &
+                          "k-point and write them to the file `<project>-spin_texture_SOC`. With "// &
                           "SOC_DIAG_OCC/VIRT, only the states inside the SOC window are printed.", &
                           usage="PRINT_SPIN_TEXTURE", &
                           default_l_val=.FALSE., lone_keyword_l_val=.TRUE.)
@@ -3203,14 +3223,16 @@ CONTAINS
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="FLOQUET_DOS_FILE_NAME", &
-                          description="File name used for the Floquet spectral function.", &
+                          description="File name used for the Floquet spectral function. "// &
+                          "By default, the name begins as set in PRINT%RESULT_FILES.", &
                           usage="FLOQUET_DOS_FILE_NAME FLOQUET_DOS", &
                           default_lc_val="FLOQUET_DOS")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
       CALL keyword_create(keyword, __LOCATION__, name="QUASI_ENERGIES_FILE_NAME", &
-                          description="File name used for the Floquet quasi-energies.", &
+                          description="File name used for the Floquet quasi-energies. "// &
+                          "By default, the name begins as set in PRINT%RESULT_FILES.", &
                           usage="QUASI_ENERGIES_FILE_NAME QUASI_ENERGIES", &
                           default_lc_val="QUASI_ENERGIES")
       CALL section_add_keyword(section, keyword)
@@ -3218,7 +3240,7 @@ CONTAINS
 
       CALL keyword_create(keyword, __LOCATION__, name="FLOQUET_BS_FILE_NAME", &
                           description="File name used for the Floquet m=0 (central-sector) "// &
-                          "band structure.", &
+                          "band structure. By default, the name begins as set in PRINT%RESULT_FILES.", &
                           usage="FLOQUET_BS_FILE_NAME FLOQUET_BANDSTRUCTURE", &
                           default_lc_val="FLOQUET_BANDSTRUCTURE")
       CALL section_add_keyword(section, keyword)

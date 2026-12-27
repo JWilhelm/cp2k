@@ -1233,6 +1233,12 @@ class   = 'GenericMatcher'
 pattern = 'G0W0 direct band gap'
 column  = 6
 
+# G0W0+SOC energy of the spinor band 8 at the last k-point, from the file with the band structure
+[G0W0_SOC_band_8]
+class   = 'GenericMatcher'
+pattern = '       8 (occ)'
+column  = 5
+
 [E_G0W0_indirect_gap]
 class   = 'GenericMatcher'
 pattern = 'G0W0 indirect band gap'

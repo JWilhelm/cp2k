@@ -54,6 +54,11 @@
           &END GRID_OPTIMIZATION
         &END RI_RS
       &END GW
+      &PRINT
+        &RESULT_FILES
+          FILENAME ./H2Se
+        &END RESULT_FILES
+      &END PRINT
       &SOC
       &END SOC
     &END BANDSTRUCTURE

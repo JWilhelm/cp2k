@@ -99,7 +99,7 @@
 "25_RIRS_G0W0_PBE_LiH_all_electron_frozen_core.inp"   = [
   {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.9},
   {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.907},
-  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.043}
+  {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "periodic-lih-ae-frozen-core-gw-bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.043}
 ]
 
 # Closed-shell H2Se on a 3x3x3 mesh. The thirteen pairs of opposite k-points share scalar
@@ -107,7 +107,8 @@
 "26_RIRS_G0W0_PBE_periodic_H2Se_SOC.inp"                    = [
   {matcher = "E_SCF_SOC_gap", tol = 5e-04, ref = 8.241},
   {matcher = "E_G0W0_direct_gap", tol = 5e-04, ref = 17.157},
-  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.152}
+  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.152},
+  {matcher = "G0W0_SOC_band_8", file = "H2Se-bandstructure_SCF_and_G0W0_plus_SOC", tol = 5e-03, ref = -6.205}
 ]
 # 2D mesh of one point: V(q = 0) of the slab with all its eigenvalues, Γ-point model without neighbours
 "27_RIRS_G0W0_PBE_2D_AUTO_RI_H2_k1.inp"                     = [

@@ -60,8 +60,12 @@ MODULE post_scf_bandstructure_utils
                                               cp_fm_to_fm,&
                                               cp_fm_type,&
                                               cp_fm_vectorsnorm
-   USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit,&
+   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
+                                              cp_logger_get_default_io_unit,&
+                                              cp_logger_type,&
                                               cp_to_string
+   USE cp_output_handling,              ONLY: cp_print_key_generate_filename,&
+                                              cp_printkey_is_on
    USE cp_parser_methods,               ONLY: read_float_object
    USE cryssym,                         ONLY: full_grid_gen
    USE dft_plus_u,                      ONLY: plus_u_kp_apply,&
@@ -76,7 +80,8 @@ MODULE post_scf_bandstructure_utils
                                               section_vals_get_subs_vals,&
                                               section_vals_type,&
                                               section_vals_val_get
-   USE kinds,                           ONLY: default_string_length,&
+   USE kinds,                           ONLY: default_path_length,&
+                                              default_string_length,&
                                               dp,&
                                               max_line_length
    USE kpoint_k_r_trafo_simple,         ONLY: fm_gamma_to_kp
@@ -282,18 +287,20 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_bandstructure_input_parameters'
 
+      CHARACTER(LEN=default_path_length)                 :: filename
       CHARACTER(LEN=default_string_length)               :: ustr
       CHARACTER(LEN=default_string_length), &
          DIMENSION(:), POINTER                           :: string_ptr
       CHARACTER(LEN=max_line_length)                     :: error_msg
       INTEGER                                            :: handle, i, ikp, natom
       INTEGER, DIMENSION(:), POINTER                     :: st_atoms_ptr
-      LOGICAL                                            :: do_evgw0, st_atoms_explicit
+      LOGICAL                                            :: do_evgw0, name_given, st_atoms_explicit
       REAL(KIND=dp), DIMENSION(3)                        :: kpptr
       REAL(KIND=dp), DIMENSION(3, 3)                     :: cart_hmat
       TYPE(cell_type), POINTER                           :: cell
+      TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(section_vals_type), POINTER                   :: dos_pdos_sec, floquet_sec, gw_sec, &
-                                                            kp_bs_sec, ldos_sec, soc_sec
+                                                            kp_bs_sec, ldos_sec, print_key, soc_sec
 
       CALL timeset(routineN, handle)
       NULLIFY (cell)
@@ -385,9 +392,36 @@ CONTAINS
       CALL section_vals_val_get(floquet_sec, "BROADENING", r_val=bs_env%broadening_floquet)
       CALL section_vals_val_get(floquet_sec, "MEM_FILL_FRACTION", r_val=bs_env%floquet_mem_fill_fraction)
       CALL section_vals_val_get(floquet_sec, "TEMPERATURE", r_val=bs_env%floquet_temperature)
-      CALL section_vals_val_get(floquet_sec, "FLOQUET_DOS_FILE_NAME", c_val=bs_env%floquet_dos_file)
-      CALL section_vals_val_get(floquet_sec, "QUASI_ENERGIES_FILE_NAME", c_val=bs_env%floquet_qe_file)
-      CALL section_vals_val_get(floquet_sec, "FLOQUET_BS_FILE_NAME", c_val=bs_env%floquet_bs_file)
+
+      ! beginning of the names of all result files, by default the project name
+      logger => cp_get_default_logger()
+      print_key => section_vals_get_subs_vals(bs_sec, "PRINT%RESULT_FILES")
+      CALL section_vals_val_get(print_key, "FILENAME", c_val=filename)
+      IF (filename(1:1) == "=" .OR. filename == "__STD_OUT__") THEN
+         CALL cp_abort(__LOCATION__, &
+                       "RESULT_FILES%FILENAME: =name and __STD_OUT__ are not possible "// &
+                       "because several files are written")
+      END IF
+      IF (.NOT. cp_printkey_is_on(logger%iter_info, print_key)) THEN
+         CPABORT("RESULT_FILES cannot be switched off")
+      END IF
+      bs_env%result_file_prefix = cp_print_key_generate_filename(logger, print_key, extension="-", &
+                                                                 my_local=.FALSE.)
+      ! a Floquet file whose name is given in the input keeps this name
+      CALL section_vals_val_get(floquet_sec, "FLOQUET_DOS_FILE_NAME", c_val=bs_env%floquet_dos_file, &
+                                explicit=name_given)
+      IF (.NOT. name_given) bs_env%floquet_dos_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_dos_file
+      CALL section_vals_val_get(floquet_sec, "QUASI_ENERGIES_FILE_NAME", c_val=bs_env%floquet_qe_file, &
+                                explicit=name_given)
+      IF (.NOT. name_given) bs_env%floquet_qe_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_qe_file
+      CALL section_vals_val_get(floquet_sec, "FLOQUET_BS_FILE_NAME", c_val=bs_env%floquet_bs_file, &
+                                explicit=name_given)
+      IF (.NOT. name_given) bs_env%floquet_bs_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_bs_file
+      ! the RI-RS RPA writes no result files
+      IF (bs_env%unit_nr > 0 .AND. .NOT. bs_env%do_ri_rs_rpa) THEN
+         WRITE (bs_env%unit_nr, "(T2,2A)") "The names of the result files begin with: ", &
+            TRIM(bs_env%result_file_prefix)
+      END IF
 
       ! read special points for band structure
       ALLOCATE (bs_env%xkp_special(3, bs_env%input_kp_bs_n_sp_pts))
@@ -1955,9 +1989,7 @@ CONTAINS
             CALL SOC_ev(bs_env, ikp, bs_env%eigenval_scf, scf_window, soc_mo, E_min, DOS_scf_SOC, PDOS_scf_SOC, &
                         band_edges_scf_SOC, eigenval_spinor, cfm_mos_ikp, cfm_spinor_wf_ikp)
             eigenval_spinor_all_scf(:, ikp, 1) = eigenval_spinor
-            IF (.NOT. bs_env%do_gw .AND. print_ikp) THEN
-               CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env)
-            ELSE IF (bs_env%do_gw .AND. print_ikp) THEN
+            IF (print_ikp) THEN
                CALL write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env, &
                                           file_name='bandstructure_DFT_plus_SOC')
             END IF
@@ -2235,7 +2267,7 @@ CONTAINS
 
       CHARACTER(LEN=18)                                  :: print_format
       CHARACTER(LEN=4)                                   :: print_format_1, print_format_2
-      CHARACTER(LEN=default_string_length)               :: fname
+      CHARACTER(LEN=default_path_length)                 :: fname
       INTEGER                                            :: handle, i_E, i_x, i_x_end, i_x_start, &
                                                             i_y, i_y_end, i_y_start, iunit, n_E, &
                                                             n_x, n_y
@@ -2266,9 +2298,9 @@ CONTAINS
                CALL get_print_format(coord(1), print_format_1)
                CALL get_print_format(coord(2), print_format_2)
 
-               print_format = "(3A,"//print_format_1//",A,"//print_format_2//",A)"
+               print_format = "(4A,"//print_format_1//",A,"//print_format_2//",A)"
 
-               WRITE (fname, print_format) "LDOS_", scf_gw_soc, &
+               WRITE (fname, print_format) TRIM(bs_env%result_file_prefix), "LDOS_", scf_gw_soc, &
                   "_at_x_", coord(1)*angstrom, '_A_and_y_', coord(2)*angstrom, '_A'
 
                CALL open_file(TRIM(fname), unit_number=iunit, file_status="REPLACE", &
@@ -2967,6 +2999,7 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
 
       CHARACTER(LEN=3)                                   :: occ_vir
+      CHARACTER(LEN=default_path_length)                 :: fname
       INTEGER                                            :: i_mo, ikp_for_file, iunit
 
       IF (.NOT. bs_env%para_env%is_source()) RETURN
@@ -2974,11 +3007,12 @@ CONTAINS
 
       ikp_for_file = ikp
       IF (bs_env%nkp_only_bs > 0) ikp_for_file = ikp - bs_env%nkp_only_DOS
+      fname = TRIM(bs_env%result_file_prefix)//"bandstructure_DFT"
       IF (ikp_for_file == 1 .AND. ispin == 1) THEN
-         CALL open_file('bandstructure_DFT', unit_number=iunit, file_status='REPLACE', &
+         CALL open_file(TRIM(fname), unit_number=iunit, file_status='REPLACE', &
                         file_action='WRITE')
       ELSE
-         CALL open_file('bandstructure_DFT', unit_number=iunit, file_status='OLD', &
+         CALL open_file(TRIM(fname), unit_number=iunit, file_status='OLD', &
                         file_action='WRITE', file_position='APPEND')
       END IF
 
@@ -3020,7 +3054,8 @@ CONTAINS
 
       CHARACTER(LEN=3)                                   :: occ_vir
       CHARACTER(LEN=40)                                  :: gw_soc_column
-      CHARACTER(LEN=default_string_length)               :: fname, gw_label
+      CHARACTER(LEN=default_path_length)                 :: fname
+      CHARACTER(LEN=default_string_length)               :: gw_label
       INTEGER                                            :: handle, i_mo, iunit, n_occ_spinor
 
       CALL timeset(routineN, handle)
@@ -3029,6 +3064,7 @@ CONTAINS
 
       fname = "bandstructure_SCF_and_G0W0_plus_SOC"
       IF (PRESENT(file_name)) fname = file_name
+      fname = TRIM(bs_env%result_file_prefix)//fname
 
       IF (bs_env%para_env%is_source()) THEN
 
@@ -3210,7 +3246,8 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'write_dos_pdos'
 
       CHARACTER(LEN=3), DIMENSION(100)                   :: elements
-      CHARACTER(LEN=default_string_length)               :: atom_name, fname, output_string
+      CHARACTER(LEN=default_path_length)                 :: fname
+      CHARACTER(LEN=default_string_length)               :: atom_name, output_string
       INTEGER                                            :: handle, i_E, i_kind, iatom, iunit, n_A, &
                                                             n_E, nkind
       REAL(KIND=dp)                                      :: energy
@@ -3218,7 +3255,7 @@ CONTAINS
 
       CALL timeset(routineN, handle)
 
-      WRITE (fname, "(3A)") "DOS_PDOS_", scf_gw_soc, ".out"
+      fname = TRIM(bs_env%result_file_prefix)//"DOS_PDOS_"//scf_gw_soc//".out"
 
       n_E = SIZE(PDOS, 1)
       nkind = SIZE(PDOS, 2)
@@ -3674,7 +3711,8 @@ CONTAINS
                   ", whereas the "//TRIM(gw_label)//" valence band maximum ("// &
                   TRIM(gw_label)//" HOMO) is "//TRIM(level_gw)//". The SCF and "// &
                   TRIM(gw_label)//" band edges printed below therefore belong to different "// &
-                  "orbitals; see the eigenvalues in the file bandstructure_SCF_and_G0W0."
+                  "orbitals; see the eigenvalues in the file "// &
+                  TRIM(bs_env%result_file_prefix)//"bandstructure_SCF_and_G0W0."
             CPWARN(TRIM(msg))
 
          END IF
@@ -3696,7 +3734,8 @@ CONTAINS
                   ", whereas the "//TRIM(gw_label)//" conduction band minimum ("// &
                   TRIM(gw_label)//" LUMO) is "//TRIM(level_gw)//". The SCF and "// &
                   TRIM(gw_label)//" band edges printed below therefore belong to different "// &
-                  "orbitals; see the eigenvalues in the file bandstructure_SCF_and_G0W0."
+                  "orbitals; see the eigenvalues in the file "// &
+                  TRIM(bs_env%result_file_prefix)//"bandstructure_SCF_and_G0W0."
             CPWARN(TRIM(msg))
 
          END IF
@@ -3861,7 +3900,8 @@ CONTAINS
    END FUNCTION gw_flavour_label
 
 ! **************************************************************************************************
-!> \brief Spin texture of the SOC spinor states at one k-point, appended to file spin_texture_SOC.
+!> \brief Spin texture of the SOC spinor states at one k-point, appended to the file
+!>        <project>-spin_texture_SOC.
 !>        W = spinor eigenvectors in the AO basis (rows 1..n_ao: spin up), S = AO overlap,
 !>        O_1 = 1 x S, O_2 = sigma_x x S, O_3 = sigma_y x S, O_4 = sigma_z x S.
 !>        full spin   <S_a>_n   = <n|O_a|n> / <n|O_1|n>                    (units of hbar/2)
@@ -3895,6 +3935,7 @@ CONTAINS
       REAL(KIND=dp), PARAMETER                           :: degen_tol = 1.0E-5_dp
 
       CHARACTER(LEN=3)                                   :: occ_vir
+      CHARACTER(LEN=default_path_length)                 :: fname
       COMPLEX(KIND=dp)                                   :: w_conj, wx, wx_shift
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:, :)     :: c_full, c_t1, c_t2, d_full, d_proj
       COMPLEX(KIND=dp), DIMENSION(2, 2)                  :: M, U, V
@@ -4073,11 +4114,12 @@ CONTAINS
          END DO
 
          ! 7. write
+         fname = TRIM(bs_env%result_file_prefix)//"spin_texture_SOC"
          IF (ikp_for_file == 1) THEN
-            CALL open_file("spin_texture_SOC", unit_number=iunit, file_status="REPLACE", &
+            CALL open_file(TRIM(fname), unit_number=iunit, file_status="REPLACE", &
                            file_action="WRITE")
          ELSE
-            CALL open_file("spin_texture_SOC", unit_number=iunit, file_status="OLD", &
+            CALL open_file(TRIM(fname), unit_number=iunit, file_status="OLD", &
                            file_action="WRITE", file_position="APPEND")
          END IF
          WRITE (iunit, "(A)") " "

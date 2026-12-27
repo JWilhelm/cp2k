@@ -21,7 +21,8 @@ MODULE floquet_utils
    USE floquet_types,                   ONLY: floquet_active_band_count,&
                                               floquet_env_type
    USE input_constants,                 ONLY: tensor_kp
-   USE kinds,                           ONLY: default_string_length,&
+   USE kinds,                           ONLY: default_path_length,&
+                                              default_string_length,&
                                               dp,&
                                               int_8
    USE machine,                         ONLY: m_memory_details
@@ -719,17 +720,17 @@ CONTAINS
          WRITE (unit_nr, '(T2,A)') &
             "reduce to the equilibrium bands at zero field and are stored, with their"
          WRITE (unit_nr, '(T2,A)') &
-            " weights, in FLOQUET_BANDSTRUCTURE.bs"
+            " weights, in "//TRIM(bs_env%floquet_bs_file)//".bs"
          WRITE (unit_nr, '(A)') ""
          WRITE (unit_nr, '(T2,A)') &
             "Folding those bands into the first Floquet Brillouin zone, relative to the VBM,"
          WRITE (unit_nr, '(T2,A)') &
-            "gives the quasi-energies stored in QUASI_ENERGIES.bs"
+            "gives the quasi-energies stored in "//TRIM(bs_env%floquet_qe_file)//".bs"
          WRITE (unit_nr, '(A)') ""
          WRITE (unit_nr, '(T2,A)') &
             "The k-resolved density of states is obtained by computing the trace of"
          WRITE (unit_nr, '(T2,A)') &
-            "the retarded Green's function and stored in FLOQUET_DOS.out"
+            "the retarded Green's function and stored in "//TRIM(bs_env%floquet_dos_file)//".out"
          WRITE (unit_nr, '(T2,A)') &
             "DOS(ω,k) = -1/π*Im[Tr_KS(G^R(ω,k))]"
          WRITE (unit_nr, '(A)') ""
@@ -751,7 +752,7 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'write_floquet_results'
 
-      CHARACTER(LEN=default_string_length)               :: fname
+      CHARACTER(LEN=default_path_length)                 :: fname
       INTEGER                                            :: bunit, handle, i, i_E, ikp_for_file, &
                                                             ispin, n_E, n_mo, n_spin, nkp_only_bs, &
                                                             nkp_start, qunit, wunit
