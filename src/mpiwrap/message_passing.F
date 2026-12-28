@@ -676,6 +676,7 @@ MODULE message_passing
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: lock_all => mp_win_lock_all
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: unlock_all => mp_win_unlock_all
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: flush_all => mp_win_flush_all
+      PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: fetch_add => mp_win_fetch_add
    END TYPE
 
    TYPE mp_file_type
@@ -4933,6 +4934,41 @@ CONTAINS
 #endif
          CALL mp_timestop(handle)
       END SUBROUTINE mp_win_flush_all
+
+! **************************************************************************************************
+!> \brief Atomically add to the first element of an integer window and return its previous value.
+!> \param win window in a passive-target access epoch
+!> \param increment value to add
+!> \param previous value before the addition
+!> \param rank owner of the element
+! **************************************************************************************************
+      SUBROUTINE mp_win_fetch_add(win, increment, previous, rank)
+         CLASS(mp_win_type), INTENT(IN)                     :: win
+         INTEGER(int_8), INTENT(IN)                         :: increment
+         INTEGER(int_8), INTENT(OUT)                        :: previous
+         INTEGER, INTENT(IN)                                :: rank
+
+#if defined(__parallel)
+         CHARACTER(LEN=*), PARAMETER :: routineN = 'mp_win_fetch_add'
+
+         INTEGER                                            :: handle, ierr
+
+         CALL mp_timeset(routineN, handle)
+         CALL mpi_fetch_and_op(increment, previous, MPI_INTEGER8, rank, 0_MPI_ADDRESS_KIND, &
+                               MPI_SUM, win%handle, ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_fetch_and_op @ "//routineN)
+         CALL mpi_win_flush(rank, win%handle, ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_win_flush @ "//routineN)
+         CALL add_perf(perf_id=29, count=1, msg_size=int_8_size)
+         CALL mp_timestop(handle)
+#else
+         MARK_USED(win)
+         MARK_USED(increment)
+         MARK_USED(rank)
+         previous = 0_int_8
+         CPABORT("mp_win_fetch_add requires MPI")
+#endif
+      END SUBROUTINE mp_win_fetch_add
 
 ! **************************************************************************************************
 !> \brief Window lock
