@@ -509,15 +509,17 @@ CONTAINS
       INTEGER, INTENT(OUT)                               :: lmax
       REAL(KIND=dp), DIMENSION(0:9), INTENT(OUT)         :: zmin, zmax, zeff
 
-      INTEGER                                            :: i, ipgf, iset, ishell, j, l, nset
+      INTEGER                                            :: i, ipgf, iset, ishell, j, l, norm_type, &
+                                                            nset
       INTEGER, DIMENSION(:), POINTER                     :: lm, npgf, nshell
       INTEGER, DIMENSION(:, :), POINTER                  :: lshell
-      REAL(KIND=dp)                                      :: aeff, gcca, gccb, kval, rexp, rint, rno, &
-                                                            zeta
+      REAL(KIND=dp)                                      :: aeff, expzet, gcca, gccb, kval, rexp, &
+                                                            rint, rno, zeta
       REAL(KIND=dp), DIMENSION(:, :), POINTER            :: zet
       REAL(KIND=dp), DIMENSION(:, :, :), POINTER         :: gcc
 
       CALL get_gto_basis_set(gto_basis_set=basis_set, &
+                             norm_type=norm_type, &
                              nset=nset, &
                              nshell=nshell, &
                              npgf=npgf, &
@@ -547,13 +549,17 @@ CONTAINS
          DO ishell = 1, nshell(iset)
             l = lshell(ishell, iset)
             kval = fac(l + 1)**2*2._dp**(2*l + 1)/fac(2*l + 2)
+            ! norm_type < 0: init_orb_basis_set has not been called yet, gcc does not contain the norm of the
+            ! primitive Gaussians, which is proportional to zet**((2*l+3)/4), see normalise_gcc_orb
+            expzet = 0.0_dp
+            IF (norm_type < 0) expzet = 0.25_dp*REAL(2*l + 3, KIND=dp)
             rexp = 0.0_dp
             rno = 0.0_dp
             DO i = 1, npgf(iset)
-               gcca = gcc(i, ishell, iset)
+               gcca = gcc(i, ishell, iset)*zet(i, iset)**expzet
                DO j = 1, npgf(iset)
                   zeta = zet(i, iset) + zet(j, iset)
-                  gccb = gcc(j, ishell, iset)
+                  gccb = gcc(j, ishell, iset)*zet(j, iset)**expzet
                   rint = 0.5_dp*fac(l + 1)/zeta**(l + 2)
                   rexp = rexp + gcca*gccb*rint
                   rint = rootpi*0.5_dp**(l + 2)*dfac(2*l + 1)/zeta**(l + 1.5_dp)
