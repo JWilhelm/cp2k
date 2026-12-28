@@ -60,12 +60,9 @@ MODULE post_scf_bandstructure_utils
                                               cp_fm_to_fm,&
                                               cp_fm_type,&
                                               cp_fm_vectorsnorm
-   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
-                                              cp_logger_get_default_io_unit,&
-                                              cp_logger_type,&
+   USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit,&
+                                              cp_logger_get_project_name,&
                                               cp_to_string
-   USE cp_output_handling,              ONLY: cp_print_key_generate_filename,&
-                                              cp_printkey_is_on
    USE cp_parser_methods,               ONLY: read_float_object
    USE cryssym,                         ONLY: full_grid_gen
    USE dft_plus_u,                      ONLY: plus_u_kp_apply,&
@@ -287,20 +284,18 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'read_bandstructure_input_parameters'
 
-      CHARACTER(LEN=default_path_length)                 :: filename
       CHARACTER(LEN=default_string_length)               :: ustr
       CHARACTER(LEN=default_string_length), &
          DIMENSION(:), POINTER                           :: string_ptr
       CHARACTER(LEN=max_line_length)                     :: error_msg
       INTEGER                                            :: handle, i, ikp, natom
       INTEGER, DIMENSION(:), POINTER                     :: st_atoms_ptr
-      LOGICAL                                            :: do_evgw0, name_given, st_atoms_explicit
+      LOGICAL                                            :: do_evgw0, st_atoms_explicit
       REAL(KIND=dp), DIMENSION(3)                        :: kpptr
       REAL(KIND=dp), DIMENSION(3, 3)                     :: cart_hmat
       TYPE(cell_type), POINTER                           :: cell
-      TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(section_vals_type), POINTER                   :: dos_pdos_sec, floquet_sec, gw_sec, &
-                                                            kp_bs_sec, ldos_sec, print_key, soc_sec
+                                                            kp_bs_sec, ldos_sec, soc_sec
 
       CALL timeset(routineN, handle)
       NULLIFY (cell)
@@ -393,35 +388,8 @@ CONTAINS
       CALL section_vals_val_get(floquet_sec, "MEM_FILL_FRACTION", r_val=bs_env%floquet_mem_fill_fraction)
       CALL section_vals_val_get(floquet_sec, "TEMPERATURE", r_val=bs_env%floquet_temperature)
 
-      ! beginning of the names of all result files, by default the project name
-      logger => cp_get_default_logger()
-      print_key => section_vals_get_subs_vals(bs_sec, "PRINT%RESULT_FILES")
-      CALL section_vals_val_get(print_key, "FILENAME", c_val=filename)
-      IF (filename(1:1) == "=" .OR. filename == "__STD_OUT__") THEN
-         CALL cp_abort(__LOCATION__, &
-                       "RESULT_FILES%FILENAME: =name and __STD_OUT__ are not possible "// &
-                       "because several files are written")
-      END IF
-      IF (.NOT. cp_printkey_is_on(logger%iter_info, print_key)) THEN
-         CPABORT("RESULT_FILES cannot be switched off")
-      END IF
-      bs_env%result_file_prefix = cp_print_key_generate_filename(logger, print_key, extension="-", &
-                                                                 my_local=.FALSE.)
-      ! a Floquet file whose name is given in the input keeps this name
-      CALL section_vals_val_get(floquet_sec, "FLOQUET_DOS_FILE_NAME", c_val=bs_env%floquet_dos_file, &
-                                explicit=name_given)
-      IF (.NOT. name_given) bs_env%floquet_dos_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_dos_file
-      CALL section_vals_val_get(floquet_sec, "QUASI_ENERGIES_FILE_NAME", c_val=bs_env%floquet_qe_file, &
-                                explicit=name_given)
-      IF (.NOT. name_given) bs_env%floquet_qe_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_qe_file
-      CALL section_vals_val_get(floquet_sec, "FLOQUET_BS_FILE_NAME", c_val=bs_env%floquet_bs_file, &
-                                explicit=name_given)
-      IF (.NOT. name_given) bs_env%floquet_bs_file = TRIM(bs_env%result_file_prefix)//bs_env%floquet_bs_file
-      ! the RI-RS RPA writes no result files
-      IF (bs_env%unit_nr > 0 .AND. .NOT. bs_env%do_ri_rs_rpa) THEN
-         WRITE (bs_env%unit_nr, "(T2,2A)") "The names of the result files begin with: ", &
-            TRIM(bs_env%result_file_prefix)
-      END IF
+      ! the names of all result files begin with the project name
+      bs_env%project_name = cp_logger_get_project_name()
 
       ! read special points for band structure
       ALLOCATE (bs_env%xkp_special(3, bs_env%input_kp_bs_n_sp_pts))
@@ -2300,7 +2268,7 @@ CONTAINS
 
                print_format = "(4A,"//print_format_1//",A,"//print_format_2//",A)"
 
-               WRITE (fname, print_format) TRIM(bs_env%result_file_prefix), "LDOS_", scf_gw_soc, &
+               WRITE (fname, print_format) TRIM(bs_env%project_name), "-LDOS_", scf_gw_soc, &
                   "_at_x_", coord(1)*angstrom, '_A_and_y_', coord(2)*angstrom, '_A'
 
                CALL open_file(TRIM(fname), unit_number=iunit, file_status="REPLACE", &
@@ -3007,7 +2975,7 @@ CONTAINS
 
       ikp_for_file = ikp
       IF (bs_env%nkp_only_bs > 0) ikp_for_file = ikp - bs_env%nkp_only_DOS
-      fname = TRIM(bs_env%result_file_prefix)//"bandstructure_DFT"
+      fname = TRIM(bs_env%project_name)//"-bandstructure_DFT"
       IF (ikp_for_file == 1 .AND. ispin == 1) THEN
          CALL open_file(TRIM(fname), unit_number=iunit, file_status='REPLACE', &
                         file_action='WRITE')
@@ -3039,7 +3007,7 @@ CONTAINS
 !> \param ikp ...
 !> \param bs_env ...
 !> \param eigenval_spinor_GW ...
-!> \param file_name Optional destination for a separate spectrum.
+!> \param file_name name of the file without the project name, by default bandstructure_SCF_and_G0W0_plus_SOC
 ! **************************************************************************************************
    SUBROUTINE write_SOC_eigenvalues(eigenval_spinor, ikp_for_file, ikp, bs_env, &
                                     eigenval_spinor_GW, file_name)
@@ -3064,7 +3032,7 @@ CONTAINS
 
       fname = "bandstructure_SCF_and_G0W0_plus_SOC"
       IF (PRESENT(file_name)) fname = file_name
-      fname = TRIM(bs_env%result_file_prefix)//fname
+      fname = TRIM(bs_env%project_name)//"-"//fname
 
       IF (bs_env%para_env%is_source()) THEN
 
@@ -3255,7 +3223,7 @@ CONTAINS
 
       CALL timeset(routineN, handle)
 
-      fname = TRIM(bs_env%result_file_prefix)//"DOS_PDOS_"//scf_gw_soc//".out"
+      fname = TRIM(bs_env%project_name)//"-DOS_PDOS_"//scf_gw_soc//".out"
 
       n_E = SIZE(PDOS, 1)
       nkind = SIZE(PDOS, 2)
@@ -3712,7 +3680,7 @@ CONTAINS
                   TRIM(gw_label)//" HOMO) is "//TRIM(level_gw)//". The SCF and "// &
                   TRIM(gw_label)//" band edges printed below therefore belong to different "// &
                   "orbitals; see the eigenvalues in the file "// &
-                  TRIM(bs_env%result_file_prefix)//"bandstructure_SCF_and_G0W0."
+                  TRIM(bs_env%project_name)//"-bandstructure_SCF_and_G0W0."
             CPWARN(TRIM(msg))
 
          END IF
@@ -3735,7 +3703,7 @@ CONTAINS
                   TRIM(gw_label)//" LUMO) is "//TRIM(level_gw)//". The SCF and "// &
                   TRIM(gw_label)//" band edges printed below therefore belong to different "// &
                   "orbitals; see the eigenvalues in the file "// &
-                  TRIM(bs_env%result_file_prefix)//"bandstructure_SCF_and_G0W0."
+                  TRIM(bs_env%project_name)//"-bandstructure_SCF_and_G0W0."
             CPWARN(TRIM(msg))
 
          END IF
@@ -4114,7 +4082,7 @@ CONTAINS
          END DO
 
          ! 7. write
-         fname = TRIM(bs_env%result_file_prefix)//"spin_texture_SOC"
+         fname = TRIM(bs_env%project_name)//"-spin_texture_SOC"
          IF (ikp_for_file == 1) THEN
             CALL open_file(TRIM(fname), unit_number=iunit, file_status="REPLACE", &
                            file_action="WRITE")

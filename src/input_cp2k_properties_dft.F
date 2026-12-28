@@ -2424,7 +2424,7 @@ CONTAINS
       TYPE(section_type), POINTER                        :: section
 
       TYPE(keyword_type), POINTER                        :: keyword
-      TYPE(section_type), POINTER                        :: print_key, subsection
+      TYPE(section_type), POINTER                        :: subsection
 
       CPASSERT(.NOT. ASSOCIATED(section))
       CALL section_create(section, __LOCATION__, name="BANDSTRUCTURE", &
@@ -2462,26 +2462,6 @@ CONTAINS
       CALL section_release(subsection)
 
       CALL create_floquet_section(subsection)
-      CALL section_add_subsection(section, subsection)
-      CALL section_release(subsection)
-
-      CALL section_create(subsection, __LOCATION__, name="PRINT", &
-                          description="Names of the files with the results of this section.", &
-                          n_keywords=0, n_subsections=1, repeats=.FALSE.)
-      NULLIFY (print_key)
-      CALL cp_print_key_section_create(print_key, __LOCATION__, "RESULT_FILES", &
-                                       description="FILENAME sets the beginning of the names of all result "// &
-                                       "files, such as the band structure and the density of states. By "// &
-                                       "default, it is the project name: "// &
-                                       "`<project>-bandstructure_SCF_and_G0W0`. `FILENAME run1` gives "// &
-                                       "`<project>-run1-bandstructure_SCF_and_G0W0`, and `FILENAME ./run1` "// &
-                                       "gives `run1-bandstructure_SCF_and_G0W0`. A folder in FILENAME must "// &
-                                       "exist. A complete file name (`=name`) is not possible because several "// &
-                                       "files are written. This section only sets the names: the files are "// &
-                                       "always written, OFF is not possible and EACH has no effect.", &
-                                       filename="", print_level=silent_print_level, common_iter_levels=3)
-      CALL section_add_subsection(subsection, print_key)
-      CALL section_release(print_key)
       CALL section_add_subsection(section, subsection)
       CALL section_release(subsection)
 
@@ -3219,30 +3199,6 @@ CONTAINS
                           "an occupied spectral-weight column f(E)*A(E) to the DOS file. If "// &
                           "negative (default), that column is not written.", &
                           usage="TEMPERATURE 300.0", default_r_val=-1.0_dp)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, name="FLOQUET_DOS_FILE_NAME", &
-                          description="File name used for the Floquet spectral function. "// &
-                          "By default, the name begins as set in PRINT%RESULT_FILES.", &
-                          usage="FLOQUET_DOS_FILE_NAME FLOQUET_DOS", &
-                          default_lc_val="FLOQUET_DOS")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, name="QUASI_ENERGIES_FILE_NAME", &
-                          description="File name used for the Floquet quasi-energies. "// &
-                          "By default, the name begins as set in PRINT%RESULT_FILES.", &
-                          usage="QUASI_ENERGIES_FILE_NAME QUASI_ENERGIES", &
-                          default_lc_val="QUASI_ENERGIES")
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
-      CALL keyword_create(keyword, __LOCATION__, name="FLOQUET_BS_FILE_NAME", &
-                          description="File name used for the Floquet m=0 (central-sector) "// &
-                          "band structure. By default, the name begins as set in PRINT%RESULT_FILES.", &
-                          usage="FLOQUET_BS_FILE_NAME FLOQUET_BANDSTRUCTURE", &
-                          default_lc_val="FLOQUET_BANDSTRUCTURE")
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 

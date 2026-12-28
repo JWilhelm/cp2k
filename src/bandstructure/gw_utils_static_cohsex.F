@@ -369,7 +369,7 @@ CONTAINS
             ikp_for_print = ikp - bs_env%nkp_only_DOS
          END IF
 
-         fname = TRIM(bs_env%result_file_prefix)//"Quasiparticle_energies_singlepole"
+         fname = TRIM(bs_env%project_name)//"-Quasiparticle_energies_singlepole"
          IF (ikp_for_print == 1 .AND. ispin == 1) THEN
             CALL open_file(TRIM(fname), unit_number=iunit, file_status="REPLACE", file_action="WRITE")
          ELSE

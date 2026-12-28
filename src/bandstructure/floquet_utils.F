@@ -720,17 +720,17 @@ CONTAINS
          WRITE (unit_nr, '(T2,A)') &
             "reduce to the equilibrium bands at zero field and are stored, with their"
          WRITE (unit_nr, '(T2,A)') &
-            " weights, in "//TRIM(bs_env%floquet_bs_file)//".bs"
+            " weights, in "//TRIM(bs_env%project_name)//"-FLOQUET_BANDSTRUCTURE.bs"
          WRITE (unit_nr, '(A)') ""
          WRITE (unit_nr, '(T2,A)') &
             "Folding those bands into the first Floquet Brillouin zone, relative to the VBM,"
          WRITE (unit_nr, '(T2,A)') &
-            "gives the quasi-energies stored in "//TRIM(bs_env%floquet_qe_file)//".bs"
+            "gives the quasi-energies stored in "//TRIM(bs_env%project_name)//"-QUASI_ENERGIES.bs"
          WRITE (unit_nr, '(A)') ""
          WRITE (unit_nr, '(T2,A)') &
             "The k-resolved density of states is obtained by computing the trace of"
          WRITE (unit_nr, '(T2,A)') &
-            "the retarded Green's function and stored in "//TRIM(bs_env%floquet_dos_file)//".out"
+            "the retarded Green's function and stored in "//TRIM(bs_env%project_name)//"-FLOQUET_DOS.out"
          WRITE (unit_nr, '(T2,A)') &
             "DOS(ω,k) = -1/π*Im[Tr_KS(G^R(ω,k))]"
          WRITE (unit_nr, '(A)') ""
@@ -787,7 +787,7 @@ CONTAINS
          ! Each file is opened once (REPLACE) and written for every band-structure k-point and spin.
 
          ! The m=0 band structure
-         WRITE (fname, "(2A)") TRIM(bs_env%floquet_bs_file), ".bs"
+         fname = TRIM(bs_env%project_name)//"-FLOQUET_BANDSTRUCTURE.bs"
          CALL open_file(TRIM(fname), unit_number=bunit, file_status="REPLACE", file_action="WRITE")
          WRITE (bunit, "(A)") "# Floquet m=0 (central-sector) band structure"
          WRITE (bunit, "(A)") "# (in units of eV, relative to the VBM, not folded)"
@@ -797,14 +797,14 @@ CONTAINS
          WRITE (bunit, "(A)") "# MAX_NMO band window closest to the VBM is reported (all bands if 0)."
 
          ! Quasi-energies
-         WRITE (fname, "(2A)") TRIM(bs_env%floquet_qe_file), ".bs"
+         fname = TRIM(bs_env%project_name)//"-QUASI_ENERGIES.bs"
          CALL open_file(TRIM(fname), unit_number=qunit, file_status="REPLACE", file_action="WRITE")
          WRITE (qunit, "(A)") "# Quasi-energies obtained by diagonalising the Floquet Hamiltonian"
          WRITE (qunit, "(A)") "# (in units of eV, the m=0 bands relative to the VBM, folded to"
          WRITE (qunit, "(A)") "# the first Floquet Brillouin zone -hbar*Omega/2 < e <= hbar*Omega/2)"
 
          ! DOS
-         WRITE (fname, "(2A)") TRIM(bs_env%floquet_dos_file), ".out"
+         fname = TRIM(bs_env%project_name)//"-FLOQUET_DOS.out"
          CALL open_file(TRIM(fname), unit_number=wunit, file_status="REPLACE", file_action="WRITE")
          WRITE (wunit, "(A)") "# Floquet Density of States: D(ω,k) = -1/π*Im[Tr_KS(G^R(ω,k))]"
 
@@ -812,7 +812,7 @@ CONTAINS
             xkp(1:3) = bs_env%kpoints_DOS%xkp(1:3, nkp_start + ikp_for_file)
             DO ispin = 1, n_spin
 
-               ! <floquet_bs_file>.bs the m=0 band structure (absolute energies) and its weights
+               ! <project>-FLOQUET_BANDSTRUCTURE.bs: the m=0 band structure (relative to the VBM) and its weights
                WRITE (bunit, "(A,I0,T10,A,I0,A,T24,3(1X,F14.8))") &
                   "#  Spin ", ispin, "  Point ", ikp_for_file, ": ", xkp(1:3)
                WRITE (bunit, "(A)") "#  KS band       Energy [eV]         m=0 weight"
@@ -822,7 +822,7 @@ CONTAINS
                      floquet_env%all_m0_weights(i, ispin, ikp_for_file)
                END DO
 
-               ! <floquet_qe_file>.bs Quasi-energies (folded to -ħΩ/2 < ε ≤ ħΩ/2)
+               ! <project>-QUASI_ENERGIES.bs: Quasi-energies (folded to -ħΩ/2 < ε ≤ ħΩ/2)
                WRITE (qunit, "(A,I0,T10,A,I0,A,T24,3(1X,F14.8))") &
                   "#  Spin ", ispin, "  Point ", ikp_for_file, ": ", xkp(1:3)
                WRITE (qunit, "(A)") "#  Floquet band  Quasi-energy [eV]"
@@ -831,7 +831,7 @@ CONTAINS
                      floquet_env%all_quasi_energies(i, ispin, ikp_for_file)*evolt
                END DO
 
-               ! <floquet_dos_file>.out the k-resolved DOS A(k,ω), and (if TEMPERATURE > 0) the
+               ! <project>-FLOQUET_DOS.out: the k-resolved DOS A(k,ω), and (if TEMPERATURE > 0) the
                ! occupied spectral weight f(E)*A(k,ω), f the Fermi-Dirac occupation at the VBM.
                WRITE (wunit, "(A,I0,T10,A,I0,A,T24,3(1X,F14.8))") &
                   "#  Spin ", ispin, "  Point ", ikp_for_file, ": ", xkp(1:3)

@@ -454,8 +454,8 @@ need enough imaginary-frequency points to be meaningful, we recommend NUM_TIME_F
 
 The *GW* band structure is written to the files `<project>-bandstructure_SCF_and_G0W0` and
 `<project>-bandstructure_SCF_and_G0W0_plus_SOC`. The direct and indirect band gaps are also listed
-in the CP2K output file. `<project>` is the project name; another beginning of the file names can be
-chosen with [FILENAME](#CP2K_INPUT.FORCE_EVAL.PROPERTIES.BANDSTRUCTURE.PRINT.RESULT_FILES.FILENAME).
+in the CP2K output file. `<project>` is the project name
+([PROJECT_NAME](#CP2K_INPUT.GLOBAL.PROJECT_NAME)).
 
 Inputs, outputs and *GW* band structures of 2D materials and 3D crystals with five different basis
 sets are available in the GitHub repository

@@ -107,8 +107,7 @@
 "26_RIRS_G0W0_PBE_periodic_H2Se_SOC.inp"                    = [
   {matcher = "E_SCF_SOC_gap", tol = 5e-04, ref = 8.241},
   {matcher = "E_G0W0_direct_gap", tol = 5e-04, ref = 17.157},
-  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.152},
-  {matcher = "G0W0_SOC_band_8", file = "H2Se-bandstructure_SCF_and_G0W0_plus_SOC", tol = 5e-03, ref = -6.205}
+  {matcher = "E_G0W0_SOC_gap", tol = 5e-04, ref = 17.152}
 ]
 # 2D mesh of one point: V(q = 0) of the slab with all its eigenvalues, Γ-point model without neighbours
 "27_RIRS_G0W0_PBE_2D_AUTO_RI_H2_k1.inp"                     = [
@@ -128,18 +127,18 @@
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.492}
 ]
 # G0W0 after an HSE06 SCF whose exchange is computed with HF%RI_RS; HF%RI gives a gap of 34.118 eV
-"28_RIRS_G0W0_HSE06_RI_RS_periodic_H2.inp"           = [
+"28_RIRS_G0W0_HSE06_RI_RS_periodic_H2.inp"                  = [
   {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.055},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.751},
   {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 33.785}
 ]
 # G0W0 after a PBE0 SCF with ADMM and four-centre exchange (neither HF%RI nor HF%RI_RS)
-"29_RIRS_G0W0_PBE0_ADMM_four_centre_periodic_H2.inp" = [
+"29_RIRS_G0W0_PBE0_ADMM_four_centre_periodic_H2.inp"        = [
   {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = -10.053},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 23.756},
   {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 33.789}
 ]
 # The band structure needs the exchange at Γ, which is not on the k mesh of the SCF. The Fourier sum of the exchange
 # matrices K(R) gives an SCF gap of 0.010 eV here.
-"30_RIRS_G0W0_HSE06_RI_RS_Si_Gamma_off_mesh.inp"     = [{matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 3.89}]
+"30_RIRS_G0W0_HSE06_RI_RS_Si_Gamma_off_mesh.inp"            = [{matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 3.89}]
 #EOF
