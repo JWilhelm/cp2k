@@ -107,7 +107,9 @@ MODULE x2c_relativistic_hamiltonian
    USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit
    USE external_potential_types,        ONLY: all_potential_type,&
                                               get_potential
-   USE input_constants,                 ONLY: soc_method_x2c
+   USE input_constants,                 ONLY: rskp_backend_fft,&
+                                              rskp_backend_gemm,&
+                                              soc_method_x2c
    USE input_section_types,             ONLY: section_vals_val_get
    USE kinds,                           ONLY: dp,&
                                               int_8
@@ -226,11 +228,10 @@ MODULE x2c_relativistic_hamiltonian
    ! for every k (N_i: number of k-points in direction i)
    REAL(KIND=dp), PARAMETER, PRIVATE    :: kpoint_shift_threshold = 1.0E-10_dp
 
-   ! X2C warns when the supercell N_1 a_1, N_2 a_2, N_3 a_3 of the k-point mesh has a lattice vector
-   ! [bohr] shorter than this. Empirical: with longer vectors, the band energies of NaRhO2 and LiCl
-   ! between the k-points of the mesh are right to 1 meV; with 11.7 bohr, NaRhO2 with diffuse functions
-   ! has a wrong band in the gap.
-   REAL(KIND=dp), PARAMETER, PRIVATE    :: min_supercell_vector = 17.0_dp
+   ! X2C uses the k-point mesh of the SCF only when all lattice vectors [bohr] of its supercell N_1 a_1,
+   ! N_2 a_2, N_3 a_3 are at least this long. Empirical error of the band energies between the k-points
+   ! of the mesh, Ar with diffuse functions: up to 10 meV with 18 bohr, 1 meV with 26 bohr
+   REAL(KIND=dp), PARAMETER, PRIVATE    :: min_supercell_vector = 25.0_dp
 
    ! factors of the element-wise products in the derivatives of the decoupling
    INTEGER, PARAMETER, PRIVATE          :: kernel_sqrt = 1, kernel_inverse_sqrt = 2, &
@@ -944,13 +945,11 @@ CONTAINS
 !>        k-points are needed in two cases:
 !>        - SCF k-points reduced by the point group, with forces or spin-orbit matrices: these
 !>          matrices are not rotated, so the same mesh is used without the reduction.
-!>        - SCF k-points from which Δh(R) cannot be computed: a list (GENERAL), or a shifted mesh
+!>        - SCF k-points from which Δh(R) cannot be computed: a list (GENERAL), a shifted mesh
 !>          (MACDONALD) without -k for every k, for which the sum over the k-points does not give
-!>          the real Δh(R). The Γ-centred mesh N_i = 2 max|R_i| + 1 is used, which covers all
-!>          cells R of the neighbor list once.
-!>        At the k-points of the SCF, Δh(k) is right also for a coarse mesh, provided that the
-!>        neighbor list has a cell for every R of the supercell. Between them, Δh(R) has to fit into
-!>        the supercell of the mesh; X2C warns when a vector of the supercell is too short for that.
+!>          the real Δh(R), or a coarse mesh, with a supercell too small for Δh(R), so that the
+!>          energies between the k-points would be wrong. The Γ-centred mesh N_i = 2 max|R_i| + 1 is
+!>          used, which covers all cells R of the neighbor list once.
 !> \param qs_env ...
 !> \param sab_nl neighbor list of the atomic orbitals
 !> \param point_group_reduction_allowed k-points reduced by the point group can be used
@@ -974,8 +973,7 @@ CONTAINS
       INTEGER                                            :: i, ik, j, k, unit_nr
       INTEGER, DIMENSION(3)                              :: cell, max_cell, max_multiple, mesh, &
                                                             periodic
-      LOGICAL                                            :: coarse_mesh, mesh_with_minus_k, &
-                                                            spatially_reduced
+      LOGICAL                                            :: scf_mesh_sufficient, spatially_reduced
       REAL(KIND=dp), DIMENSION(3)                        :: supercell_vector, twice_shift
       TYPE(cell_type), POINTER                           :: cell_ptr
       TYPE(cp_blacs_env_type), POINTER                   :: blacs_env
@@ -990,9 +988,9 @@ CONTAINS
                       blacs_env=blacs_env, kpoints=scf_kpoints, dft_control=dft_control)
 
       twice_shift(:) = 2.0_dp*scf_kpoints%nkp_grid(:)*scf_kpoints%kp_shift(:)
-      mesh_with_minus_k = scf_kpoints%kp_scheme /= "GENERAL" .AND. &
-                          ALL(ABS(twice_shift - ANINT(twice_shift)) < kpoint_shift_threshold)
-      IF (mesh_with_minus_k) THEN
+      scf_mesh_sufficient = scf_kpoints%kp_scheme /= "GENERAL" .AND. &
+                            ALL(ABS(twice_shift - ANINT(twice_shift)) < kpoint_shift_threshold)
+      IF (scf_mesh_sufficient) THEN
          CALL get_cell(cell_ptr, periodic=periodic)
          mesh(:) = kpoint_grid_shape(scf_kpoints)
          ! a supercell vector r = Σ_i n_i mesh_i a_i has n_i = b_i·r/mesh_i with the rows b_i of h_inv,
@@ -1000,29 +998,22 @@ CONTAINS
          DO i = 1, 3
             max_multiple(i) = periodic(i)*INT(NORM2(cell_ptr%h_inv(i, :))*min_supercell_vector/mesh(i))
          END DO
-         coarse_mesh = .FALSE.
          DO i = -max_multiple(1), max_multiple(1)
             DO j = -max_multiple(2), max_multiple(2)
                DO k = -max_multiple(3), max_multiple(3)
                   IF (ALL([i, j, k] == 0)) CYCLE
                   supercell_vector(:) = MATMUL(cell_ptr%hmat, REAL([i, j, k]*mesh, KIND=dp))
-                  IF (NORM2(supercell_vector) < min_supercell_vector) coarse_mesh = .TRUE.
+                  IF (NORM2(supercell_vector) < min_supercell_vector) scf_mesh_sufficient = .FALSE.
                END DO
             END DO
          END DO
-         IF (coarse_mesh) THEN
-            CALL cp_warn(__LOCATION__, &
-                         "The k-point mesh of the SCF is coarse. X2C uses the same mesh: band "// &
-                         "energies at other k-points can be wrong. Use a denser k-point mesh "// &
-                         "for band structures.")
-         END IF
       END IF
       spatially_reduced = .FALSE.
       DO ik = 1, scf_kpoints%nkp
          IF (scf_kpoints%kp_sym(ik)%kpoint_sym%apply_symmetry) spatially_reduced = .TRUE.
       END DO
 
-      uses_scf_kpoints = mesh_with_minus_k .AND. &
+      uses_scf_kpoints = scf_mesh_sufficient .AND. &
                          (point_group_reduction_allowed .OR. .NOT. spatially_reduced)
       symmetry_phases_missing = uses_scf_kpoints .AND. spatially_reduced .AND. &
                                 .NOT. scf_kpoints%phases_calibrated
@@ -1031,16 +1022,17 @@ CONTAINS
          nimg = dft_control%nimages
       ELSE
          CALL kpoint_create(x2c_kpoints)
-         IF (mesh_with_minus_k) THEN
+         IF (scf_mesh_sufficient) THEN
             x2c_kpoints%kp_scheme = scf_kpoints%kp_scheme
             x2c_kpoints%nkp_grid(:) = scf_kpoints%nkp_grid(:)
             x2c_kpoints%kp_shift(:) = scf_kpoints%kp_shift(:)
             x2c_kpoints%gamma_centered = scf_kpoints%gamma_centered
             x2c_kpoints%full_grid = scf_kpoints%full_grid
+            x2c_kpoints%rskp_transform = scf_kpoints%rskp_transform
          ELSE
             CALL cp_warn(__LOCATION__, &
-                         "The k-points of the SCF are a list or a shifted mesh without -k for "// &
-                         "every k. X2C uses a mesh of its own, which can be slow.")
+                         "The k-points of the SCF are a list, a shifted mesh without -k for "// &
+                         "every k or a coarse mesh. X2C uses a mesh of its own, which can be slow.")
             max_cell(:) = 0
             CALL neighbor_list_iterator_create(nl_iterator, sab_nl)
             DO WHILE (neighbor_list_iterate(nl_iterator) == 0)
@@ -1051,8 +1043,10 @@ CONTAINS
             CALL para_env%max(max_cell)
             x2c_kpoints%kp_scheme = "MONKHORST-PACK"
             x2c_kpoints%nkp_grid(:) = 2*max_cell(:) + 1
+            ! k -> R by FFT: with many k-points, GEMM needs much more memory (ZnO 4x4x4: 955 instead
+            ! of 277 GB per node)
+            x2c_kpoints%rskp_transform = rskp_backend_fft
          END IF
-         x2c_kpoints%rskp_transform = scf_kpoints%rskp_transform
          CALL kpoint_initialize(x2c_kpoints, particle_set, cell_ptr)
          ! k-point groups of the SCF, unless the mesh has fewer k-points than the SCF has groups
          IF (x2c_kpoints%nkp >= scf_kpoints%nkp_groups) THEN
@@ -2278,11 +2272,12 @@ CONTAINS
                                                 block_kind, contraction, struct_primitive, &
                                                 contraction_matrix)
 
-      ! S_pq(k), T_pq(k), V_pq(k), W_pq(k) = Σ_R e^(ik·R) X_pq(R) in the k-point groups
+      ! S_pq(k), T_pq(k), V_pq(k), W_pq(k) = Σ_R e^(ik·R) X_pq(R) in the k-point groups, by GEMM one
+      ! k-point at a time (FFT keeps the matrices of all k-points)
       CALL rskp_transform_prepare(transform, primitive_rs, [1, 2, 3, 4], sab_x2c, &
                                   x2c_kpoints%cell_to_index, struct_primitive, para_env, &
                                   x2c_kpoints%para_env_kp, x2c_kpoints%para_env_inter_kp, &
-                                  x2c_kpoints%rskp_transform, &
+                                  rskp_backend_gemm, &
                                   x2c_kpoints%xkp, kpoint_grid_shape(x2c_kpoints), &
                                   x2c_kpoints%kp_dist)
       DO imatrix = 1, n_dirac_matrices
@@ -2304,7 +2299,7 @@ CONTAINS
          CALL rskp_transform_prepare(transform_density, density_rs, [1], sab_nl, &
                                      x2c_kpoints%cell_to_index, struct_ao, para_env, &
                                      x2c_kpoints%para_env_kp, x2c_kpoints%para_env_inter_kp, &
-                                     x2c_kpoints%rskp_transform, &
+                                     rskp_backend_gemm, &
                                      x2c_kpoints%xkp, kpoint_grid_shape(x2c_kpoints), &
                                      x2c_kpoints%kp_dist)
          CALL dbcsr_deallocate_matrix_set(density_rs)
@@ -2324,7 +2319,7 @@ CONTAINS
          CALL rskp_transform_prepare(transform_so, w_so_rs, [1, 2, 3], sab_x2c, &
                                      x2c_kpoints%cell_to_index, struct_primitive, para_env, &
                                      x2c_kpoints%para_env_kp, x2c_kpoints%para_env_inter_kp, &
-                                     x2c_kpoints%rskp_transform, &
+                                     rskp_backend_gemm, &
                                      x2c_kpoints%xkp, kpoint_grid_shape(x2c_kpoints), &
                                      x2c_kpoints%kp_dist, &
                                      mirror_sign=-1)
@@ -2781,8 +2776,9 @@ CONTAINS
 !>
 !>          Ḡ^T_pq = -P̃_pq + Σ_rs Π_pr P̃_rs Π*_qs,   Π_pq = Σ_i(κ_i = 0) Σ_r x_pi x*_ri S_rq.
 !>
-!>        The change of these functions x_pi with S and T is left out; through W it has an effect of
-!>        the order κ_i^(1/2)/c^2 with the kinetic energy κ_i below the threshold.
+!>        The change of these functions x_pi with S and T is left out. It acts only through W, with
+!>        the factor 1/(4c^2), and is far below the accuracy of the forces: even with a threshold
+!>        larger by 10^6, forces of a SeO crystal still agree with finite differences to 5e-7 a.u.
 !> \param s S_pq(k)
 !> \param t T_pq(k)
 !> \param v V_pq(k)

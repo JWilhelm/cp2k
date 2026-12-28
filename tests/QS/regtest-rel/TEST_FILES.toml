@@ -13,11 +13,12 @@
 "HBr-x2c-forces.inp"    = [{matcher = "DEBUG_force_sum", tol = 1e-5, ref = 0.0}]
 "HBr-x2c-kp-stress.inp" = [
   {matcher = "E_total", tol = 1e-10, ref = -2598.79173255983051},
-  {matcher = "M031", tol = 1e-7, ref = -8621.67306943},
+  {matcher = "M031", tol = 1e-7, ref = -8621.67001207},
   {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -13264.26671}
 ]
 # k-points of X2C: those of the SCF reduced by the point group of the crystal, for the stress tensor
-# without the reduction; own mesh for a shifted mesh without -k for every k
+# without the reduction; own mesh for a coarse mesh (HBr-x2c-kp-stress) or a shifted mesh without -k
+# for every k
 "HBr-x2c-kp-sym.inp"    = [
   {matcher = "E_total", tol = 1e-10, ref = -2599.02363570835041},
   {matcher = "M031", tol = 1e-7, ref = -23754.1130091}
@@ -30,11 +31,11 @@
   {matcher = "SOC_highest_occupied_spinor_energy_eV", tol = 1e-5, ref = -8.861624}
 ]
 "HBr-x2c-soc-kp.inp"    = [{matcher = "SOC_spin_orbit_coupling_energy", tol = 1e-6, ref = -0.00393190244017}]
-"Ar2-x2c-soc-kp.inp"    = [{matcher = "SOC_spin_orbit_coupling_energy", tol = 1e-6, ref = -0.00023581210834}]
+"Ar2-x2c-soc-kp.inp"    = [{matcher = "SOC_spin_orbit_coupling_energy", tol = 1e-6, ref = -0.00023587208288}]
 # X2C gives no spurious levels at Gamma in fcc Ar with an all-electron basis whose contracted functions
 # are built from nearly linearly dependent primitive Gaussians
 "Ar-x2c-kp-bands.inp"   = [
-  {matcher = "MO_energy_eV_band_10_first_kpoint", tol = 1e-6, ref = 1.2682614713},
-  {matcher = "MO_energy_eV_band_14_first_kpoint", tol = 1e-6, ref = 25.2679811625}
+  {matcher = "MO_energy_eV_band_10_first_kpoint", tol = 1e-6, ref = 1.2716487163},
+  {matcher = "MO_energy_eV_band_14_first_kpoint", tol = 1e-6, ref = 25.2778307050}
 ]
 #EOF
