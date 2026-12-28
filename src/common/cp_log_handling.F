@@ -70,7 +70,7 @@ MODULE cp_log_handling
    !API logger routines
    PUBLIC :: cp_logger_create, cp_logger_retain, cp_logger_release, &
              cp_logger_would_log, cp_logger_set, cp_logger_get_default_unit_nr, &
-             cp_logger_get_default_io_unit, cp_logger_get_project_name, cp_logger_get_unit_nr, &
+             cp_logger_get_default_io_unit, cp_logger_get_unit_nr, &
              cp_logger_set_log_level, cp_logger_generate_filename, &
              cp_to_string
 
@@ -543,19 +543,6 @@ CONTAINS
 
       res = cp_logger_get_default_unit_nr(local_logger, local=.FALSE., skip_not_ionode=.TRUE.)
    END FUNCTION cp_logger_get_default_io_unit
-
-! **************************************************************************************************
-!> \brief returns the project name of the default logger, the first part of the names of output files
-!> \return the project name, GLOBAL%PROJECT_NAME of the input
-! **************************************************************************************************
-   FUNCTION cp_logger_get_project_name() RESULT(project_name)
-      CHARACTER(LEN=default_string_length)               :: project_name
-
-      TYPE(cp_logger_type), POINTER                      :: logger
-
-      logger => cp_get_default_logger()
-      project_name = logger%iter_info%project_name
-   END FUNCTION cp_logger_get_project_name
 
 ! *************************** cp_logger_type settings ***************************
 

@@ -60,8 +60,9 @@ MODULE post_scf_bandstructure_utils
                                               cp_fm_to_fm,&
                                               cp_fm_type,&
                                               cp_fm_vectorsnorm
-   USE cp_log_handling,                 ONLY: cp_logger_get_default_io_unit,&
-                                              cp_logger_get_project_name,&
+   USE cp_log_handling,                 ONLY: cp_get_default_logger,&
+                                              cp_logger_get_default_io_unit,&
+                                              cp_logger_type,&
                                               cp_to_string
    USE cp_parser_methods,               ONLY: read_float_object
    USE cryssym,                         ONLY: full_grid_gen
@@ -294,6 +295,7 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(3)                        :: kpptr
       REAL(KIND=dp), DIMENSION(3, 3)                     :: cart_hmat
       TYPE(cell_type), POINTER                           :: cell
+      TYPE(cp_logger_type), POINTER                      :: logger
       TYPE(section_vals_type), POINTER                   :: dos_pdos_sec, floquet_sec, gw_sec, &
                                                             kp_bs_sec, ldos_sec, soc_sec
 
@@ -389,7 +391,8 @@ CONTAINS
       CALL section_vals_val_get(floquet_sec, "TEMPERATURE", r_val=bs_env%floquet_temperature)
 
       ! the names of all result files begin with the project name
-      bs_env%project_name = cp_logger_get_project_name()
+      logger => cp_get_default_logger()
+      bs_env%project_name = logger%iter_info%project_name
 
       ! read special points for band structure
       ALLOCATE (bs_env%xkp_special(3, bs_env%input_kp_bs_n_sp_pts))
