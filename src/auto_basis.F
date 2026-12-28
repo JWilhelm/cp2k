@@ -26,7 +26,6 @@ MODULE auto_basis
                                               gamma1,&
                                               pi,&
                                               rootpi
-   USE orbital_pointers,                ONLY: init_orbital_pointers
    USE periodic_table,                  ONLY: get_ptable_info
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
@@ -73,7 +72,7 @@ CONTAINS
       INTEGER                                            :: i, j, jj, l, laux, linc, lmax, lval, lx, &
                                                             nsets, nx, z
       INTEGER, DIMENSION(0:18)                           :: nval
-      INTEGER, DIMENSION(0:9, 1:20)                      :: nl
+      INTEGER, DIMENSION(0:18, 1:20)                     :: nl
       INTEGER, DIMENSION(1:3)                            :: ls1, ls2, npgf
       INTEGER, DIMENSION(:), POINTER                     :: econf
       REAL(KIND=dp)                                      :: xv, zval
@@ -111,9 +110,6 @@ CONTAINS
                           "you should state BASIS_SET RI_AUX NONE explicitly in the input.")
          END IF
          CALL get_basis_keyfigures(orb_basis_set, lmax, zmin, zmax, zeff)
-         !Note: RI basis coud require lmax up to 2*orb_lmax. This ensures that all orbital pointers
-         !      are properly initialized before building the basis
-         CALL init_orbital_pointers(2*lmax)
          CALL get_basis_products(lmax, zmin, zmax, zeff, pmin, pmax, peff)
          CALL get_qs_kind(qs_kind, zeff=zval, elec_conf=econf, element_symbol=element_symbol)
          IF (.NOT. ASSOCIATED(econf)) THEN

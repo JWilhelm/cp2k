@@ -6,8 +6,9 @@
 &FORCE_EVAL
   METHOD Quickstep
   &DFT
-    # The RI basis of Cu needs compact g functions for the products of two 3d orbitals
-    AUTO_BASIS RI_AUX SMALL
+    # The orbital basis set of Cu goes up to l = 3, HUGE generates RI functions up to l = 7. The products of
+    # two 3d orbitals need compact g functions in the RI basis set
+    AUTO_BASIS RI_AUX HUGE
     BASIS_SET_FILE_NAME BASIS_MOLOPT
     POTENTIAL_FILE_NAME GTH_POTENTIALS
     &MGRID
