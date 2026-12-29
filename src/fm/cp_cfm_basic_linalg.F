@@ -43,7 +43,6 @@ MODULE cp_cfm_basic_linalg
              cp_cfm_hermitian_part, &
              cp_cfm_lu_decompose, &
              cp_cfm_lu_invert, &
-             cp_cfm_matvec, &
              cp_cfm_norm, &
              cp_cfm_scale, &
              cp_cfm_scale_and_add, &
@@ -1438,11 +1437,7 @@ CONTAINS
 
       CALL cp_cfm_transpose(matrix, 'C', work)
 
-      ! matrix and work have the same distribution, only their local leading dimensions may differ
-      IF (ANY(matrix%matrix_struct%descriptor(1:8) /= work%matrix_struct%descriptor(1:8))) &
-         CPABORT("Work space with another distribution than the matrix")
-      matrix%local_data(1:nrow_local, 1:ncol_local) = matrix%local_data(1:nrow_local, 1:ncol_local) + &
-                                                      work%local_data(1:nrow_local, 1:ncol_local)
+      CALL cp_cfm_scale_and_add(z_one, matrix, z_one, work)
 
       IF (.NOT. PRESENT(workspace)) THEN
          CALL cp_cfm_release(work)
@@ -1644,43 +1639,5 @@ CONTAINS
 
       CALL timestop(handle)
    END SUBROUTINE cp_cfm_get_diag
-
-! **************************************************************************************************
-!> \brief y = A x or y = A^† x, the complex counterpart of cp_fm_matvec
-!> \param trans 'N' for A, 'C' for A^†
-!> \param matrix A
-!> \param x vector, complete on every MPI rank
-!> \param y vector, complete on every MPI rank
-! **************************************************************************************************
-   SUBROUTINE cp_cfm_matvec(trans, matrix, x, y)
-      CHARACTER, INTENT(IN)                              :: trans
-      TYPE(cp_cfm_type), INTENT(IN)                      :: matrix
-      COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: x
-      COMPLEX(KIND=dp), DIMENSION(:), INTENT(OUT)        :: y
-
-      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: y_local
-      INTEGER                                            :: ncol_local, nrow_local
-      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices, x_indices, &
-                                                            y_indices
-
-      CALL cp_cfm_get_info(matrix, nrow_local=nrow_local, ncol_local=ncol_local, &
-                           row_indices=row_indices, col_indices=col_indices)
-      IF (trans == 'N') THEN
-         x_indices => col_indices(1:ncol_local)
-         y_indices => row_indices(1:nrow_local)
-      ELSE
-         x_indices => row_indices(1:nrow_local)
-         y_indices => col_indices(1:ncol_local)
-      END IF
-
-      ! ZGEMV does not set y_local on ranks without rows or columns
-      ALLOCATE (y_local(SIZE(y_indices)), SOURCE=z_zero)
-      CALL zgemv(trans, nrow_local, ncol_local, z_one, matrix%local_data(1, 1), SIZE(matrix%local_data, 1), &
-                 x(x_indices), 1, z_zero, y_local, 1)
-      y(:) = z_zero
-      y(y_indices) = y_local
-      CALL matrix%matrix_struct%para_env%sum(y)
-
-   END SUBROUTINE cp_cfm_matvec
 
 END MODULE cp_cfm_basic_linalg
