@@ -13,9 +13,7 @@
 MODULE mp_work_queue
    USE OMP_LIB,                         ONLY: omp_in_parallel
    USE kinds,                           ONLY: int_8
-   USE message_passing,                 ONLY: mp_allocate,&
-                                              mp_comm_type,&
-                                              mp_deallocate,&
+   USE message_passing,                 ONLY: mp_comm_type,&
                                               mp_win_type
 #include "../base/base_uses.f90"
 
@@ -62,11 +60,13 @@ CONTAINS
       queue%nchunks = njobs/chunk_size
       IF (MOD(njobs, chunk_size) /= 0) queue%nchunks = queue%nchunks + 1
 
-      CALL mp_allocate(queue%next_chunk, 1)
-      queue%next_chunk(1) = 0
       IF (comm%num_pe > 1) THEN
-         CALL queue%window%create(queue%next_chunk, queue%comm)
+         CALL queue%window%allocate_counter(queue%comm, queue%next_chunk)
+         queue%next_chunk(1) = 0
          CALL queue%window%lock_all()
+         CALL queue%comm%sync()
+      ELSE
+         ALLOCATE (queue%next_chunk(1), source=0_int_8)
       END IF
    END SUBROUTINE work_queue_create
 
@@ -135,8 +135,10 @@ CONTAINS
       IF (queue%comm%num_pe > 1) THEN
          CALL queue%window%unlock_all()
          CALL queue%window%free()
+         NULLIFY (queue%next_chunk)
+      ELSE
+         DEALLOCATE (queue%next_chunk)
       END IF
-      CALL mp_deallocate(queue%next_chunk)
    END SUBROUTINE work_queue_free
 
 END MODULE mp_work_queue

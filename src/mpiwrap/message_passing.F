@@ -676,6 +676,7 @@ MODULE message_passing
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: lock_all => mp_win_lock_all
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: unlock_all => mp_win_unlock_all
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: flush_all => mp_win_flush_all
+      PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: allocate_counter => mp_win_allocate_counter
       PROCEDURE, PUBLIC, PASS(win), NON_OVERRIDABLE :: fetch_add => mp_win_fetch_add
    END TYPE
 
@@ -4934,6 +4935,50 @@ CONTAINS
 #endif
          CALL mp_timestop(handle)
       END SUBROUTINE mp_win_flush_all
+
+! **************************************************************************************************
+!> \brief Let MPI allocate one integer counter per rank, which all ranks can change without waiting
+!>        for the rank that owns it. The counter is released together with the window.
+!> \param win window
+!> \param comm communicator of the ranks that use the counters
+!> \param counter counter of this rank
+! **************************************************************************************************
+      SUBROUTINE mp_win_allocate_counter(win, comm, counter)
+         CLASS(mp_win_type), INTENT(INOUT)                  :: win
+         CLASS(mp_comm_type), INTENT(IN)                    :: comm
+         INTEGER(int_8), DIMENSION(:), POINTER, CONTIGUOUS, INTENT(OUT) :: counter
+
+         CHARACTER(LEN=*), PARAMETER :: routineN = 'mp_win_allocate_counter'
+
+         INTEGER                                            :: handle
+#if defined(__parallel)
+         INTEGER                                            :: ierr
+         TYPE(C_PTR)                                        :: address
+         MPI_INFO_TYPE                                      :: info
+#endif
+
+         CALL mp_timeset(routineN, handle)
+#if defined(__parallel)
+         ! Open MPI with UCX: the network card does the additions. Other MPI libraries ignore this hint.
+         CALL mpi_info_create(info, ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_info_create @ "//routineN)
+         CALL mpi_info_set(info, "acc_single_intrinsic", "true", ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_info_set @ "//routineN)
+         CALL mpi_win_allocate(INT(int_8_size, MPI_ADDRESS_KIND), int_8_size, info, comm%handle, &
+                               address, win%handle, ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_win_allocate @ "//routineN)
+         CALL mpi_info_free(info, ierr)
+         IF (ierr /= 0) CALL mp_stop(ierr, "mpi_info_free @ "//routineN)
+         CALL C_F_POINTER(address, counter, [1])
+         CALL add_perf(perf_id=20, count=1)
+#else
+         MARK_USED(win)
+         MARK_USED(comm)
+         NULLIFY (counter)
+         CPABORT("mp_win_allocate_counter requires MPI")
+#endif
+         CALL mp_timestop(handle)
+      END SUBROUTINE mp_win_allocate_counter
 
 ! **************************************************************************************************
 !> \brief Atomically add to the first element of an integer window and return its previous value.
