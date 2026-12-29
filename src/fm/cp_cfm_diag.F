@@ -16,6 +16,8 @@ MODULE cp_cfm_diag
    USE cp_cfm_cholesky, ONLY: cp_cfm_cholesky_decompose
    USE cp_cfm_basic_linalg, ONLY: cp_cfm_gemm, &
                                   cp_cfm_column_scale, &
+                                  cp_cfm_get_diag, &
+                                  cp_cfm_matvec, &
                                   cp_cfm_scale, &
                                   cp_cfm_triangular_invert, &
                                   cp_cfm_triangular_multiply, cp_cfm_uplo_to_full
@@ -192,10 +194,14 @@ CONTAINS
    END SUBROUTINE cp_cfm_heevd_array
 
 ! **************************************************************************************************
-!> \brief Perform a diagonalisation of a complex matrix
-!> \param matrix ...
-!> \param eigenvectors ...
-!> \param eigenvalues ...
+!> \brief Perform a diagonalisation of a complex matrix, A = V λ V^†, with the divide-and-conquer routine PZHEEVD
+!>        (ZHEEVD without MPI). In rare cases, PZHEEVD returns wrong eigenvalues and eigenvectors with info = 0:
+!>        an iteration inside LAPACK (DLAED4) has not converged, and ScaLAPACK does not pass on this error.
+!>        Therefore V and λ are checked. If they are wrong, A is diagonalised again with PZHEEV, which is slower,
+!>        but uses the QR algorithm and never calls DLAED4.
+!> \param matrix A, only the upper triangle is used; the whole matrix is overwritten
+!> \param eigenvectors V
+!> \param eigenvalues λ
 !> \par History
 !>      - (De)Allocation checks updated (15.02.2011,MK)
 !> \author Joost VandeVondele
@@ -215,7 +221,9 @@ CONTAINS
       INTEGER, DIMENSION(:), POINTER                     :: iwork
       REAL(KIND=dp), DIMENSION(:), POINTER               :: rwork
 #if defined(__parallel)
+      INTEGER                                            :: i
       INTEGER, DIMENSION(9)                              :: descm, descv
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: A_x, diagonal, x
       COMPLEX(KIND=dp), DIMENSION(:, :), &
          POINTER                               :: v
 #endif
@@ -263,23 +271,121 @@ CONTAINS
       CALL ieee_set_halting_mode(IEEE_ALL, .FALSE.)
 #endif
 #if defined(__parallel)
+      ALLOCATE (A_x(n), diagonal(n), x(n))
+      ! Fill the lower triangle with A_ji = A_ij^*. PZHEEVD does not touch it. With the saved diagonal,
+      ! A can be diagonalised again without a second matrix. The eigenvectors are only work space here.
+      CALL cp_cfm_uplo_to_full(matrix, eigenvectors)
+      CALL cp_cfm_get_diag(matrix, diagonal)
+
+      ! A x; x has a component along every eigenvector (except by accident), so that wrong eigenpairs change V λ V^† x
+      x(:) = COS([(REAL(i, KIND=dp), i=1, n)])
+      CALL cp_cfm_matvec('N', matrix, x, A_x)
+
+      ! A = V λ V^†
       CALL pzheevd('V', 'U', n, m(1, 1), 1, 1, descm, eigenvalues(1), v(1, 1), 1, 1, descv, &
                    work(1), lwork, rwork(1), lrwork, iwork(1), liwork, info)
+      IF (info < 0) CPABORT("Wrong argument of PZHEEVD")
 #else
       CALL zheevd('V', 'U', n, m(1, 1), SIZE(m, 1), eigenvalues(1), &
                   work(1), lwork, rwork(1), lrwork, iwork(1), liwork, info)
       eigenvectors%local_data = matrix%local_data
 #endif
+      DEALLOCATE (iwork, rwork, work)
+
+#if defined(__parallel)
+      IF (.NOT. eigenpairs_are_correct(eigenvectors, eigenvalues, x, A_x)) THEN
+         CPWARN("PZHEEVD returned wrong eigenpairs: matrix diagonalised again with PZHEEV")
+         CALL diagonalize_lower_triangle_with_pzheev(matrix, diagonal, eigenvectors, eigenvalues, info)
+         IF (.NOT. eigenpairs_are_correct(eigenvectors, eigenvalues, x, A_x)) THEN
+            CPABORT("PZHEEVD and PZHEEV returned wrong eigenpairs")
+         END IF
+      END IF
+      DEALLOCATE (A_x, diagonal, x)
+#endif
 #if defined (__HAS_IEEE_EXCEPTIONS)
       CALL ieee_set_halting_mode(IEEE_ALL, halt)
 #endif
 
-      DEALLOCATE (iwork, rwork, work)
       IF (info /= 0) CPABORT("Diagonalisation of a complex matrix failed")
 
       CALL timestop(handle)
 
    END SUBROUTINE cp_cfm_heevd_base
+
+#if defined(__parallel)
+! **************************************************************************************************
+!> \brief Checks V V^† x = x and V λ V^† x = A x for one vector x; NaN in V or λ counts as wrong.
+!>        max_error is far above the relative rounding errors (1.0E-15) and far below the errors of wrong
+!>        eigenpairs (0.1). The rounding errors of V λ V^† x scale with the largest |λ|.
+!> \param eigenvectors V
+!> \param eigenvalues λ
+!> \param x vector, complete on every MPI rank
+!> \param A_x A x, complete on every MPI rank
+!> \return .TRUE. if both equations hold
+! **************************************************************************************************
+   FUNCTION eigenpairs_are_correct(eigenvectors, eigenvalues, x, A_x) RESULT(correct)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: eigenvectors
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: eigenvalues
+      COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: x, A_x
+      LOGICAL                                            :: correct
+
+      REAL(KIND=dp), PARAMETER                           :: max_error = 1.0E-10_dp
+
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: V_lambda_Vh_x, V_Vh_x, Vh_x
+
+      ALLOCATE (V_lambda_Vh_x, V_Vh_x, Vh_x, MOLD=x)
+      CALL cp_cfm_matvec('C', eigenvectors, x, Vh_x)
+      CALL cp_cfm_matvec('N', eigenvectors, Vh_x, V_Vh_x)
+      CALL cp_cfm_matvec('N', eigenvectors, eigenvalues*Vh_x, V_lambda_Vh_x)
+
+      correct = NORM2(ABS(V_Vh_x - x)) <= max_error*NORM2(ABS(x)) .AND. &
+                NORM2(ABS(V_lambda_Vh_x - A_x)) <= max_error*MAXVAL(ABS(eigenvalues))*NORM2(ABS(x))
+
+   END FUNCTION eigenpairs_are_correct
+
+! **************************************************************************************************
+!> \brief A = V λ V^† with the QR algorithm, from the lower triangle and the diagonal of A
+!> \param matrix lower triangle of A, overwritten
+!> \param diagonal A_ii
+!> \param eigenvectors V
+!> \param eigenvalues λ
+!> \param info error code of PZHEEV
+! **************************************************************************************************
+   SUBROUTINE diagonalize_lower_triangle_with_pzheev(matrix, diagonal, eigenvectors, eigenvalues, info)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: matrix
+      COMPLEX(KIND=dp), DIMENSION(:), INTENT(IN)         :: diagonal
+      TYPE(cp_cfm_type), INTENT(IN)                      :: eigenvectors
+      REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: eigenvalues
+      INTEGER, INTENT(OUT)                               :: info
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'diagonalize_lower_triangle_with_pzheev'
+
+      COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: work
+      COMPLEX(KIND=dp), DIMENSION(1)                     :: size_work
+      INTEGER                                            :: handle, i, n
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: rwork
+      REAL(KIND=dp), DIMENSION(1)                        :: size_rwork
+
+      CALL timeset(routineN, handle)
+
+      n = matrix%matrix_struct%nrow_global
+      DO i = 1, n
+         CALL cp_cfm_set_element(matrix, i, i, diagonal(i))
+      END DO
+
+      ! work space query
+      CALL pzheev('V', 'L', n, matrix%local_data(1, 1), 1, 1, matrix%matrix_struct%descriptor, eigenvalues(1), &
+                  eigenvectors%local_data(1, 1), 1, 1, eigenvectors%matrix_struct%descriptor, &
+                  size_work(1), -1, size_rwork(1), -1, info)
+      ALLOCATE (work(CEILING(REAL(size_work(1), KIND=dp))), rwork(CEILING(size_rwork(1))))
+      CALL pzheev('V', 'L', n, matrix%local_data(1, 1), 1, 1, matrix%matrix_struct%descriptor, eigenvalues(1), &
+                  eigenvectors%local_data(1, 1), 1, 1, eigenvectors%matrix_struct%descriptor, &
+                  work(1), SIZE(work), rwork(1), SIZE(rwork), info)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE diagonalize_lower_triangle_with_pzheev
+#endif
 
 ! **************************************************************************************************
 !> \brief Raise the positive spectral part of a Hermitian matrix to a real power.
