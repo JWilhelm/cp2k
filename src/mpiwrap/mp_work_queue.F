@@ -62,12 +62,11 @@ CONTAINS
 
       IF (comm%num_pe > 1) THEN
          CALL queue%window%allocate_counter(queue%comm, queue%next_chunk)
-         queue%next_chunk(1) = 0
          CALL queue%window%lock_all()
-         CALL queue%comm%sync()
       ELSE
-         ALLOCATE (queue%next_chunk(1), source=0_int_8)
+         ALLOCATE (queue%next_chunk(1))
       END IF
+      CALL queue%reset()
    END SUBROUTINE work_queue_create
 
 ! **************************************************************************************************
@@ -102,8 +101,8 @@ CONTAINS
    END SUBROUTINE work_queue_claim
 
 ! **************************************************************************************************
-!> \brief Collectively restart the same jobs after all local threads have stopped claiming.
-!> \param queue active queue
+!> \brief Collectively start with the first job, in a new queue or after all local threads have stopped claiming.
+!> \param queue queue whose counter may have any value
 ! **************************************************************************************************
    SUBROUTINE work_queue_reset(queue)
       CLASS(mp_work_queue_type), INTENT(INOUT)           :: queue
