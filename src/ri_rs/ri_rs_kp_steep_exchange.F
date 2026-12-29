@@ -56,10 +56,13 @@ MODULE ri_rs_kp_steep_exchange
    USE physcon,                              ONLY: evolt
    USE qs_environment_types,                 ONLY: qs_environment_type
    USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid
-   USE ri_rs_kp_X_ll_fft,                    ONLY: supercell_images_of_cell
+   USE ri_rs_kp_X_ll_fft,                    ONLY: ll_images_batch,&
+                                                   nearest_cells_of_displacement,&
+                                                   prepare_nearest_cell_search
    USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
    USE ri_rs_kp_orbitals_on_grid,            ONLY: mo_coefficients_of_rank
-   USE ri_rs_kp_types,                       ONLY: one_centre_expansion_type,&
+   USE ri_rs_kp_types,                       ONLY: nearest_cell_search_type,&
+                                                   one_centre_expansion_type,&
                                                    steep_exchange_type
    USE ri_rs_regularized_metric_inverse,     ONLY: regularized_inverse_eigenvalues,&
                                                    regularized_metric_inverse_adjoint,&
@@ -392,7 +395,7 @@ CONTAINS
          CALL env%sum(multipole_occ)
          IF (PRESENT(dE_dR)) CALL env%sum(multipole_all_occ)
          ! the adjoints are allocated only for forces (absent otherwise)
-         CALL compensation_compensation_exchange(steep_env, madelung_shifted, &
+         CALL compensation_compensation_exchange(steep_env, atom_positions, madelung_shifted, &
                                                  own_coeff(:, :, :, ispin), coeff_occ, &
                                                  multipole_occ, multipole_own, hard_functions, &
                                                  valence_functions, ch_function, &
@@ -1084,8 +1087,9 @@ CONTAINS
 !>        T_αα'(k) = Σ_k' W_c(α)c(α')(k - k') P_αα'(k') and P(k') = A(k') A(k')†. P is stored for
 !>        the n_h + n_ch different rows of A (the first kind does not depend on c) and for one
 !>        block of k' at a time. For k off the k mesh (band path), W(k - k') is the Fourier
-!>        interpolation of W from the mesh, as for the valence functions.
+!>        sum of W(R) over the cells R nearest to R_a - R_b, as for the valence functions.
 !> \param steep_env diffuse and steep parts of the AO functions, orbitals, k mesh and RI-RS data
+!> \param atom_positions R_a, in the cell
 !> \param madelung v_M of the Born-von Kármán supercell for the q mesh of the RI-RS terms
 !> \param own_coeff C(k) of the k of this rank
 !> \param coeff_occ C_occ(k') of the k' of the mesh
@@ -1108,13 +1112,13 @@ CONTAINS
 !> \param coulomb_adjoint forces: Y_ab(q) with dE = Re Σ_q Σ_ab Y_ab(q) dW_ab(q), q of the mesh
 !>        (rank-partial sums), is added
 ! **************************************************************************************************
-   SUBROUTINE compensation_compensation_exchange(steep_env, madelung, own_coeff, coeff_occ, &
-                                                 multipole_occ, multipole_own, hard_functions, &
+   SUBROUTINE compensation_compensation_exchange(steep_env, atom_positions, madelung, own_coeff, &
+                                                 coeff_occ, multipole_occ, multipole_own, hard_functions, &
                                                  valence_functions, ch_function, ch_comp, ch_hard, &
                                                  coulomb_mesh, sigma_compensation, sigma_head, &
                                                  matrices, multipole_adjoint, coulomb_adjoint)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
-      REAL(KIND=dp), INTENT(IN)                          :: madelung
+      REAL(KIND=dp), INTENT(IN)                          :: atom_positions(:, :), madelung
       COMPLEX(KIND=dp), INTENT(IN)                       :: own_coeff(:, :, :), coeff_occ(:, :, :), &
                                                             multipole_occ(:, :, :), &
                                                             multipole_own(:, :, :)
@@ -1128,20 +1132,22 @@ CONTAINS
                                                             coulomb_adjoint(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compensation_compensation_exchange'
-      REAL(KIND=dp), PARAMETER :: eps_on_mesh = 1.0E-6_dp, p_elements_per_block = 2.5E7_dp
+      REAL(KIND=dp), PARAMETER :: p_elements_per_block = 2.5E7_dp
 
       COMPLEX(KIND=dp), ALLOCATABLE :: a_adjoint(:, :, :), a_rows(:, :), b(:, :), &
-         b_adjoint(:, :, :), cell_phase(:), coulomb(:, :, :), coulomb_cells(:, :, :), o(:, :, :), &
-         own_phase(:, :), p(:, :, :), t(:, :, :), tb(:, :), wo(:, :), y_mesh(:, :, :)
+         b_adjoint(:, :, :), coulomb(:, :, :), coulomb_cells(:, :, :), o(:, :, :), p(:, :, :), &
+         t(:, :, :), tb(:, :), wo(:, :), y_mesh(:, :, :)
       INTEGER :: alpha, alpha_p, first_kp, first_own, handle, i, i_block, i_cell, i_cls, i_kp, &
          i_local, i_own, j_kp, mesh(3), n_alpha, n_block, n_ch, n_comp, n_function, n_h, &
          n_in_block, n_kp_scf, n_mo, n_occ, n_own, n_own_block, n_own_in_block, n_rows
       INTEGER, ALLOCATABLE                               :: bvk_cells(:, :), class_of_block(:), &
                                                             comp_of_alpha(:), row_of_alpha(:)
       LOGICAL                                            :: forces
-      REAL(KIND=dp)                                      :: energy_scale, q_mesh(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: q_of_class(:, :)
+      REAL(KIND=dp)                                      :: energy_scale
+      REAL(KIND=dp), ALLOCATABLE                         :: comp_positions(:, :), q(:, :), &
+                                                            q_of_class(:, :)
       TYPE(mp_para_env_type), POINTER                    :: env
+      TYPE(nearest_cell_search_type)                     :: search
 
       CALL timeset(routineN, handle)
 
@@ -1165,27 +1171,22 @@ CONTAINS
                 y_mesh(SIZE(coulomb_mesh, 1), SIZE(coulomb_mesh, 2), MERGE(n_kp_scf, 0, forces)), &
                 SOURCE=z_zero)
 
-      ! W(R) = 1/N_k Σ_q e^{-iq·R} W(q) on the cells R of the Born-von Kármán supercell. The
-      ! reciprocal-space sum at k - k' off the mesh would hold 4π/(Ω|k - k'|²), which diverges next
-      ! to a mesh point, although -v_M below already holds the q → 0 term at every k.
       mesh = steep_env%mesh
       n_comp = SIZE(coulomb_mesh, 1)
-      ALLOCATE (bvk_cells(3, n_kp_scf), q_of_class(3, n_kp_scf), &
-                coulomb_cells(n_comp, n_comp, n_kp_scf), own_phase(n_kp_scf, n_own))
-      DO i_cell = 1, n_kp_scf
-         bvk_cells(:, i_cell) = cell_of_class(i_cell, mesh)
-      END DO
-      q_of_class(:, :) = REAL(bvk_cells, dp)/SPREAD(REAL(mesh, dp), 2, n_kp_scf)
-      CALL k_grid_to_cell_fft(coulomb_mesh, q_of_class, mesh, bvk_cells, coulomb_cells)
-      ! e^{ik·R} of the k of this rank; for k - k' off the mesh, W(k - k') = Σ_R W(R) e^{ik·R}
-      ! e^{-ik'·R} (k' on the Γ-centred mesh, so e^{-ik'·R} is the same for all images of R).
-      ! The images are the shortest R + N L, not the shortest R + N L + τ_a - τ_b of the atom pair:
-      ! exact on the mesh, smooth between mesh points, where Σˣ depends on the choice of the origin
-      ! of the crystal by an error that vanishes with the k mesh (LiH: 4 meV for 2x2x2, less than
-      ! 1 meV for 4x4x4)
-      CALL bloch_phases_of_shortest_images(steep_env, bvk_cells, &
-                                           steep_env%xkp(:, env%mepos + 1:steep_env%nkp:env%num_pe), &
-                                           own_phase)
+      ! k off the k mesh (band path): W(R) = 1/N_k Σ_q e^{-iq·R} W(q) on the cells R of the k mesh. The
+      ! reciprocal-space sum at k - k' off the mesh would hold 4π/(Ω|k - k'|²), which diverges next
+      ! to a mesh point, although -v_M below already holds the q → 0 term at every k.
+      IF (steep_env%nkp > n_kp_scf) THEN
+         ALLOCATE (bvk_cells(3, n_kp_scf), q_of_class(3, n_kp_scf), &
+                   coulomb_cells(n_comp, n_comp, n_kp_scf), comp_positions(3, n_comp))
+         DO i_cell = 1, n_kp_scf
+            bvk_cells(:, i_cell) = cell_of_class(i_cell, mesh)
+         END DO
+         q_of_class(:, :) = REAL(bvk_cells, dp)/SPREAD(REAL(mesh, dp), 2, n_kp_scf)
+         CALL k_grid_to_cell_fft(coulomb_mesh, q_of_class, mesh, bvk_cells, coulomb_cells)
+         comp_positions(:, :) = atom_positions(:, [((i - 1)/n_lm_compensation + 1, i=1, n_comp)])
+         CALL prepare_nearest_cell_search(search, steep_env%ri_rs%cell%hmat, steep_env%ri_rs%cell%perd, mesh)
+      END IF
 
       ! T_αα'(k) for blocks of the k of this rank, summed over blocks of k': P(k') of all k' and
       ! T(k) of all k at once would need n_rows² N_k and n_alpha² N_k/N_ranks complex numbers;
@@ -1193,7 +1194,7 @@ CONTAINS
       n_block = MAX(1, MIN(n_kp_scf, INT(p_elements_per_block/REAL(n_rows, dp)**2)))
       n_own_block = MAX(1, MIN(n_own, INT(p_elements_per_block/REAL(n_alpha, dp)**2)))
       ALLOCATE (t(n_alpha, n_alpha, n_own_block), p(n_rows, n_rows, n_block), &
-                coulomb(n_comp, n_comp, n_block), class_of_block(n_block), b(n_alpha, n_mo), &
+                coulomb(n_comp, n_comp, n_block), class_of_block(n_block), q(3, n_block), b(n_alpha, n_mo), &
                 tb(n_alpha, n_mo), o(n_alpha, n_alpha, MERGE(n_own_block, 0, forces)))
       DO first_own = 1, n_own, n_own_block
          n_own_in_block = MIN(n_own_block, n_own - first_own + 1)
@@ -1225,36 +1226,23 @@ CONTAINS
             !$OMP END PARALLEL DO
             DO i_own = 1, n_own_in_block
                i_kp = env%mepos + 1 + (first_own + i_own - 2)*env%num_pe
-               ! W(k - k'): k - k' of the mesh from the table, other k (band path) interpolated
-               !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(DYNAMIC) &
-               !$OMP SHARED(steep_env, bvk_cells, class_of_block, coulomb, coulomb_cells) &
-               !$OMP SHARED(coulomb_mesh, first_kp, first_own, forces, i_kp, i_own, mesh, n_comp) &
-               !$OMP SHARED(n_in_block) &
-               !$OMP SHARED(n_kp_scf, own_phase) &
-               !$OMP PRIVATE(cell_phase, i_cell, j_kp, q_mesh)
-               DO i_block = 1, n_in_block
-                  j_kp = first_kp + i_block - 1
-                  q_mesh(:) = (steep_env%xkp(:, i_kp) - steep_env%xkp(:, j_kp))* &
-                              REAL(mesh, dp)
-                  ! k - k' is a vector of the k mesh: (k - k') N has integer components within
-                  ! eps_on_mesh
-                  IF (ALL(ABS(q_mesh - ANINT(q_mesh)) < eps_on_mesh)) THEN
-                     class_of_block(i_block) = class_of_cell(NINT(q_mesh), mesh)
+               ! W(q), q = k - k' in units of the reciprocal lattice vectors. For k off the k mesh (band
+               ! path), W_ab(q) = Σ_R e^{iq·R} W_ab(R) with the cells R nearest to R_a - R_b
+               q(:, 1:n_in_block) = SPREAD(steep_env%xkp(:, i_kp), 2, n_in_block) - &
+                                    steep_env%xkp(:, first_kp:first_kp + n_in_block - 1)
+               IF (i_kp <= n_kp_scf) THEN
+                  !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
+                  !$OMP SHARED(class_of_block, coulomb, coulomb_mesh, mesh, n_in_block, q)
+                  DO i_block = 1, n_in_block
+                     class_of_block(i_block) = class_of_cell(NINT(q(:, i_block)*mesh), mesh)
                      coulomb(:, :, i_block) = coulomb_mesh(:, :, class_of_block(i_block))
-                  ELSE
-                     CPASSERT(.NOT. forces)
-                     ALLOCATE (cell_phase(n_kp_scf))
-                     DO i_cell = 1, n_kp_scf
-                        cell_phase(i_cell) = own_phase(i_cell, first_own + i_own - 1)* &
-                                             EXP(-gaussi*twopi*SUM(steep_env%xkp(:, j_kp)* &
-                                                                   REAL(bvk_cells(:, i_cell), dp)))
-                     END DO
-                     CALL zgemv('N', n_comp**2, n_kp_scf, z_one, coulomb_cells, n_comp**2, cell_phase, &
-                                1, z_zero, coulomb(:, :, i_block), 1)
-                     DEALLOCATE (cell_phase)
-                  END IF
-               END DO
-               !$OMP END PARALLEL DO
+                  END DO
+                  !$OMP END PARALLEL DO
+               ELSE
+                  CALL bloch_sums_of_nearest_cells(steep_env, search, comp_positions, comp_positions, &
+                                                   coulomb_cells, q(:, 1:n_in_block), [0, 0, 0], &
+                                                   coulomb(:, :, 1:n_in_block))
+               END IF
                !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
                !$OMP SHARED(comp_of_alpha, coulomb, i_own, n_alpha, n_in_block, p, row_of_alpha, t) &
                !$OMP PRIVATE(alpha, i_block)
@@ -1331,8 +1319,7 @@ CONTAINS
             END IF
          END DO
       END DO
-      DEALLOCATE (t, p, coulomb, class_of_block, bvk_cells, q_of_class, coulomb_cells, own_phase, b, &
-                  tb, o)
+      DEALLOCATE (t, p, coulomb, class_of_block, q, b, tb, o)
 
       ! G^A of all k' to the k' of this rank: dQ = dA C_occᵀ with the valence λ of A
       IF (forces) THEN
@@ -1422,8 +1409,7 @@ CONTAINS
                                                             multipole_adjoint(:, :, :)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'valence_compensation_exchange'
-      REAL(KIND=dp), PARAMETER                           :: elements_per_batch = 1.0E7_dp, &
-                                                            z_elements_per_block = 5.0E8_dp
+      REAL(KIND=dp), PARAMETER :: elements_per_batch = 1.0E7_dp, z_elements_per_block = 5.0E8_dp
 
       COMPLEX(KIND=dp), ALLOCATABLE :: b(:, :), b_occ(:, :), beta(:, :, :), bloch_phase(:, :), &
          coeff_hard_occ(:, :, :), coeff_valence_occ(:, :, :), g_R(:, :, :), gamma_R(:, :, :), &
@@ -1439,9 +1425,11 @@ CONTAINS
       LOGICAL                                            :: forces
       REAL(KIND=dp)                                      :: energy_scale, grid_frac(3), &
                                                             image_offset(3)
-      REAL(KIND=dp), ALLOCATABLE                         :: atom_frac(:, :), image_sign(:, :, :), &
+      REAL(KIND=dp), ALLOCATABLE                         :: atom_frac(:, :), column_positions(:, :), &
+                                                            image_sign(:, :, :), &
                                                             phi_cells(:, :, :), phi_R(:, :)
       TYPE(mp_para_env_type), POINTER                    :: env
+      TYPE(nearest_cell_search_type)                     :: search
 
 ! z(k) of all k is held for z_elements_per_block complex numbers (8 GB) of steep functions at once
 
@@ -1458,8 +1446,7 @@ CONTAINS
       n_comp = SIZE(potential_of_compensation, 2)
       n_cells_3c = steep_env%n_ao_images
 
-      ! cells of the Born-von Kármán supercell, centred at the origin; Fourier phases between them
-      ! and k (for k off the mesh, e^{ik·R} averaged over the shortest images of R)
+      ! one cell R, 0 <= R_i < N_i, of every class R + N L; Fourier phases between them and the k mesh
       mesh = steep_env%mesh
       n_cells_bvk = PRODUCT(mesh)
       ALLOCATE (bvk_cells(3, n_cells_bvk))
@@ -1472,7 +1459,7 @@ CONTAINS
       ALLOCATE (atom_frac(3, SIZE(atom_positions, 2)))
       atom_frac(:, :) = MATMUL(steep_env%ri_rs%cell%h_inv, atom_positions)
       ALLOCATE (bloch_phase(n_kp_scf, n_cells_bvk), phase_forward(n_kp_scf, n_cells_bvk), &
-                phase_back(n_cells_bvk, n_kp))
+                phase_back(n_cells_bvk, n_kp_scf))
       DO i_cell = 1, n_cells_bvk
          DO j_kp = 1, n_kp_scf
             bloch_phase(j_kp, i_cell) = EXP(-gaussi*twopi*SUM(steep_env%ri_rs_kp%qpoints%xkp(:, &
@@ -1484,8 +1471,7 @@ CONTAINS
                                                                      dp)))/REAL(n_kp_scf, dp)
          END DO
       END DO
-      CALL bloch_phases_of_shortest_images(steep_env, bvk_cells, steep_env%xkp(:, 1:n_kp), &
-                                           phase_back)
+      phase_back(:, :) = REAL(n_kp_scf, dp)*CONJG(TRANSPOSE(phase_forward))
       ! E = s/(2N_k) Σ_kn Σ_n(k) = -s/N_k Re Σ_kn Σ_l ψᵛ_n(k, r_l)* S_ln(k)
       forces = PRESENT(xi_own)
       energy_scale = steep_env%exchange_prefactor/REAL(n_kp_scf, dp)
@@ -1496,7 +1482,10 @@ CONTAINS
       n_threads = 1
 !$    n_threads = omp_get_max_threads()
       cells_per_thread = (n_cells_bvk + n_threads - 1)/n_threads
-      k_per_thread = (n_kp + n_threads - 1)/n_threads
+      k_per_thread = (n_kp_scf + n_threads - 1)/n_threads
+      IF (n_kp > n_kp_scf) THEN
+         CALL prepare_nearest_cell_search(search, steep_env%ri_rs%cell%hmat, steep_env%ri_rs%cell%perd, mesh)
+      END IF
 
       ! blocks of steep functions h with their pairs (c, h): z(k) of all steep functions and all k at
       ! once can need more memory than an MPI rank has (Bi2O3, 703 k-points: 55 GB)
@@ -1505,12 +1494,18 @@ CONTAINS
       DO first_h = 1, SIZE(hard_functions), n_h_per_block
          n_h = MIN(n_h_per_block, SIZE(hard_functions) - first_h + 1)
          n_ch = COUNT(ch_hard >= first_h .AND. ch_hard < first_h + n_h)
-         ALLOCATE (ch_of_block(n_ch), comp_of_block(n_ch), hard_of_block(n_ch))
+         ALLOCATE (ch_of_block(n_ch), comp_of_block(n_ch), hard_of_block(n_ch), &
+                   column_positions(3, n_h + n_ch))
          ch_of_block(:) = PACK([(i_ch, i_ch=1, SIZE(ch_hard))], &
                                ch_hard >= first_h .AND. ch_hard < first_h + n_h)
          n_steep = n_h + n_ch
          comp_of_block(:) = ch_comp(ch_of_block)
          hard_of_block(:) = ch_hard(ch_of_block) - first_h + 1
+         DO i_ch = 1, n_ch
+            i_atom = (comp_of_block(i_ch) - 1)/n_lm_compensation + 1
+            column_positions(:, i_ch) = atom_positions(:, i_atom)
+            column_positions(:, n_ch + hard_of_block(i_ch)) = atom_positions(:, i_atom)
+         END DO
          ALLOCATE (coeff_hard_occ(n_h, n_occ, n_kp_scf))
          coeff_hard_occ(:, :, :) = coeff_occ(hard_functions(first_h:first_h + n_h - 1), :, :)
          n_batch &
@@ -1637,17 +1632,26 @@ CONTAINS
                END DO
             END DO
             !$OMP END PARALLEL DO
-            ! s(k) = Σ_R e^{ik·R} u(R) and z(k) = Σ_l ϕ(k, r_l)* s_l(k) for all k
+            ! s(k) = Σ_R e^{ik·R} u(R) and z(k) = Σ_l ϕ(k, r_l)* s_l(k) for all k: first the k mesh,
+            ! where all cells R + N L have the same e^{ik·R} u(R)
             !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
-            !$OMP SHARED(k_per_thread, n_batch, n_cells_bvk, n_kp, n_steep, phase_back, s, u) &
+            !$OMP SHARED(k_per_thread, n_batch, n_cells_bvk, n_kp_scf, n_steep, phase_back, s, u) &
             !$OMP PRIVATE(n_block)
-            DO first_block = 1, n_kp, k_per_thread
-               n_block = MIN(k_per_thread, n_kp - first_block + 1)
+            DO first_block = 1, n_kp_scf, k_per_thread
+               n_block = MIN(k_per_thread, n_kp_scf - first_block + 1)
                CALL zgemm('N', 'N', n_batch*n_steep, n_block, n_cells_bvk, z_one, u, n_batch*n_steep, &
                           phase_back(1, first_block), n_cells_bvk, z_zero, s(1, 1, first_block), &
                           n_batch*n_steep)
             END DO
             !$OMP END PARALLEL DO
+            ! k off the mesh (band path): the cells nearest to r_l - R_a
+            IF (n_kp > n_kp_scf) THEN
+               CALL bloch_sums_of_nearest_cells(steep_env, search, &
+                                                steep_env%ri_rs%grid_points(:, first_l:last_l), &
+                                                column_positions, u, steep_env%xkp(:, n_kp_scf + 1:n_kp), &
+                                                shift_parity_of_mesh(mesh, steep_env%xkp(:, 1)), &
+                                                s(:, :, n_kp_scf + 1:))
+            END IF
             !$OMP PARALLEL DO DEFAULT(NONE) SCHEDULE(STATIC) &
             !$OMP SHARED(n_batch, n_function, n_kp, n_steep, phi_k, s, z)
             DO i_kp = 1, n_kp
@@ -1750,8 +1754,8 @@ CONTAINS
             END DO
             DEALLOCATE (beta, g_R, gamma_R, occ_z)
          END IF
-         DEALLOCATE (b, ch_of_block, coeff_hard_occ, comp_of_block, hard_of_block, image_sign, phi_cells, &
-                     phi_R, potential_R, psi, s, t, t_R, u, y, z)
+         DEALLOCATE (b, ch_of_block, column_positions, coeff_hard_occ, comp_of_block, hard_of_block, &
+                     image_sign, phi_cells, phi_R, potential_R, psi, s, t, t_R, u, y, z)
       END DO
 
       CALL timestop(handle)
@@ -3818,53 +3822,100 @@ CONTAINS
    END FUNCTION class_of_cell
 
 ! **************************************************************************************************
-!> \brief e^{ik·R} of the cells R of the Born-von Kármán supercell, averaged over the shortest
-!>        images R + N L of each cell (supercell_images_of_cell),
+!> \brief Bloch sums of a function of two centres r_x and R_y (grid point and atom, or two atoms)
+!>        that is known on the N₁ x N₂ x N₃ cells R of the k mesh,
 !>
-!>           phase(R, k) = Σ_L w_L (-1)^(p·L) e^{ik·(R + N L)},
+!>           f_xy(k) = Σ_R e^{ik·R} f_xy(R),   f_xy(R + N L) = (-1)^(p·L) f_xy(R),
 !>
-!>        p the shift parity of the k mesh (shift_parity_of_mesh): e^{ik·N L} = (-1)^(p·L) for k on
-!>        the mesh, so that all images give e^{ik·R} there. For other k (band path) the average
-!>        makes
-!>        the Fourier interpolation from the mesh smooth and keeps the point symmetry.
-!> \param steep_env diffuse and steep parts of the AO functions, orbitals, k mesh and RI-RS data
-!> \param cells integer lattice vectors R, 0 <= R_i < N_i
+!>        with N L = (N₁L₁, N₂L₂, N₃L₃) for integers L_i. All cells R + N L give the same term at the
+!>        points of the k mesh, but not between them. The sum takes the cell with the shortest distance
+!>        |r_x - R_y - R|; equally near cells share the weight. Same algorithm as
+!>        ll_images_at_k_points, for complex functions of rows x and columns y.
+!> \param steep_env cell and k mesh
+!> \param search prepared search for the nearest cells
+!> \param row_positions r_x
+!> \param column_positions R_y
+!> \param f_cells f_xy(R), indexed (x, y, class of R as in cell_of_class)
 !> \param xkp k in units of the reciprocal lattice vectors
-!> \param phase averaged e^{ik·R}, (cell, k)
+!> \param shift_parity p: 1 in the directions in which f changes sign from R to R + N_i a_i
+!> \param f_k f_xy(k), indexed (x, y, k); rows after the last r_x are zero
 ! **************************************************************************************************
-   SUBROUTINE bloch_phases_of_shortest_images(steep_env, cells, xkp, phase)
+   SUBROUTINE bloch_sums_of_nearest_cells(steep_env, search, row_positions, column_positions, &
+                                          f_cells, xkp, shift_parity, f_k)
       TYPE(steep_exchange_type), INTENT(IN)              :: steep_env
-      INTEGER, INTENT(IN)                                :: cells(:, :)
+      TYPE(nearest_cell_search_type), INTENT(IN)         :: search
+      REAL(KIND=dp), INTENT(IN)                          :: row_positions(:, :), &
+                                                            column_positions(:, :)
+      COMPLEX(KIND=dp), INTENT(IN)                       :: f_cells(:, :, :)
       REAL(KIND=dp), INTENT(IN)                          :: xkp(:, :)
-      COMPLEX(KIND=dp), INTENT(OUT)                      :: phase(:, :)
+      INTEGER, INTENT(IN)                                :: shift_parity(3)
+      COMPLEX(KIND=dp), INTENT(OUT)                      :: f_k(:, :, :)
 
-      INTEGER                                            :: i_cell, i_image, i_kp, image_cell(3), &
-                                                            shift_parity(3)
-      REAL(KIND=dp)                                      :: cell_image_weight, h_inv(3, 3), &
-                                                            sign_of_image
-      REAL(KIND=dp), ALLOCATABLE                         :: cell_images(:, :)
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'bloch_sums_of_nearest_cells'
 
-      shift_parity(:) = shift_parity_of_mesh(steep_env%mesh, steep_env%xkp(:, 1))
-      h_inv(:, :) = inv_3x3(steep_env%ri_rs%cell%hmat)
-      phase(:, :) = z_zero
-      DO i_cell = 1, SIZE(cells, 2)
-         CALL supercell_images_of_cell(steep_env%ri_rs%cell%hmat, steep_env%ri_rs%cell%perd, &
-                                       steep_env%mesh, cells(:, i_cell), cell_images, &
-                                       cell_image_weight)
-         DO i_image = 1, SIZE(cell_images, 2)
-            image_cell(:) = NINT(MATMUL(h_inv, cell_images(:, i_image)))
-            sign_of_image = REAL(1 - 2*MODULO(SUM((image_cell - cells(:, i_cell))/steep_env%mesh* &
-                                                  shift_parity), 2), dp)
-            DO i_kp = 1, SIZE(xkp, 2)
-               phase(i_cell, i_kp) = phase(i_cell, i_kp) + &
-                                     cell_image_weight*sign_of_image* &
-                                     EXP(gaussi*twopi* &
-                                         DOT_PRODUCT(xkp(:, i_kp), REAL(image_cell, dp)))
+      COMPLEX(KIND=dp), ALLOCATABLE                      :: images(:, :), phase(:, :), sums(:, :)
+      INTEGER                                            :: cell(3), column, first_row, handle, i, &
+                                                            i_kp, j, mesh(3), n_c, n_kp, &
+                                                            n_nearest, n_row, n_wraps(3), row
+      INTEGER, ALLOCATABLE                               :: i_c(:), i_mesh_cell(:), image_shift(:, :)
+      REAL(KIND=dp)                                      :: displacement(3), sign_of_cell
+      REAL(KIND=dp), ALLOCATABLE                         :: weight(:)
+
+      CALL timeset(routineN, handle)
+
+      mesh(:) = steep_env%mesh
+      n_c = SIZE(search%cells, 2)
+      n_kp = SIZE(xkp, 2)
+      f_k(:, :, :) = z_zero
+      ! R = s + c: lattice vector s nearest to r_x - R_y per direction (image_shift), c in search%cells.
+      ! e^{ik·R} = e^{ik·s} e^{ik·c}: all x and y share the phases e^{ik·c}
+      ALLOCATE (phase(n_c, n_kp))
+      phase(:, :) = EXP(gaussi*twopi*MATMUL(TRANSPOSE(REAL(search%cells, dp)), xkp))
+      !$OMP PARALLEL DEFAULT(NONE) &
+      !$OMP SHARED(column_positions, f_cells, f_k, mesh, n_c, n_kp, phase, row_positions, search) &
+      !$OMP SHARED(shift_parity, steep_env, xkp) &
+      !$OMP PRIVATE(cell, column, displacement, first_row, i, i_c, i_kp, i_mesh_cell, image_shift) &
+      !$OMP PRIVATE(images, j, n_nearest, n_row, n_wraps, row, sign_of_cell, sums, weight)
+      ALLOCATE (images(n_c, ll_images_batch), sums(ll_images_batch, n_kp), i_c(n_c), &
+                i_mesh_cell(n_c), image_shift(3, ll_images_batch), weight(n_c))
+      !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC)
+      DO column = 1, SIZE(column_positions, 2)
+         DO first_row = 1, SIZE(row_positions, 2), ll_images_batch
+            n_row = MIN(ll_images_batch, SIZE(row_positions, 2) - first_row + 1)
+            images(:, 1:n_row) = z_zero
+            DO i = 1, n_row
+               row = first_row + i - 1
+               displacement(:) = row_positions(:, row) - column_positions(:, column)
+               image_shift(:, i) = steep_env%ri_rs%cell%perd* &
+                                   NINT(MATMUL(steep_env%ri_rs%cell%h_inv, displacement))
+               CALL nearest_cells_of_displacement(search, mesh, displacement, image_shift(:, i), &
+                                                  steep_env%ri_rs%cell%hmat, n_nearest, i_c, &
+                                                  i_mesh_cell, weight)
+               DO j = 1, n_nearest
+                  cell(:) = image_shift(:, i) + search%cells(:, i_c(j))
+                  n_wraps(:) = (cell - MODULO(cell, mesh))/mesh
+                  sign_of_cell = REAL(1 - 2*MODULO(DOT_PRODUCT(shift_parity, n_wraps), 2), dp)
+                  images(i_c(j), i) = sign_of_cell*weight(j)*f_cells(row, column, class_of_cell(cell, mesh))
+               END DO
+            END DO
+            CALL zgemm('T', 'N', n_row, n_kp, n_c, z_one, images, n_c, phase, n_c, z_zero, &
+                       sums, ll_images_batch)
+            DO i_kp = 1, n_kp
+               DO i = 1, n_row
+                  f_k(first_row + i - 1, column, i_kp) = &
+                     sums(i, i_kp)*EXP(gaussi*twopi*DOT_PRODUCT(xkp(:, i_kp), &
+                                                                REAL(image_shift(:, i), dp)))
+               END DO
             END DO
          END DO
-         DEALLOCATE (cell_images)
       END DO
-   END SUBROUTINE bloch_phases_of_shortest_images
+      !$OMP END DO
+      DEALLOCATE (i_c, i_mesh_cell, image_shift, images, sums, weight)
+      !$OMP END PARALLEL
+
+      CALL timestop(handle)
+
+   END SUBROUTINE bloch_sums_of_nearest_cells
 
 ! **************************************************************************************************
 !> \brief Second moment of the remainder ρˢ_a - ĝ_a of a pair density of atom a as a matrix of the
