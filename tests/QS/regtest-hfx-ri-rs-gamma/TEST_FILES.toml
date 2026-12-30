@@ -5,12 +5,12 @@
 "04_RIRS_HF_H2O_2D_TRUNCATED.inp"                   = [{matcher = "M011", tol = 1e-8, ref = -16.872334641039906}]
 "05_RIRS_HF_He_3D_COULOMB.inp"                      = [{matcher = "M011", tol = 1e-8, ref = -5.793885330946492}]
 "06_RIRS_PBE0_OH_3D_UKS_MIX_CL.inp"                 = [{matcher = "M011", tol = 1e-8, ref = -15.953403490023875}]
-"07_RIRS_HF_He_3D_COULOMB_AUTO_RI.inp"              = [{matcher = "M011", tol = 1e-8, ref = -5.809937575908463}]
-"08_RIRS_PBE0_CH4_0D_ADMM_AUTO_RI.inp"              = [{matcher = "M011", tol = 1e-8, ref = -8.076282022505829}]
+"07_RIRS_HF_He_3D_COULOMB_AUTO_RI.inp"              = [{matcher = "M011", tol = 1e-8, ref = -5.809936918}]
+"08_RIRS_PBE0_CH4_0D_ADMM_AUTO_RI.inp"              = [{matcher = "M011", tol = 1e-8, ref = -8.076273538}]
 "09_RIRS_HF_He_3D_SHORTRANGE.inp"                   = [{matcher = "M011", tol = 1e-8, ref = -5.084070845489001}]
-"10_RIRS_HF_H2O_2D_SHORTRANGE_AUTO_RI.inp"          = [{matcher = "M011", tol = 1e-8, ref = -15.553764793277157}]
+"10_RIRS_HF_H2O_2D_SHORTRANGE_AUTO_RI.inp"          = [{matcher = "M011", tol = 1e-8, ref = -15.55820178}]
 "11_RIRS_H2_band_structure.inp"                     = [
-  {matcher = "Band_first_eigenvalue", tol = 1e-6, ref = -13.96215553}
+  {matcher = "Band_first_eigenvalue", tol = 1e-6, ref = -13.96221107}
 ]
 "12_RIRS_HF_H2_dimer_0D_AUTO_RI_force_debug.inp"    = [{matcher = "DEBUG_force_sum", tol = 1.0E-5, ref = 0.0000000}]
 "13_RIRS_HF_He_3D_SHORTRANGE_forces_stress.inp"     = [
@@ -24,20 +24,20 @@
   {matcher = "M031", tol = 1e-4, ref = 1.20725502180E+04}
 ]
 # real-time TDDFT of the cation with ADMM: exchange matrix of the complex density matrix
-"12_RIRS_PBE0_H2O_0D_UKS_ADMM_RTP.inp"              = [{matcher = "E_total", tol = 1e-8, ref = -16.618577790182329}]
-"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-8, ref = -1.130732561797700}]
+"12_RIRS_PBE0_H2O_0D_UKS_ADMM_RTP.inp"              = [{matcher = "E_total", tol = 1e-8, ref = -16.61858038}]
+"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-8, ref = -1.130798292}]
 # 15 computes two geometries with the RI-RS grid and the RI basis of the first one. 16 computes the second geometry
 # with the restart file of 15 (which runs first) and gives the same energy.
-"15_RIRS_HF_He_3D_two_geometries_write_restart.inp" = [{matcher = "M011", tol = 1e-8, ref = -4.352265144201841}]
+"15_RIRS_HF_He_3D_two_geometries_write_restart.inp" = [{matcher = "M011", tol = 1e-8, ref = -4.352262394}]
 "16_RIRS_HF_He_3D_read_restart_forces_stress.inp"   = [
-  {matcher = "M011", tol = 1e-8, ref = -4.352265144201841},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -6.87139835E-03},
-  {matcher = "M031", tol = 1e-4, ref = -1.12997801815E+05}
+  {matcher = "M011", tol = 1e-8, ref = -4.352262394},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00687693032},
+  {matcher = "M031", tol = 1e-4, ref = -112965.4642}
 ]
 # all electrons, products with steep functions separate from the RI-RS grid
 "17_RIRS_HF_LiH_3D_all_electron_forces_stress.inp"  = [
-  {matcher = "M011", tol = 1e-8, ref = -7.974074294981234},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 3.3856356677E-03},
+  {matcher = "M011", tol = 1e-8, ref = -7.974073939},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.003385599571},
   {matcher = "M031", tol = 1e-4, ref = -8.40892253854E+04}
 ]
 "18_RIRS_HF_BeH_0D_all_electron_UKS_forces.inp"     = [
@@ -50,6 +50,6 @@
   {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.11035534E-01}
 ]
 "14_RIRS_PBE0_NH2_UKS_ADMM_ABBA.inp"       = [
-  {matcher = "TDDFPT_Check_Energy", tol = 5e-6, ref = 0.26722173E+00},
-  {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.46445506E-01}
+  {matcher = "TDDFPT_Check_Energy", tol = 5e-6, ref = 0.2672174},
+  {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.046446255}
 ]

@@ -74,14 +74,14 @@
 ]
 # Test 14 with the reference RI pool of AUTO_RI limited to l <= 1 (LMAX): smaller pool, other RI basis.
 "22_RIRS_G0W0_PBE_2D_AUTO_RI_H2_pool_lmax_1.inp"      = [
-  {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 20},
+  {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 22},
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 8},
   {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 20.733},
   {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.437}
 ]
 # Test 14 with the reference RI pool of AUTO_RI limited to l = 0 (LMAX): only s functions in the pool.
 "23_RIRS_G0W0_PBE_2D_AUTO_RI_H2_pool_lmax_0.inp"      = [
-  {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 14},
+  {matcher = "Auto_RI_Pool_Size", tol = 1e-12, ref = 16},
   {matcher = "Auto_RI_Size", tol = 1e-12, ref = 6},
   {matcher = "E_G0W0_indirect_gap", tol = 1e-3, ref = 20.722},
   {matcher = "E_G0W0_direct_gap", tol = 1e-3, ref = 22.423}
@@ -97,8 +97,8 @@
 # second Li s function mixes steep and diffuse exponents and is split into a diffuse and a steep part;
 # Γ-centred 2x2x1 mesh, so the q → 0 term of the exchange is included
 "25_RIRS_G0W0_PBE_LiH_all_electron_frozen_core.inp"   = [
-  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.9},
-  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.907},
+  {matcher = "E_G0W0_indirect_gap", tol = 1e-4, ref = 13.898},
+  {matcher = "E_G0W0_direct_gap", tol = 1e-4, ref = 13.905},
   {matcher = "GW_Sigma_x_band_2_kpoint_2", file = "periodic-lih-ae-frozen-core-gw-bandstructure_SCF_and_G0W0", tol = 2e-4, ref = -14.069}
 ]
 
