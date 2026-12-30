@@ -106,7 +106,8 @@ MODULE ri_rs_api
    USE ri_rs_steep_products_forces,          ONLY: interaction_forces_stress_with_steep_functions,&
                                                    steep_products_forces_stress
    USE ri_rs_three_centre_integrals,         ONLY: build_3c_integral_block
-   USE ri_rs_types,                          ONLY: ri_rs_env,&
+   USE ri_rs_types,                          ONLY: erfc_zero_mode,&
+                                                   ri_rs_env,&
                                                    ri_rs_first_geometry_type,&
                                                    ri_rs_grid_opt_type,&
                                                    ri_rs_set_basis_and_parallel_environment,&
@@ -117,7 +118,7 @@ MODULE ri_rs_api
    PRIVATE
 
    ! RI-RS environment, basis sets and ranks
-   PUBLIC :: ri_rs_env, ri_rs_first_geometry_type, ri_rs_grid_opt_type, &
+   PUBLIC :: erfc_zero_mode, ri_rs_env, ri_rs_first_geometry_type, ri_rs_grid_opt_type, &
              ri_rs_set_basis_and_parallel_environment, rows_of_rank
 
    ! RI_RS input section

@@ -773,8 +773,11 @@ CONTAINS
             END IF
             IF (actual_x_data%do_hfx_ri_rs) THEN
                IF (ANY(nkp_grid < 1)) CPABORT("DFT%XC%HF%RI_RS requires a regular k-point mesh")
-               IF (ANY(cell%perd /= 1)) THEN
-                  CPABORT("DFT%XC%HF%RI_RS with k-points requires PERIODIC XYZ")
+               IF (COUNT(cell%perd == 1) < 2) THEN
+                  CPABORT("DFT%XC%HF%RI_RS with k-points requires two or three periodic directions")
+               END IF
+               IF (ANY(cell%perd == 0 .AND. nkp_grid /= 1)) THEN
+                  CPABORT("DFT%XC%HF%RI_RS requires one k-point along the nonperiodic direction")
                END IF
                CALL section_vals_val_get(hf_sub_section, "CUTOFF_RADIUS_RI", explicit=explicit)
                IF (explicit) CALL cp_abort(__LOCATION__, &
@@ -844,7 +847,7 @@ CONTAINS
                   IF (actual_x_data%do_hfx_ri_rs) THEN
                      CPABORT("RI-RS exchange with TRUNCATED requires omitting DFT%KPOINTS")
                   END IF
-               ELSE IF (COUNT(cell%perd /= 0) == 1 .OR. COUNT(cell%perd /= 0) == 2) THEN
+               ELSE IF (actual_x_data%do_hfx_ri_rs_gamma .AND. ANY(cell%perd /= 0) .AND. ANY(cell%perd == 0)) THEN
                   IF (ABS(scale_coulomb + scale_long_range) > eps_long_range_weight) THEN
                      CALL cp_abort(__LOCATION__, "DFT%XC%HF%RI_RS at the Gamma point of a 1D or "// &
                                    "2D cell needs an interaction without long-range Coulomb tail: "// &
@@ -853,12 +856,13 @@ CONTAINS
                END IF
             END IF
             ! RI-RS: the images R of K(R) reach CUTOFF_RADIUS beyond the AO overlap, by default half
-            ! the shortest edge of the Born-von Karman supercell of the cell at the start of the
+            ! the shortest periodic edge of the Born-von Karman supercell at the start of the
             ! run, kept in a cell optimisation. In a long or oblique supercell with the edges
             ! A_i = N_i a_i the default is larger, so that the shortest image of every atom pair
             ! enters. Subtracting multiples of A_3, A_2 and A_1, in this order, brings an image into
             ! the rectangular box around the atom with the edges |A_1|, |A_1 x A_2|/|A_1| and
-            ! |(A_1 x A_2).A_3|/|A_1 x A_2|: its distance is at most half the diagonal of this box.
+            ! |(A_1 x A_2).A_3|/|A_1 x A_2|: its distance is at most half the diagonal of this box
+            ! (slab: of the rectangle of the two periodic edges, distance in the plane).
             ! The two AO radii cover a part of this distance.
             IF (actual_x_data%do_hfx_ri_rs) THEN
                CALL section_vals_val_get(hf_sub_section, "CUTOFF_RADIUS", explicit=explicit)
@@ -867,12 +871,16 @@ CONTAINS
                                             r_val=actual_x_data%potential_parameter%cutoff_radius)
                ELSE
                   supercell(:, :) = cell%hmat*SPREAD(REAL(nkp_grid, dp), 1, 3)
-                  base_area = NORM2(vector_product(supercell(:, 1), supercell(:, 2)))
-                  half_diagonal = 0.5_dp*NORM2([NORM2(supercell(:, 1)), &
-                                                base_area/NORM2(supercell(:, 1)), &
-                                                ABS(det_3x3(supercell))/base_area])
+                  ASSOCIATE (axes => PACK([1, 2, 3], cell%perd == 1))
+                     base_area = NORM2(vector_product(supercell(:, axes(1)), supercell(:, axes(2))))
+                     half_diagonal = 0.5_dp*NORM2([NORM2(supercell(:, axes(1))), &
+                                                   base_area/NORM2(supercell(:, axes(1)))])
+                  END ASSOCIATE
+                  IF (ALL(cell%perd == 1)) THEN
+                     half_diagonal = NORM2([half_diagonal, 0.5_dp*ABS(det_3x3(supercell))/base_area])
+                  END IF
                   actual_x_data%potential_parameter%cutoff_radius = &
-                     MAX(0.5_dp*MINVAL(NORM2(supercell, DIM=1)), &
+                     MAX(0.5_dp*MINVAL(NORM2(supercell, DIM=1), MASK=cell%perd == 1), &
                          half_diagonal - 2.0_dp*MINVAL(actual_x_data%basis_parameter(:)%kind_radius))
                END IF
             END IF

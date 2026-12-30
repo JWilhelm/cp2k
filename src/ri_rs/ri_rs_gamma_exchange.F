@@ -92,7 +92,9 @@ MODULE ri_rs_gamma_exchange
                                                    charges_of_ri_functions
    USE ri_rs_memory_budget,                  ONLY: budget_after_reserve,&
                                                    real_bytes
-   USE ri_rs_types,                          ONLY: interaction_on_grid_type,&
+   USE ri_rs_types,                          ONLY: erfc_zero_mode,&
+                                                   interaction_on_grid_type,&
+                                                   periodic_area_2d,&
                                                    ri_rs_env,&
                                                    rows_of_rank
 #include "../base/base_uses.f90"
@@ -452,10 +454,7 @@ CONTAINS
          IF (n_periodic == 2) kappa = twopi*potential%cutoff_radius/periodic_area_2d(cell)
       ELSE IF (scale_long_range /= 0.0_dp) THEN
          ! −(b/Ω) ∫ erfc(ω r)/r d³r = −b π/(Ω ω²); 2D: −(b/A) ∫ erfc(ω ρ)/ρ d²ρ = −2√π b/(A ω)
-         IF (n_periodic == 3) kappa = -scale_long_range*pi/(cell%deth*potential%omega**2)
-         IF (n_periodic == 2) THEN
-            kappa = -scale_long_range*2.0_dp*SQRT(pi)/(periodic_area_2d(cell)*potential%omega)
-         END IF
+         IF (n_periodic >= 2) kappa = -scale_long_range*erfc_zero_mode(cell, potential%omega)
       END IF
 
    END SUBROUTINE terms_of_exchange_interaction
@@ -624,22 +623,6 @@ CONTAINS
       DEALLOCATE (charge)
 
    END SUBROUTINE subtract_charge_outer_product
-
-! **************************************************************************************************
-!> \brief Area A = |a_i × a_j| of the two periodic lattice vectors of a 2D cell
-!> \param cell the cell, two periodic directions
-!> \return A (bohr²)
-! **************************************************************************************************
-   FUNCTION periodic_area_2d(cell) RESULT(area)
-      TYPE(cell_type), POINTER                           :: cell
-      REAL(KIND=dp)                                      :: area
-
-      INTEGER, DIMENSION(2)                              :: dirs
-
-      dirs = PACK([1, 2, 3], cell%perd /= 0)
-      area = NORM2(vector_product(cell%hmat(:, dirs(1)), cell%hmat(:, dirs(2))))
-
-   END FUNCTION periodic_area_2d
 
 ! **************************************************************************************************
 !> \brief The operator erfc(ω r)/r with the range of its lattice sums, erfc(ω r)/r ≥ eps_erfc_range

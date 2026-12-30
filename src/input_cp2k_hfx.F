@@ -319,7 +319,7 @@ CONTAINS
                           "SHORTRANGE or MIX_CL), CUTOFF_RADIUS is the distance beyond the overlap of "// &
                           "the basis functions up to which atom pairs enter the exchange "// &
                           "matrix $K_{\mu\nu}(\mathbf{R})$. Its default is half the shortest "// &
-                          "edge of the supercell of the k mesh ($N_i$ k-points along the "// &
+                          "periodic edge of the supercell of the k mesh ($N_i$ k-points along the "// &
                           "cell vector $\mathbf{a}_i$ give the edge $N_i |\mathbf{a}_i|$), or "// &
                           "more in a long or oblique supercell, so that every atom pair enters "// &
                           "with its shortest distance in the supercell. It is "// &

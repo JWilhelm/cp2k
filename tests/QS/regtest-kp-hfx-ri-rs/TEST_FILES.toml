@@ -98,3 +98,19 @@
   {matcher = "DEBUG_force_sum", tol = 5e-5, ref = 0.0},
   {matcher = "DEBUG_stress_sum", tol = 1e-5, ref = 0.0}
 ]
+# Two-dimensional exchange with out-of-plane forces and in-plane stress.
+"20_RIRS_HF_H2_slab.inp"                      = [
+  {matcher = "M011", tol = 1e-8, ref = -1.095285402497521},
+  {matcher = "QS_atom_1_force_z", tol = 1e-5, ref = 0.0711609138},
+  {matcher = "M031", tol = 1e-4, ref = 5.52066170583e-06}
+]
+"21_RIRS_H2_slab_short_range.inp"             = [
+  {matcher = "M011", tol = 1e-8, ref = -0.798759451766504},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = 0.00153799263},
+  {matcher = "M031", tol = 1e-4, ref = 5.85093681451e-06}
+]
+"22_RIRS_H2_slab_mix_cl.inp"                  = [
+  {matcher = "M011", tol = 1e-8, ref = -0.877672298386174},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = 0.00354855013},
+  {matcher = "M031", tol = 1e-4, ref = 1.74209530227e-05}
+]

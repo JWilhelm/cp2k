@@ -1,9 +1,20 @@
-"""vibe-qc backend for restricted full, selected and truncated CI."""
+"""vibe-qc backend for full, selected and truncated CI."""
+
+from bisect import bisect_left
 
 import numpy as np
-from embedding import Solution, check_space, validate
+from embedding import Solution, check_space, spin_square, validate
+from scipy import sparse
+from scipy.sparse.linalg import LinearOperator, eigsh
 from spin_complete import projected_operators
-from vibeqc.solvers import SelectedCIOptions, casci, cisd, make_rdm12, selected_casci
+from vibeqc.solvers import (
+    SelectedCIOptions,
+    casci,
+    cisd,
+    generate_determinants,
+    make_rdm12,
+    selected_casci,
+)
 
 
 def physicists(eri):
@@ -17,14 +28,28 @@ def densities(c, determinants, n, electrons):
     return dm, gamma, s2
 
 
-def prepare_casci(eri, nelec, args):
+def prepare_sigma(eri, g, nelec):
+    """Apply the active Hamiltonian in the full CAS determinant order."""
+    from vibeqc import solvers
+
+    n = len(eri)
+    if hasattr(solvers, "casci_sigma"):
+        ms2 = nelec[0] - nelec[1]
+        return lambda c, h1: solvers.casci_sigma(c, h1, g, sum(nelec), n, ms2=ms2)
+
+    # Older vibe-qc releases expose only the chemists' integral kernel.
     from vibeqc._vibeqc_core import casci_direct_sigma
 
+    chem = np.ascontiguousarray(eri)
+    return lambda c, h1: casci_direct_sigma(c, h1, chem, n, *nelec)
+
+
+def prepare_casci(eri, nelec, args):
     n = len(eri)
     check_space(n, nelec)
     electrons = sum(nelec)
     g = physicists(eri)
-    chem = np.ascontiguousarray(eri)
+    sigma = prepare_sigma(eri, g, nelec)
 
     def solve(h1):
         # The effective h1 already includes the inactive orbitals. CP2K
@@ -49,9 +74,7 @@ def prepare_casci(eri, nelec, args):
                 print(f"Skipping root {root} with <S^2> = {s2:.8g}", flush=True)
                 continue
             energy = ci.e_totals[root]
-            # The direct kernel takes chemists' integrals and avoids dense H.
-            hc = casci_direct_sigma(c, h1, chem, n, *nelec)
-            residual = np.linalg.norm(hc - energy * c)
+            residual = np.linalg.norm(sigma(c, h1) - energy * c)
             result = Solution(
                 energy, dm, gamma, ci.n_det, s2, residual, (dm / 2, dm / 2)
             )
@@ -119,3 +142,100 @@ def truncated_ci(h1, eri, nelec, *, target=None):
     residual = np.linalg.norm(ham @ c - ci.e_total * c)
     dm, gamma, s2 = densities(c, ci.determinants, n, sum(nelec))
     return Solution(ci.e_total, dm, gamma, ci.n_det, s2, residual, (dm / 2, dm / 2))
+
+
+def spin_excitations(n, count):
+    """Stack E_pq = a^+_p a_q on the strings of one spin in vibe-qc order."""
+    index = {occ: i for i, (occ, _) in enumerate(generate_determinants(n, count, 0))}
+    size = len(index)
+    rows, cols, signs = [], [], []
+    for occ, j in index.items():
+        for k, q in enumerate(occ):
+            rest = occ[:k] + occ[k + 1 :]
+            for p in range(n):
+                if p in rest:
+                    continue
+                pos = bisect_left(rest, p)
+                i = index[rest[:pos] + (p,) + rest[pos:]]
+                rows.append((p * n + q) * size + i)
+                cols.append(j)
+                signs.append((-1) ** (k + pos))
+    return sparse.csr_matrix((signs, (rows, cols)), shape=(n * n * size, size))
+
+
+def spin_densities(c, alpha, beta, n):
+    """Form spin blocks from E_pq |CI> without doubling the orbital space."""
+    x = c.reshape(alpha.shape[1], beta.shape[1])
+    a = (alpha @ x).reshape(n, n, -1)
+    b = (beta @ x.T).reshape(n, n, *x.T.shape).swapaxes(2, 3).reshape(n, n, -1)
+    dm = np.stack((a @ c, b @ c))
+
+    def pair(left, right):
+        return np.einsum("qpi,rsi->pqrs", left, right, optimize=True)
+
+    # E_pq E_rs includes delta_qr E_ps for equal spins.
+    aa = pair(a, a) - np.einsum("qr,ps->pqrs", np.eye(n), dm[0])
+    bb = pair(b, b) - np.einsum("qr,ps->pqrs", np.eye(n), dm[1])
+    return dm, np.stack((aa, pair(a, b), bb))
+
+
+def prepare_spin_casci(eri, nelec, args, sab):
+    """Solve the two-channel problem at the spin projection set by CP2K."""
+    n = eri.shape[-1]
+    if n > 31:
+        raise ValueError("The direct vibe-qc kernel supports at most 31 orbitals")
+    sigma = prepare_sigma(eri[0], physicists(eri[0]), nelec)
+    alpha, beta = (spin_excitations(n, count) for count in nelec)
+    na, nb = alpha.shape[1], beta.shape[1]
+    size = na * nb
+
+    # The direct kernel applies h_alpha and (aa|aa) to both spins. Restore
+    # the differences from the other CP2K blocks without assuming that
+    # the mixed block is symmetric under exchange of the two orbital pairs.
+    ab = (eri[1] - eri[0]).reshape(n * n, n * n)
+    bb = 0.5 * (eri[2] - eri[0])
+    # Normal order the beta-beta product E_pq E_rs as in spin_densities.
+    shift = np.einsum("pqqs->ps", bb)
+    bb = bb.reshape(n * n, n * n)
+    separate = ab.any() or bb.any()
+
+    def roots(h1):
+        delta = (h1[1] - h1[0] - shift).ravel()
+        one_beta = sparse.kron(delta, sparse.eye(nb), format="csr") @ beta
+
+        def apply(c):
+            c = c.ravel()
+            x = c.reshape(na, nb)
+            correction = (one_beta @ x.T).T
+            if separate:
+                # The supermatrices are symmetric within each real orbital
+                # pair, so the left generator can act through its transpose.
+                b = (beta @ x.T).reshape(n * n, -1)
+                same = (bb @ b).reshape(n * n * nb, na)
+                correction += (beta.T @ same).T
+                mixed = (ab @ b).reshape(n * n, nb, na).swapaxes(1, 2)
+                correction += alpha.T @ mixed.reshape(n * n * na, nb)
+            return sigma(c, h1[0]) + correction.ravel()
+
+        op = LinearOperator((size, size), matvec=apply, dtype=float)
+        if size <= 2 * args.nroots + 1:
+            # The Lanczos basis would span the full space.
+            _, vectors = np.linalg.eigh(op @ np.eye(size))
+            vectors = vectors[:, : args.nroots]
+        else:
+            start = np.random.default_rng(0).standard_normal(size)
+            if not (op @ start).any():
+                # Even nonzero integrals can give H = 0 in a polarized
+                # sector. Shift only the Lanczos operator so ARPACK can start.
+                op = LinearOperator(
+                    (size, size), matvec=lambda c: apply(c) + c.ravel(), dtype=float
+                )
+            _, vectors = eigsh(op, k=args.nroots, which="SA", tol=1e-13, v0=start)
+        for c in vectors.T:
+            hc = apply(c)
+            energy = c @ hc
+            residual = np.linalg.norm(hc - energy * c)
+            d, g = spin_densities(c, alpha, beta, n)
+            yield energy, d, g, spin_square(g[1], nelec, sab), residual
+
+    return roots
