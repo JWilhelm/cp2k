@@ -276,7 +276,10 @@ CONTAINS
       ALLOCATE (Minv_c, SOURCE=MATMUL(M_inv, c_conjg))
       ! DOT_PRODUCT conjugates its first argument: Σ_P c_P Σ_Q M⁺_PQ c_Q*
       A = REAL(DOT_PRODUCT(c_conjg, Minv_c), dp)
-      IF (A <= 0.0_dp) CPABORT("RI-RS charge correction: SUM_PQ c_P M_PQ^-1 c_Q* must be positive")
+      IF (A <= 0.0_dp) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "RI-RS charge correction: SUM_PQ c_P M_PQ^-1 c_Q* must be positive")
+      END IF
       ALLOCATE (m_l, SOURCE=(charge_weight - MATMUL(Z_lP, Minv_c))/A)
       CALL zgerc(SIZE(Z_lP, 1), SIZE(Z_lP, 2), z_one, m_l, 1, c_conjg, 1, Z_lP, SIZE(Z_lP, 1))
 

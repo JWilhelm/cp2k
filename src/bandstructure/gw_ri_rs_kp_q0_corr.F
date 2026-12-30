@@ -4656,7 +4656,8 @@ CONTAINS
          pairs(:, :, i_k, :, :) = pairs(:, :, i_first, :, :)/REAL(n_equivalent(i_first), dp)
       END DO
       IF (ANY(cell_weight > 0.0_dp .AND. ABS(cell_weight*kpoints%nkp - 1.0_dp) > cell_weight_tolerance)) THEN
-         CPABORT("The cubes of the adaptive k mesh do not fill the cells of the k mesh.")
+         CALL cp_abort(__LOCATION__, &
+                       "The cubes of the adaptive k mesh do not fill the cells of the k mesh.")
       END IF
       weights(:, :, :, :, :) = weights*kpoints%nkp
       pairs(:, :, :, :, :) = pairs*kpoints%nkp

@@ -142,7 +142,10 @@ CONTAINS
       ALLOCATE (Minv_c(bs_env%n_RI, 1), fitted_charge(bs_env%ri_rs%n_grid_points, 1), SOURCE=0.0_dp)
       CALL cp_fm_matvec(bs_env%fm_Minv_Gamma, c, Minv_c(:, 1))
       A = DOT_PRODUCT(c, Minv_c(:, 1))
-      IF (A <= 0.0_dp) CPABORT("RI-RS charge correction: SUM_PQ c_P M_PQ^-1 c_Q must be positive")
+      IF (A <= 0.0_dp) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "RI-RS charge correction: SUM_PQ c_P M_PQ^-1 c_Q must be positive")
+      END IF
       CALL dbcsr_multiply_local(bs_env%ri_rs%mat_Z_lP, Minv_c, fitted_charge)
       CALL bs_env%para_env%sum(fitted_charge)
 
@@ -181,7 +184,8 @@ CONTAINS
       fit_bytes = real_bytes*REAL(n_grid, dp)*REAL(n_ao + MAX(n_grid, n_ao), dp)/REAL(ri_rs%para_env%num_pe, dp)
       CALL mp_mem_avail_per_rank_GB(ri_rs%para_env, mem_avail_GB)
       IF (mem_avail_GB > 0.0_dp .AND. fit_bytes > mem_avail_GB*bytes_per_GB) THEN
-         CPWARN("The charge correction of the RI-RS fit may need more memory than available. Use more nodes.")
+         CALL cp_warn(__LOCATION__, &
+                      "The charge correction of the RI-RS fit may need more memory than available. Use more nodes.")
       END IF
 
       ! ϕ_µ(r_l), indexed (l, µ) in fm_phi and (µ, l) in fm_phi_T
@@ -208,7 +212,10 @@ CONTAINS
       ! (n_l - q_l)/d_l
       CALL cp_fm_add_on_diag(fm_D, ri_rs%tikhonov)
       CALL cp_fm_cholesky_decompose(fm_D, info_out=info)
-      IF (info /= 0) CPABORT("Charge correction of the RI-RS fit: Cholesky decomposition failed. Increase RI_RS%TIKHONOV.")
+      IF (info /= 0) THEN
+         CALL cp_abort(__LOCATION__, &
+                       "Charge correction of the RI-RS fit: Cholesky decomposition failed. Increase RI_RS%TIKHONOV.")
+      END IF
       CALL cp_fm_cholesky_solve(fm_D, fm_rhs)
       CALL cp_fm_get_submatrix(fm_rhs, missing_charge)
       missing_charge(:, 1) = scaling*missing_charge(:, 1)

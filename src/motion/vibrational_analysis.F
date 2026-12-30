@@ -1083,7 +1083,8 @@ CONTAINS
          ! FULLY_PERIODIC: the rotations are among the vibrations; translation as for an ideal gas
          rot_part_func = 1.0_dp
       CASE DEFAULT
-         CPABORT("Thermochemistry needs three rotations, two (linear molecule) or none (FULLY_PERIODIC).")
+         CALL cp_abort(__LOCATION__, &
+                       "Thermochemistry needs three rotations, two (linear molecule) or none (FULLY_PERIODIC).")
       END SELECT
 !   Each rotation contributes R/2 to the heat capacity and R*T/2 to the energy
       rot_cv = 0.5_dp*REAL(n_rotational_dof, KIND=dp)*n_avogadro*boltzmann

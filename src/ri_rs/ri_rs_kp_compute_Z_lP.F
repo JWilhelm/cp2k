@@ -98,7 +98,9 @@ CONTAINS
       CPASSERT(n_grid > 0)
       CPASSERT(SIZE(grid_points, 2) == n_grid)
       CPASSERT(ri_rs_kp%nkp > 0)
-      IF (ri_rs_kp%ri_rs%ri_metric%potential_type /= do_potential_short) CPABORT('Unsupported RI metric')
+      IF (ri_rs_kp%ri_rs%ri_metric%potential_type /= do_potential_short) THEN
+         CPABORT('Unsupported RI metric')
+      END IF
 
       ! Each rank owns the same (l,l') rectangle for all retained translations.
       CALL rows_of_rank(n_grid, ri_rs_kp%ri_rs%para_env%mepos, ri_rs_kp%ri_rs%para_env%num_pe, &
