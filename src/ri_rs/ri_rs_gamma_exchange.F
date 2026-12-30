@@ -11,7 +11,7 @@
 ! **************************************************************************************************
 MODULE ri_rs_gamma_exchange
    USE ai_contraction,                       ONLY: ab_contract
-   USE auto_ri_types,                        ONLY: auto_ri_contract_ri_matrix,&
+   USE auto_ri_types,                        ONLY: atom_contractions,&
                                                    auto_ri_contract_ri_vector,&
                                                    auto_ri_type
    USE basis_set_types,                      ONLY: gto_basis_set_p_type,&
@@ -88,8 +88,7 @@ MODULE ri_rs_gamma_exchange
                                                    extract_grid_batch,&
                                                    release_dbcsr_distribution_and_matrices
    USE ri_rs_gamma_forces_stress,            ONLY: forces_stress_from_two_centre_integrals
-   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions,&
-                                                   charges_of_ri_functions
+   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: charges_of_ri_functions
    USE ri_rs_memory_budget,                  ONLY: budget_after_reserve,&
                                                    real_bytes
    USE ri_rs_types,                          ONLY: erfc_zero_mode,&
@@ -105,7 +104,7 @@ MODULE ri_rs_gamma_exchange
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_gamma_exchange'
 
    PUBLIC :: exchange_interaction_in_ri_basis, exchange_matrix_gamma, add_madelung_exchange_term, &
-             create_ao_matrix_in_phi_layout, create_ao_matrix_without_symmetry, &
+             create_ao_matrix_in_phi_layout, create_ao_matrix_without_symmetry, erfc_operator, &
              madelung_constant_3d, exchange_interaction_forces_stress, &
              exchange_interaction_of_basis_functions
 
@@ -147,7 +146,7 @@ CONTAINS
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_type), INTENT(IN)                       :: metric_inverse
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential
-      TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
+      TYPE(auto_ri_type), INTENT(IN), TARGET             :: auto_ri
       TYPE(dbcsr_type), INTENT(IN)                       :: mat_Z_lP
       TYPE(dbcsr_type), INTENT(OUT)                      :: matrix_M_inverse, matrix_VM
       REAL(KIND=dp), INTENT(OUT)                         :: madelung_scale
@@ -157,49 +156,33 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'exchange_interaction_in_ri_basis'
 
       INTEGER                                            :: handle, n_RI
-      LOGICAL                                            :: contract, use_V_pq
+      LOGICAL                                            :: use_V_pq
       TYPE(cell_type), POINTER                           :: cell
+      TYPE(cp_2d_r_p_type), ALLOCATABLE, DIMENSION(:)    :: contraction
       TYPE(cp_fm_struct_type), POINTER                   :: struct_V
       TYPE(cp_fm_type)                                   :: fm_VM
-      TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_V, fm_V_opt
+      TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_V
 
       CALL timeset(routineN, handle)
 
       CALL get_qs_env(qs_env, cell=cell)
-      ! V of the RI_AUX functions (AUTO_RI: reference functions, contracted below); AUTO_RI of a
-      ! molecule with the Coulomb interaction: V_pq = (p|1/r|q) of the AUTO_RI basis
+      ! AUTO_RI of a molecule with the Coulomb interaction: V_pq = (p|1/r|q) was already computed
       use_V_pq = auto_ri%enabled .AND. ALL(cell%perd == 0) .AND. &
                  potential%potential_type == do_potential_coulomb
-      contract = auto_ri%enabled .AND. .NOT. use_V_pq
       IF (auto_ri%enabled) THEN
          CPASSERT(auto_ri%ready)
       END IF
       struct_V => metric_inverse%matrix_struct
-      IF (contract) THEN
-         NULLIFY (struct_V)
-         CALL cp_fm_struct_create(struct_V, context=metric_inverse%matrix_struct%context, &
-                                  nrow_global=SUM(auto_ri%sizes_ref_RI), &
-                                  ncol_global=SUM(auto_ri%sizes_ref_RI))
-      END IF
-
       IF (use_V_pq) THEN
          ALLOCATE (fm_V(1, 1))
          CALL cp_fm_create(fm_V(1, 1), metric_inverse%matrix_struct)
          CALL cp_fm_to_fm(auto_ri%V_pq, fm_V(1, 1))
          madelung_scale = 0.0_dp
       ELSE
+         ! V_pq = Σ_PQ U_Pp V_PQ U_Qq with AUTO_RI; without it, no contraction is allocated
+         CALL atom_contractions(auto_ri, contraction)
          CALL exchange_interaction_of_basis_functions(qs_env, struct_V, potential, "RI_AUX", unit_nr, &
-                                                      fm_V, madelung_scale)
-      END IF
-
-      ! AUTO_RI: V_pq = Σ_PQ U_Pp V_PQ U_Qq
-      IF (contract) THEN
-         ALLOCATE (fm_V_opt(1, 1))
-         CALL cp_fm_create(fm_V_opt(1, 1), metric_inverse%matrix_struct)
-         CALL auto_ri_contract_ri_matrix(auto_ri, fm_V(1, 1), fm_V_opt(1, 1))
-         CALL cp_fm_release(fm_V)
-         CALL MOVE_ALLOC(fm_V_opt, fm_V)
-         CALL cp_fm_struct_release(struct_V)
+                                                      fm_V, madelung_scale, contraction)
       END IF
 
       IF (PRESENT(interaction)) THEN
@@ -229,9 +212,10 @@ CONTAINS
 !> \param unit_nr output unit (> 0 on the writing rank)
 !> \param fm_V V_PQ, created here
 !> \param madelung_scale m = (a + b) ξ − κ
+!> \param contraction U_Pp of every atom, V_pq = Σ_PQ U_Pp V_PQ U_Qq; V_PQ if not present
 ! **************************************************************************************************
    SUBROUTINE exchange_interaction_of_basis_functions(qs_env, struct_V, potential, basis_type, &
-                                                      unit_nr, fm_V, madelung_scale)
+                                                      unit_nr, fm_V, madelung_scale, contraction)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_struct_type), POINTER                   :: struct_V
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential
@@ -240,6 +224,7 @@ CONTAINS
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :), &
          INTENT(OUT)                                     :: fm_V
       REAL(KIND=dp), INTENT(OUT)                         :: madelung_scale
+      TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
 
       INTEGER                                            :: n_periodic
       LOGICAL                                            :: direct_erfc_sum
@@ -256,7 +241,8 @@ CONTAINS
 
       IF (potential%potential_type == do_potential_truncated) THEN
          ! V_PQ = Σ_T (P|θ(R_c − r)/r|Q T)
-         CALL add_two_centre_matrix(qs_env, struct_V, basis_type, potential, 1.0_dp, fm_V)
+         CALL add_two_centre_matrix(qs_env, struct_V, basis_type, potential, 1.0_dp, fm_V, &
+                                    contraction)
          IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T72,F10.3)') &
             'RI-RS exchange: truncated Coulomb operator, R_c (Å)', potential%cutoff_radius*angstrom
       ELSE IF (n_periodic == 0) THEN
@@ -264,28 +250,29 @@ CONTAINS
          IF (ABS(scale_coulomb + scale_long_range) > eps_long_range_weight) THEN
             coulomb%potential_type = do_potential_coulomb
             CALL add_two_centre_matrix(qs_env, struct_V, basis_type, coulomb, &
-                                       scale_coulomb + scale_long_range, fm_V)
+                                       scale_coulomb + scale_long_range, fm_V, contraction)
          END IF
          IF (scale_long_range /= 0.0_dp) THEN
             CALL add_two_centre_matrix(qs_env, struct_V, basis_type, erfc_operator(potential%omega), &
-                                       -scale_long_range, fm_V)
+                                       -scale_long_range, fm_V, contraction)
          END IF
       ELSE IF (direct_erfc_sum) THEN
          ! V_PQ = a Σ_T (P|erfc(ω r)/r|Q T)
          CALL add_two_centre_matrix(qs_env, struct_V, basis_type, erfc_operator(potential%omega), &
-                                    scale_coulomb, fm_V)
+                                    scale_coulomb, fm_V, contraction)
       ELSE IF (n_periodic == 3) THEN
          ! V = a V^C + b V^erf(ω): V^C as Ewald sum with η, both without the G = 0 term
          IF (scale_coulomb /= 0.0_dp) THEN
             CALL add_two_centre_matrix(qs_env, struct_V, basis_type, erfc_operator(eta), &
-                                       scale_coulomb, fm_V)
-            CALL add_reciprocal_ewald_term(qs_env, struct_V, basis_type, eta, scale_coulomb, fm_V)
+                                       scale_coulomb, fm_V, contraction)
+            CALL add_reciprocal_ewald_term(qs_env, struct_V, basis_type, eta, scale_coulomb, fm_V, &
+                                           contraction)
             IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T75,F10.4)') &
                'RI-RS exchange: Ewald splitting η (bohr⁻¹)', eta
          END IF
          IF (scale_long_range /= 0.0_dp) THEN
             CALL add_reciprocal_ewald_term(qs_env, struct_V, basis_type, potential%omega, &
-                                           scale_long_range, fm_V)
+                                           scale_long_range, fm_V, contraction)
          END IF
          ! Madelung potential ξ < 0 of a unit point charge in its images and the background
          xi = -madelung_constant_3d(cell%hmat)
@@ -301,7 +288,7 @@ CONTAINS
 
       ! V_PQ ← V_PQ − κ c_P c_Q, m = (a + b) ξ − κ
       IF (kappa /= 0.0_dp) THEN
-         CALL subtract_charge_outer_product(qs_env, basis_type, kappa, fm_V(1, 1))
+         CALL subtract_charge_outer_product(qs_env, basis_type, kappa, fm_V(1, 1), contraction)
          madelung_scale = madelung_scale - kappa
          IF (unit_nr > 0) WRITE (unit_nr, '(T2,A,T67,ES15.6)') &
             'RI-RS exchange: G = 0 term κ of the interaction (Hartree)', kappa
@@ -592,25 +579,43 @@ CONTAINS
 !> \param qs_env atoms and basis sets
 !> \param basis_type basis set of the functions
 !> \param kappa κ
-!> \param fm_V V, n x n with n the functions of the basis set
+!> \param fm_V V, n x n with n the functions of the basis set, or of the contracted functions
+!> \param contraction U_Pp of every atom, c_p = Σ_P U_Pp c_P
 ! **************************************************************************************************
-   SUBROUTINE subtract_charge_outer_product(qs_env, basis_type, kappa, fm_V)
+   SUBROUTINE subtract_charge_outer_product(qs_env, basis_type, kappa, fm_V, contraction)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       CHARACTER(LEN=*), INTENT(IN)                       :: basis_type
       REAL(KIND=dp), INTENT(IN)                          :: kappa
       TYPE(cp_fm_type), INTENT(IN)                       :: fm_V
+      TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
 
       COMPLEX(KIND=dp), ALLOCATABLE, DIMENSION(:)        :: charge_cplx
-      INTEGER                                            :: i_col, i_row, ncol_local, nrow_local
+      INTEGER                                            :: first_P, i_col, i_row, iatom, last_P, &
+                                                            n_functions, ncol_local, nrow_local
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: charge
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: charge, contracted_charge
 
       ! c_P, real numbers returned as complex ones
-      ALLOCATE (charge_cplx(fm_V%matrix_struct%nrow_global))
+      n_functions = fm_V%matrix_struct%nrow_global
+      IF (PRESENT(contraction)) THEN
+         n_functions = SUM([(SIZE(contraction(iatom)%array, 1), iatom=1, SIZE(contraction))])
+      END IF
+      ALLOCATE (charge_cplx(n_functions))
       CALL charges_of_ri_functions(qs_env, charge_cplx, basis_type)
-      ALLOCATE (charge(SIZE(charge_cplx)))
-      charge(:) = REAL(charge_cplx, dp)
+      ALLOCATE (charge, SOURCE=REAL(charge_cplx, dp))
       DEALLOCATE (charge_cplx)
+      IF (PRESENT(contraction)) THEN
+         ! c_p = Σ_P U_Pp c_P
+         ALLOCATE (contracted_charge(0))
+         last_P = 0
+         DO iatom = 1, SIZE(contraction)
+            first_P = last_P + 1
+            last_P = last_P + SIZE(contraction(iatom)%array, 1)
+            contracted_charge = [contracted_charge, &
+                                 MATMUL(charge(first_P:last_P), contraction(iatom)%array)]
+         END DO
+         CALL MOVE_ALLOC(contracted_charge, charge)
+      END IF
 
       CALL cp_fm_get_info(fm_V, nrow_local=nrow_local, ncol_local=ncol_local, &
                           row_indices=row_indices, col_indices=col_indices)
@@ -644,19 +649,22 @@ CONTAINS
 !>        primitive Gaussians are summed over T before they are contracted: for GaAs with pob-TZVP
 !>        30 times faster than RI_2c_integral_mat, which contracts them for every T
 !> \param qs_env basis sets, cell and atoms
-!> \param fm_struct layout of V, n x n with n the functions of the basis set
+!> \param fm_struct layout of V, n x n with n the functions of the basis set, or of the contracted functions
 !> \param basis_type basis set of the functions
 !> \param v_operator interaction v
 !> \param factor c
 !> \param fm_V V, created if not allocated
+!> \param contraction U_Pp of every atom, Σ_PQ U_Pp (P|v|Q T) U_Qq instead of (P|v|Q T)
 ! **************************************************************************************************
-   SUBROUTINE add_two_centre_matrix(qs_env, fm_struct, basis_type, v_operator, factor, fm_V)
+   SUBROUTINE add_two_centre_matrix(qs_env, fm_struct, basis_type, v_operator, factor, fm_V, &
+                                    contraction)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct
       CHARACTER(LEN=*), INTENT(IN)                       :: basis_type
       TYPE(coulomb_operator_type), INTENT(IN)            :: v_operator
       REAL(KIND=dp), INTENT(IN)                          :: factor
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_V
+      TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'add_two_centre_matrix'
 
@@ -687,6 +695,7 @@ CONTAINS
       ALLOCATE (basis_set(nkind), sizes(natom))
       CALL basis_set_list_setup(basis_set, basis_type, qs_kind_set)
       CALL get_particle_set(particle_set, qs_kind_set, nsgf=sizes, basis=basis_set)
+      IF (PRESENT(contraction)) sizes(:) = [(SIZE(contraction(iatom)%array, 2), iatom=1, natom)]
 
       ! one block for each pair of atoms, upper triangle
       CALL cp_dbcsr_dist2d_to_dist(distribution_2d, distribution)
@@ -716,6 +725,7 @@ CONTAINS
       DO i_block = 1, n_blocks
          CALL dbcsr_get_block_p(matrix, row(i_block), col(i_block), block(i_block)%array, found)
          CPASSERT(found)
+         block(i_block)%array(:, :) = 0.0_dp
       END DO
 
       l_max = MAXVAL([(MAXVAL(basis_set(ikind)%gto_basis_set%lmax), ikind=1, nkind)])
@@ -728,17 +738,28 @@ CONTAINS
       END IF
 
 !$OMP PARALLEL DEFAULT(NONE) PRIVATE(context, i_block, iset) &
-!$OMP    SHARED(basis_set, block, cell, col, dr_ab, l_max, max_sets, n_blocks, particle_set, row, v_operator)
+!$OMP    SHARED(basis_set, block, cell, col, contraction, dr_ab, l_max, max_sets, n_blocks, particle_set, row, v_operator)
       context = coulomb_integral_context_type()
       CALL coulomb_integral_init(context, max_am_2c=l_max, derivative_order=0, library=library_libint)
 !$OMP DO SCHEDULE(DYNAMIC) COLLAPSE(2)
       DO i_block = 1, n_blocks
          DO iset = 1, max_sets
             ASSOCIATE (atom_P => particle_set(row(i_block)), atom_Q => particle_set(col(i_block)))
-               CALL two_centre_integrals_of_set(basis_set(atom_P%atomic_kind%kind_number)%gto_basis_set, &
-                                                basis_set(atom_Q%atomic_kind%kind_number)%gto_basis_set, &
-                                                iset, pbc(atom_P%r, cell), pbc(atom_Q%r, cell), cell, &
-                                                dr_ab, v_operator, context, block(i_block)%array)
+               ASSOCIATE (basis_P => basis_set(atom_P%atomic_kind%kind_number)%gto_basis_set, &
+                          basis_Q => basis_set(atom_Q%atomic_kind%kind_number)%gto_basis_set)
+                  IF (PRESENT(contraction)) THEN
+                     CALL add_contracted_integrals_of_set(basis_P, basis_Q, iset, &
+                                                          pbc(atom_P%r, cell), pbc(atom_Q%r, cell), &
+                                                          cell, dr_ab, v_operator, context, &
+                                                          contraction(row(i_block))%array, &
+                                                          contraction(col(i_block))%array, &
+                                                          block(i_block)%array)
+                  ELSE
+                     CALL two_centre_integrals_of_set(basis_P, basis_Q, iset, pbc(atom_P%r, cell), &
+                                                      pbc(atom_Q%r, cell), cell, dr_ab, v_operator, &
+                                                      context, block(i_block)%array)
+                  END IF
+               END ASSOCIATE
             END ASSOCIATE
          END DO
       END DO
@@ -833,6 +854,50 @@ CONTAINS
    END SUBROUTINE two_centre_integrals_of_set
 
 ! **************************************************************************************************
+!> \brief V_pq += Σ_PQ U_Pp Σ_T (P|v|Q T) U_Qq for the functions P of one set of an atom and all
+!>        functions Q of another atom
+!> \param basis_P ...
+!> \param basis_Q ...
+!> \param iset the set of basis_P, nothing is done if basis_P has fewer sets
+!> \param r_P position of the atom of P
+!> \param r_Q position of the atom of Q
+!> \param cell ...
+!> \param dr_ab range of v
+!> \param v_operator v
+!> \param context work space of the integral library
+!> \param U_P U_Pp of the atom of P
+!> \param U_Q U_Qq of the atom of Q
+!> \param V_opt V_pq of the two atoms, shared by the threads
+! **************************************************************************************************
+   SUBROUTINE add_contracted_integrals_of_set(basis_P, basis_Q, iset, r_P, r_Q, cell, dr_ab, &
+                                              v_operator, context, U_P, U_Q, V_opt)
+      TYPE(gto_basis_set_type), INTENT(IN)               :: basis_P, basis_Q
+      INTEGER, INTENT(IN)                                :: iset
+      REAL(KIND=dp), DIMENSION(3), INTENT(IN)            :: r_P, r_Q
+      TYPE(cell_type), POINTER                           :: cell
+      REAL(KIND=dp), INTENT(IN)                          :: dr_ab
+      TYPE(coulomb_operator_type), INTENT(IN)            :: v_operator
+      TYPE(coulomb_integral_context_type), INTENT(INOUT) :: context
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: U_P, U_Q
+      REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: V_opt
+
+      INTEGER                                            :: first, last
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: V, V_of_set
+
+      IF (iset > basis_P%nset) RETURN
+      ALLOCATE (V(SIZE(U_P, 1), SIZE(U_Q, 1)))
+      CALL two_centre_integrals_of_set(basis_P, basis_Q, iset, r_P, r_Q, cell, dr_ab, v_operator, &
+                                       context, V)
+      first = basis_P%first_sgf(1, iset)
+      last = first + basis_P%nsgf_set(iset) - 1
+      ALLOCATE (V_of_set, SOURCE=MATMUL(TRANSPOSE(U_P(first:last, :)), MATMUL(V(first:last, :), U_Q)))
+!$OMP CRITICAL(contracted_two_centre_integrals)
+      V_opt(:, :) = V_opt + V_of_set
+!$OMP END CRITICAL(contracted_two_centre_integrals)
+
+   END SUBROUTINE add_contracted_integrals_of_set
+
+! **************************************************************************************************
 !> \brief V += f V^erf(ω) of a 3D cell; creates V if not allocated,
 !>        V^erf(ω)_PQ = (4π/Ω) Σ_{G≠0} e^{−G²/4ω²}/G² ρ_P(G) ρ_Q(G)* − π/(Ω ω²) c_P c_Q.
 !> \param qs_env cell, atoms and basis sets
@@ -841,19 +906,22 @@ CONTAINS
 !> \param omega ω
 !> \param factor f
 !> \param fm_V V, indexed (1, 1)
+!> \param contraction U_Pp of every atom, as in add_two_centre_matrix
 ! **************************************************************************************************
-   SUBROUTINE add_reciprocal_ewald_term(qs_env, fm_struct, basis_type, omega, factor, fm_V)
+   SUBROUTINE add_reciprocal_ewald_term(qs_env, fm_struct, basis_type, omega, factor, fm_V, &
+                                        contraction)
       TYPE(qs_environment_type), POINTER                 :: qs_env
       TYPE(cp_fm_struct_type), POINTER                   :: fm_struct
       CHARACTER(LEN=*), INTENT(IN)                       :: basis_type
       REAL(KIND=dp), INTENT(IN)                          :: omega, factor
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:, :)     :: fm_V
+      TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
 
       TYPE(cp_fm_type)                                   :: fm_term
 
       CALL cp_fm_create(fm_term, fm_struct)
       CALL cp_fm_set_all(fm_term, 0.0_dp)
-      CALL add_ewald_reciprocal(fm_term, qs_env, basis_type, omega)
+      CALL add_ewald_reciprocal(fm_term, qs_env, basis_type, omega, contraction)
       IF (.NOT. ALLOCATED(fm_V)) THEN
          ALLOCATE (fm_V(1, 1))
          CALL cp_fm_create(fm_V(1, 1), fm_struct)

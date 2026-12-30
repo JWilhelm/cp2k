@@ -533,8 +533,8 @@ CONTAINS
 ! Radial grid: spacing in units of the inverse of the longest K, extent in units of 1/SQRT(α_min)
 
       ri_exponent_max = 0.0_dp
-      DO i_kind = 1, SIZE(ri_rs_kp%ri_rs%basis_set_RI)
-         basis => ri_rs_kp%ri_rs%basis_set_RI(i_kind)%gto_basis_set
+      DO i_kind = 1, SIZE(ri_rs_kp%ri_rs%basis_set_RI_3c)
+         basis => ri_rs_kp%ri_rs%basis_set_RI_3c(i_kind)%gto_basis_set
          IF (.NOT. ASSOCIATED(basis)) CYCLE
          CALL basis_exponent_range(basis, ri_exponent_kind_min, ri_exponent_kind_max)
          ri_exponent_max = MAX(ri_exponent_max, ri_exponent_kind_max)
@@ -1417,7 +1417,7 @@ CONTAINS
          first_P = ri_rs_kp%i_RI_start_from_atom(i_atom)
          last_P = ri_rs_kp%i_RI_end_from_atom(i_atom)
          ALLOCATE (potential(n_points, last_P - first_P + 1))
-         basis => ri_rs_kp%ri_rs%basis_set_RI(particle_set(i_atom)%atomic_kind%kind_number)% &
+         basis => ri_rs_kp%ri_rs%basis_set_RI_3c(particle_set(i_atom)%atomic_kind%kind_number)% &
                   gto_basis_set
          CALL cells_near_points(ri_rs_kp%ri_rs%cell, image_position(ri_rs_kp, i_atom, [0, 0, 0]), &
                                 ri_potentials(i_atom)%cutoff_radius, points, cells, &

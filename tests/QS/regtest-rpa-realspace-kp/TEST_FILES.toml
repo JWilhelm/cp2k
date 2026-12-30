@@ -3,12 +3,12 @@
 "01_RIRS_RPA_PBE_periodic_H2.inp"                     = [
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8334281754},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.047050311},
-  {matcher = "M011", tol = 1e-5, ref = -0.9378696711}
+  {matcher = "M011", tol = 1e-5, ref = -0.937869671096618}
 ]
 "02_RIRS_RPA_PBE_periodic_H2_odd_k.inp"               = [
   {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8335280253},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0469623262},
-  {matcher = "M011", tol = 1e-5, ref = -0.9378841065}
+  {matcher = "M011", tol = 1e-5, ref = -0.937884106491186}
 ]
 # All-electron GAPW with a tabulated RI-RS grid, analytic d_lP, and an AO set with l_min = 1.
 "03_RIRS_RPA_PBE_periodic_H2_all_electron.inp"        = [
@@ -18,15 +18,15 @@
 # AUTO_RI with a requested RI size that cuts the threefold degenerate p multiplet of He on a
 # cubic site: the whole multiplet is kept (4 instead of 3 RI functions), which changes E_c.
 "04_RIRS_RPA_PBE_He_AUTO_RI_multiplet.inp"            = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -1.0634037595},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0374838280}
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -1.110432816},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0519331461}
 ]
 # Metallic hydrogen (one atom per simple-cubic cell): RPA grand potential at the electronic temperature
 # of the Fermi-Dirac smearing (1000 K). On a 4x4x4 mesh G is kept on only 3x3x3 cells; for this short cell
 # the metallic G is not yet small at the omitted cells and the energies depend on RI_RS/TIKHONOV.
 "05_RIRS_RPA_PBE_H_finite_temperature.inp"            = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.2817908013},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.1016276827}
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.2821194825},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.1016252418}
 ]
 # 06: two geometries (H-H distance 0.74 and 1.00 A); the gap of the second geometry is smaller, so E_GAP of
 # the minimax grids is decreased and written to the restart file. 07 runs this restart file: E_GAP printed
@@ -42,8 +42,8 @@
 # Metallic hydrogen at 1000 K on an odd k mesh, where q = 0 is a mesh point: the charge neutralisation of χ removes only
 # the fit error of the charge of the pairs i = a of the partially occupied bands (intraband response), whose exact charge is 1.
 "08_RIRS_RPA_PBE_H_finite_temperature_odd_k.inp"      = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.2967110889},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0957311615}
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.2968560324},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.0957358499}
 ]
 # RI-RS grid and AUTO_RI contraction read from the restart file of 01 (which runs first) in a cell 3.3 % larger than
 # in 01; the grid points keep their distance vectors to the atoms
@@ -54,14 +54,14 @@
 # Slab (PERIODIC XY, hexagonal cell) on an even mesh; odd meshes and the wire are in
 # regtest-rpa-realspace-kp-forces.
 "10_RIRS_RPA_PBE_slab_H2_even_k.inp"                  = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8312470805},
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-5, ref = -0.8312470801},
   {matcher = "E_RIRS_RPA_correlation", tol = 1e-5, ref = -0.047476436},
-  {matcher = "M011", tol = 1e-5, ref = -0.9366123512}
+  {matcher = "M011", tol = 1e-5, ref = -0.936612350814037}
 ]
 # all-electron LiH with Li 1s frozen: E^EXX with the core functions off the RI-RS grid
 "11_RIRS_RPA_PBE_LiH_frozen_core.inp"                 = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.376326156},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0558144347}
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3779599555},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0557466801}
 ]
 # Γ-centred 4x4x4 mesh, shift 1/8 given as 0.12499999999999: q = 0 is exact in V(q)
 "13_RIRS_RPA_PBE_periodic_H2_rounded_k_shift.inp"     = [
@@ -72,8 +72,8 @@
 # all-electron LiH on an even mesh without the Γ-point: same energies as with forces
 # (regtest-rpa-realspace-kp-forces, 11)
 "12_RIRS_RPA_PBE_LiH_all_electron_even_k.inp"         = [
-  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.398672373},
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590632747}
+  {matcher = "E_RIRS_RPA_EXX", tol = 1e-6, ref = -2.3987190207},
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590737669}
 ]
 # RPA after an HSE06 SCF with HF%RI_RS and ADMM. The auxiliary basis is the orbital basis, so the energies are those
 # without ADMM; HF%RI without ADMM gives E^EXX = -0.83321 and E_c = -0.04305 Ha

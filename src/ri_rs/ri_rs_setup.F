@@ -14,7 +14,7 @@
 ! **************************************************************************************************
 MODULE ri_rs_setup
    USE atomic_kind_types,               ONLY: atomic_kind_type
-   USE auto_ri_types,                   ONLY: auto_ri_contraction_of_atom,&
+   USE auto_ri_types,                   ONLY: auto_ri_contraction_of_needed_functions,&
                                               auto_ri_type
    USE cell_types,                      ONLY: cell_type,&
                                               pbc
@@ -36,7 +36,8 @@ MODULE ri_rs_setup
                                               cp_fm_to_array
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
-   USE kinds,                           ONLY: dp,&
+   USE kinds,                           ONLY: default_string_length,&
+                                              dp,&
                                               max_line_length
    USE machine,                         ONLY: m_flush,&
                                               m_walltime
@@ -146,7 +147,7 @@ CONTAINS
          periodic_images = ANY(ri_rs%cell%perd /= 0)
          ! AO/RI support radii determine which atoms and grid points enter each local fit.
          IF (.NOT. ALLOCATED(ri_rs%radius_ao_per_atom)) THEN
-            CALL compute_ao_and_ri_support_radii(ri_rs, ri_rs%basis_set_AO, ri_rs%basis_set_RI, &
+            CALL compute_ao_and_ri_support_radii(ri_rs, ri_rs%basis_set_AO, ri_rs%basis_set_RI_3c, &
                                                  ri_rs%eps_filter_grid, ri_rs%unit_nr)
          END IF
          ! Place atom-centered RI-RS grids at r_l = R_A + r_l^(A), then flatten them into one grid.
@@ -245,6 +246,7 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_Z_lP_gamma'
       REAL(KIND=dp), PARAMETER                           :: imbalance_factor = 1.3_dp
 
+      CHARACTER(LEN=default_string_length)               :: name_read, name_Z_lP
       INTEGER :: atom_j_mepos, atom_j_mepos_all, atom_j_stride, atom_j_stride_all, atom_P, &
          first_col_all, G, handle, i_blk, iatom, idx, iphase, my_group, n_big, n_done, n_fits, &
          n_groups, n_loc_ri, n_local_grid, n_my_atoms, n_ref_ri, n_small, n_trans, natom, &
@@ -306,29 +308,33 @@ CONTAINS
          ri_blk_sizes(iatom) = sizes_RI(iatom)
          col_dist_ri(iatom) = MOD(iatom - 1, npcol_phi)
       END DO
-      ! (μν|P) and d_lP use the reference RI functions; AUTO_RI contracts them to ri_blk_sizes.
+      ! (μν|P) and d_lP use the functions of basis_set_RI_3c; AUTO_RI contracts them to ri_blk_sizes.
       ALLOCATE (ref_blk_sizes(natom))
-      ref_blk_sizes(:) = ri_blk_sizes
-      IF (auto_ri%enabled) ref_blk_sizes(:) = auto_ri%sizes_ref_RI
+      ref_blk_sizes(:) = [(ri_rs%basis_set_RI_3c(ri_rs%particle_set(iatom)%atomic_kind%kind_number)% &
+                           gto_basis_set%nsgf, iatom=1, natom)]
 
       CALL dbcsr_distribution_new(dist_Z, template=dist_phi, &
                                   row_dist=row_dist_grid, col_dist=col_dist_ri)
+
+      ! The name of the matrix states the RI metric: a restart file with Z_lP of another metric is recognised
+      WRITE (name_Z_lP, '(A,I0,2F10.5)') 'Z_lP of RI metric ', ri_rs%ri_metric%potential_type, &
+         ri_rs%ri_metric%omega, ri_rs%ri_metric%cutoff_radius
 
       ! Z_lP of a restart file
       IF (ri_rs%Z_lP_exists) THEN
          CALL dbcsr_binary_read(filepath=TRIM(restart_prefix)//"Z_lP.matrix", &
                                 distribution=dist_Z, &
                                 matrix_new=mat_Z_lP)
-         ! the file must have the grid blocks (rows) and the RI atom blocks (columns) of this run
-         CALL dbcsr_get_info(mat_Z_lP, row_blk_size=r_blk_sizes_read, col_blk_size=ri_blk_sizes_read)
+         ! the file must have the RI metric, the grid blocks (rows) and the RI atom blocks (columns) of this run
+         CALL dbcsr_get_info(mat_Z_lP, row_blk_size=r_blk_sizes_read, col_blk_size=ri_blk_sizes_read, name=name_read)
          same_blocks = SIZE(r_blk_sizes_read) == SIZE(r_blk_sizes) .AND. &
                        SIZE(ri_blk_sizes_read) == SIZE(ri_blk_sizes)
          IF (same_blocks) same_blocks = ALL(r_blk_sizes_read == r_blk_sizes) .AND. &
                                         ALL(ri_blk_sizes_read == ri_blk_sizes)
-         IF (.NOT. same_blocks) THEN
+         IF (.NOT. same_blocks .OR. name_read /= name_Z_lP) THEN
             CALL cp_abort(__LOCATION__, "The restart file "//TRIM(restart_prefix)// &
-                          "Z_lP.matrix does not belong to this calculation (basis, grid or "// &
-                          "geometry changed); delete it")
+                          "Z_lP.matrix does not belong to this calculation (basis, grid, "// &
+                          "RI metric or geometry changed); delete all restart files of this GW calculation")
          END IF
          IF (ri_rs%unit_nr > 0) THEN
             WRITE (ri_rs%unit_nr, '(T2,A,T57,A,F7.1,A)') &
@@ -347,7 +353,7 @@ CONTAINS
             WRITE (ri_rs%unit_nr, '(T2,A)') 'Started computing Z_lP'
             CALL m_flush(ri_rs%unit_nr)
          END IF
-         CALL dbcsr_create(mat_Z_lP, name="mat_Z_lP", dist=dist_Z, &
+         CALL dbcsr_create(mat_Z_lP, name=name_Z_lP, dist=dist_Z, &
                            matrix_type=dbcsr_type_no_symmetry, &
                            row_blk_size=r_blk_sizes, col_blk_size=ri_blk_sizes)
 
@@ -446,7 +452,7 @@ CONTAINS
 
          ! Shared context for the three-center integrals (μν|P) of the RHS build
          CALL three_centre_context_create(ctx_3c, ri_rs%ri_metric, ri_rs%basis_set_AO, &
-                                          ri_rs%basis_set_AO, ri_rs%basis_set_RI, &
+                                          ri_rs%basis_set_AO, ri_rs%basis_set_RI_3c, &
                                           ri_rs%atomic_kind_set, ri_rs%cell, &
                                           ri_rs%n_atom, ri_rs%para_env, ri_rs%particle_set)
 
@@ -701,7 +707,7 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: U_Pp, Z_opt
 
       n_ref = SIZE(Z_ref, 2)
-      CALL auto_ri_contraction_of_atom(auto_ri, atom, U_Pp)
+      CALL auto_ri_contraction_of_needed_functions(auto_ri, atom, U_Pp)
       CPASSERT(SIZE(U_Pp, 1) == n_ref .AND. SIZE(U_Pp, 2) == n_opt)
       ALLOCATE (Z_opt(n_rows, n_opt))
       CALL dgemm('N', 'N', n_rows, n_opt, n_ref, 1.0_dp, Z_ref, n_rows, U_Pp, n_ref, &
@@ -745,10 +751,10 @@ CONTAINS
       CALL get_ks_env(qs_env%ks_env, upf_inverse=state)
       ikind = ri_rs%particle_set(atom_P)%atomic_kind%kind_number
       ALLOCATE (correction(SIZE(phi, 1), n_ref_ri))
-      CALL qs_upf_ri_rs_gamma(state, qs_kind_set, ri_rs%basis_set_RI(ikind)%gto_basis_set, &
+      CALL qs_upf_ri_rs_gamma(state, qs_kind_set, ri_rs%basis_set_RI_3c(ikind)%gto_basis_set, &
                               ri_rs%ri_metric, atom_P, phi, ao_atoms, ao_col_start, correction)
       IF (auto_ri%enabled .AND. .NOT. fit_ref) THEN
-         CALL auto_ri_contraction_of_atom(auto_ri, atom_P, U_Pp)
+         CALL auto_ri_contraction_of_needed_functions(auto_ri, atom_P, U_Pp)
          d_lp(:, :) = d_lp + MATMUL(correction, U_Pp)
       ELSE
          d_lp(:, :) = d_lp + correction
@@ -1054,7 +1060,7 @@ CONTAINS
       CALL cp_abort(__LOCATION__, &
                     "RI-RS Z_lP: an atom is too large to fit even when "// &
                     "distributed over all ranks. Add nodes, use fewer MPI ranks "// &
-                    "per node, lower CUTOFF_RADIUS_RI, or raise EPS_FILTER "// &
+                    "per node, or raise RI_CUTOFF_ATTENUATION or EPS_FILTER "// &
                     "for more grid screening.")
 
    END SUBROUTINE abort_z_lp_atom_too_large
@@ -1384,7 +1390,7 @@ CONTAINS
       max_ao_size = MAXVAL(ao_col_start(2:) - ao_col_start(:n_items))
       do_contract = auto_ri%enabled .AND. .NOT. fit_ref
       IF (do_contract) THEN
-         CALL auto_ri_contraction_of_atom(auto_ri, atom_P, U_Pp)
+         CALL auto_ri_contraction_of_needed_functions(auto_ri, atom_P, U_Pp)
          CPASSERT(SIZE(U_Pp, 1) == n_int_ri .AND. SIZE(U_Pp, 2) == n_rhs)
       ELSE
          CPASSERT(n_rhs == n_int_ri)

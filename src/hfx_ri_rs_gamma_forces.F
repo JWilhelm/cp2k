@@ -328,9 +328,6 @@ CONTAINS
 !>          ∂E/∂M_PQ = Σ_ij X_Pi [G_ij F_ij + δ_ij (ε/n) ∂E/∂µ] X_Qj,   symmetrised in P and Q,
 !>          F_ij = (f_i - f_j)/(λ_i - λ_j) = (µ² - λ_i λ_j)/[(λ_i² + µ²)(λ_j² + µ²)],
 !>          ∂E/∂µ = -2 Σ_i G_ii µ λ_i/(λ_i² + µ²)².
-!>
-!>        For a molecule with AUTO_RI, Σ_Q M_PQ X_Qi = λ_i Σ_Q M^A_PQ X_Qi with the blocks M^A_PQ of
-!>        M_PQ on one atom; they and µ do not change with the geometry.
 !> \param ri_rs_hfx Z_lP and X_Pi, λ_i, ε of the current geometry
 !> \param dE_dZtilde ∂E/∂Z̃_lP, released here to save memory
 !> \param dE_dZ ∂E/∂Z_lP, created here
@@ -346,7 +343,6 @@ CONTAINS
       INTEGER                                            :: handle, i, i_col, i_row, j, n, n_l, &
                                                             ncol_local, nrow_local
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
-      LOGICAL                                            :: atom_blocks
       REAL(KIND=dp)                                      :: dE_dmu, mu
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: G_ii
       REAL(KIND=dp), DIMENSION(:), POINTER               :: lambda
@@ -366,8 +362,7 @@ CONTAINS
       CALL cp_fm_create(work, ri_struct)
 
       ! 1. λ_i and X_Pi
-      atom_blocks = ri_rs_hfx%auto_ri%enabled .AND. ALL(ri_rs_hfx%ri_rs%cell%perd == 0)
-      IF (atom_blocks) THEN
+      IF (ri_rs_hfx%auto_ri%enabled .AND. ALL(ri_rs_hfx%ri_rs%cell%perd == 0)) THEN
          X => ri_rs_hfx%auto_ri%metric_eigenvectors
          lambda => ri_rs_hfx%auto_ri%metric_eigenvalues
       ELSE
@@ -394,8 +389,7 @@ CONTAINS
       mu = ri_rs_hfx%regularization_RI*SUM(lambda)/REAL(n, dp)
       ALLOCATE (G_ii(n))
       CALL cp_fm_get_diag(G, G_ii)
-      dE_dmu = 0.0_dp
-      IF (.NOT. atom_blocks) dE_dmu = -2.0_dp*mu*SUM(G_ii*lambda/(lambda**2 + mu**2)**2)
+      dE_dmu = -2.0_dp*mu*SUM(G_ii*lambda/(lambda**2 + mu**2)**2)
       DO i_col = 1, ncol_local
          j = col_indices(i_col)
          DO i_row = 1, nrow_local

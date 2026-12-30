@@ -11,7 +11,6 @@
 ! **************************************************************************************************
 MODULE ri_rs_input
    USE input_constants,                 ONLY: do_potential_short,&
-                                              do_potential_truncated,&
                                               ri_rs_d_lP_analytic,&
                                               ri_rs_d_lP_auto,&
                                               ri_rs_d_lP_numeric
@@ -32,20 +31,26 @@ MODULE ri_rs_input
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_input'
 
-   PUBLIC :: read_ri_rs_input, set_ri_rs_gamma_defaults, set_ri_rs_kp_defaults
+   PUBLIC :: eps_factor_for_large_Z_lP, read_ri_rs_input, set_ri_rs_gamma_defaults, set_ri_rs_kp_defaults
+
+   ! eps_filter_grid/eps_filter: fit coefficients Z_lP reach 1E8 and amplify what is neglected on the grid. A factor of
+   ! 1E-2 still gave errors of up to 24 meV.
+   REAL(KIND=dp), PARAMETER :: eps_factor_for_large_Z_lP = 1.0E-4_dp
 
    ! Value of erfc(ω r)/r at the range of the erfc RI metric
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_ri_metric_range = 1.0E-10_dp
-   ! Default ω (bohr⁻¹) of the erfc RI metric without k-points
-   REAL(KIND=dp), PARAMETER, PRIVATE :: default_omega_ri_metric = 0.8_dp
+   ! Default ω (bohr⁻¹) of the erfc RI metric without k-points: a smaller ω reduces the RI error of a
+   ! molecule, a larger one makes the metric short-ranged
+   REAL(KIND=dp), PARAMETER, PRIVATE :: omega_ri_metric_molecule = 0.2_dp, &
+                                        omega_ri_metric_periodic = 0.8_dp
 
 CONTAINS
 
 ! **************************************************************************************************
 !> \brief Defaults of the periodic RI-RS with k-points for the input values that are negative:
 !>        RI metric erfc(ω r)/r, v(k) = 4 π (1 - exp(-k²/4ω²))/k², with ω = 0.3 bohr^-1 and the
-!>        range where it drops below 1.0E-10 (screening); TIKHONOV and REGULARIZATION_RI (ε of the
-!>        smooth inverse λ/(λ²+μ²), μ = ε Tr(M)/n, of the RI metric M(q)) 1.0E-6 for energies,
+!>        range where it drops below 1.0E-10 (screening); TIKHONOV 1.0E-6; REGULARIZATION_RI (ε of
+!>        the smooth inverse λ/(λ²+μ²), μ = ε Tr(M)/n, of the RI metric M(q)) 1.0E-6 for energies,
 !>        forces and stress, 1.0E-4 for GW, whose analytic continuation needs the larger value.
 !>        Energies, forces and stress cut the AO values at the radius of 0.01*EPS_FILTER: with the
 !>        radius of EPS_FILTER, grid points that cross it when the cell changes give steps of
@@ -62,13 +67,14 @@ CONTAINS
       REAL(KIND=dp), INTENT(INOUT)                       :: regularization_RI
       LOGICAL, INTENT(IN)                                :: do_gw
 
-      REAL(KIND=dp), PARAMETER                           :: omega_ri_metric = 0.3_dp
+      REAL(KIND=dp), PARAMETER                           :: default_tikhonov = 1.0E-6_dp, &
+                                                            omega_ri_metric = 0.3_dp
 
       IF (.NOT. (ri_metric%omega > 0.0_dp)) ri_metric%omega = omega_ri_metric
       ri_metric%potential_type = do_potential_short
       CALL erfc_cutoff(eps_ri_metric_range, ri_metric%omega, ri_metric%cutoff_radius)
       ri_metric%filename = ""
-      IF (ri_rs%tikhonov < 0.0_dp) ri_rs%tikhonov = MERGE(1.0E-4_dp, 1.0E-6_dp, do_gw)
+      IF (ri_rs%tikhonov < 0.0_dp) ri_rs%tikhonov = default_tikhonov
       IF (regularization_RI < 0.0_dp) regularization_RI = MERGE(1.0E-4_dp, 1.0E-6_dp, do_gw)
       IF (.NOT. do_gw) ri_rs%ao_radius_factor = 1.0E-2_dp
 
@@ -76,32 +82,24 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Defaults of RI-RS without k-points: filter threshold of the DBCSR products; RI metric
-!>        erfc(ω r)/r for a periodic cell (default ω if none is given), θ(R_c − r)/r for a molecule.
+!>        erfc(ω r)/r with the default ω if none is given
 !> \param ri_rs RI-RS parameters: eps_filter read from the input, eps_filter_grid on exit
-!> \param ri_metric RI metric with omega (periodic) or cutoff_radius (molecule) read
-!> \param periodic erfc RI metric of a periodic cell, else the truncated Coulomb RI metric
+!> \param ri_metric RI metric, RI_CUTOFF_ATTENUATION read into omega
+!> \param periodic periodic cell, else a molecule
 ! **************************************************************************************************
    SUBROUTINE set_ri_rs_gamma_defaults(ri_rs, ri_metric, periodic)
       TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(coulomb_operator_type), INTENT(INOUT)         :: ri_metric
       LOGICAL, INTENT(IN)                                :: periodic
 
-      REAL(KIND=dp), PARAMETER :: eps_factor_for_large_Z_lP = 1.0E-4_dp
-
-      ! Fit coefficients Z_lP reach 1E8 and amplify what is neglected on the grid. A factor of 1E-2
-      ! still gave errors of up to 24 meV.
       ri_rs%eps_filter_grid = eps_factor_for_large_Z_lP*ri_rs%eps_filter
 
-      IF (periodic) THEN
-         IF (.NOT. (ri_metric%omega > 0.0_dp)) ri_metric%omega = default_omega_ri_metric
-         ri_metric%potential_type = do_potential_short
-         CALL erfc_cutoff(eps_ri_metric_range, ri_metric%omega, ri_metric%cutoff_radius)
-         ri_metric%filename = ""
-      ELSE
-         ri_metric%potential_type = do_potential_truncated
-         ri_metric%filename = "t_c_g.dat"
-         ri_metric%omega = 0.0_dp
+      IF (.NOT. (ri_metric%omega > 0.0_dp)) THEN
+         ri_metric%omega = MERGE(omega_ri_metric_periodic, omega_ri_metric_molecule, periodic)
       END IF
+      ri_metric%potential_type = do_potential_short
+      CALL erfc_cutoff(eps_ri_metric_range, ri_metric%omega, ri_metric%cutoff_radius)
+      ri_metric%filename = ""
 
    END SUBROUTINE set_ri_rs_gamma_defaults
 
@@ -129,8 +127,7 @@ CONTAINS
       CALL section_vals_val_get(ri_rs_sec, "GRID_SELECT", i_val=ri_rs%grid_select)
       CALL section_vals_val_get(ri_rs_sec, "D_LP_COMPUTATION", i_val=ri_rs%d_lP_computation)
       ! AUTO: later geometries of an MD or optimisation compute d_lP as the first geometry
-      IF (ri_rs%use_grid_and_ri_of_first_geometry .AND. &
-          ri_rs%d_lP_computation == ri_rs_d_lP_auto) THEN
+      IF (ri_rs%use_grid_of_first_geometry .AND. ri_rs%d_lP_computation == ri_rs_d_lP_auto) THEN
          ri_rs%d_lP_computation = MERGE(ri_rs_d_lP_numeric, ri_rs_d_lP_analytic, &
                                         ri_rs%d_lP_by_quadrature)
       END IF

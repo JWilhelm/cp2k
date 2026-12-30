@@ -545,7 +545,7 @@ CONTAINS
          first_P = ri_rs_kp%i_RI_start_from_atom(i_atom)
          last_P = ri_rs_kp%i_RI_end_from_atom(i_atom)
          ALLOCATE (weights(n_points, last_P - first_P + 1))
-         basis => ri_rs_kp%ri_rs%basis_set_RI(particle_set(i_atom)%atomic_kind%kind_number)% &
+         basis => ri_rs_kp%ri_rs%basis_set_RI_3c(particle_set(i_atom)%atomic_kind%kind_number)% &
                   gto_basis_set
          CALL cells_near_points(ri_rs_kp%ri_rs%cell, image_position(ri_rs_kp, i_atom, [0, 0, 0]), &
                                 ri_potentials(i_atom)%cutoff_radius, points, cells, &

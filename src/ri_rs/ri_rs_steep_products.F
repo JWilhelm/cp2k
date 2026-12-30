@@ -113,7 +113,7 @@ MODULE ri_rs_steep_products
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'ri_rs_steep_products'
 
    PUBLIC :: add_exchange_of_steep_products, density_matrix_of_steep_products, &
-             diffuse_parts_of_orbitals, fit_steep_products, interaction_of_steep_products, &
+             fit_steep_products, interaction_of_steep_products, &
              split_ao_basis_and_create_auxiliary_functions
    ! for the forces (ri_rs_steep_products_forces)
    PUBLIC :: atoms_of_functions, basis_type_RI_and_S, blocks_at, blocks_of_this_rank, &
@@ -1118,31 +1118,6 @@ CONTAINS
       END DO
 
    END SUBROUTINE create_selection_of_rows
-
-! **************************************************************************************************
-!> \brief Coefficients of the diffuse parts, ψ_n = Σ_μ C_μn (v_μ + h_μ)
-!> \param valence_aos atomic orbitals with a diffuse part
-!> \param mo_coeff C_μn for all atomic orbitals on entry, for the valence_aos on exit
-! **************************************************************************************************
-   SUBROUTINE diffuse_parts_of_orbitals(valence_aos, mo_coeff)
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: valence_aos
-      TYPE(cp_fm_type), INTENT(INOUT)                    :: mo_coeff
-
-      INTEGER                                            :: n_ao, n_mo
-      TYPE(cp_fm_type)                                   :: E, mo_valence
-
-      CALL cp_fm_get_info(mo_coeff, nrow_global=n_ao, ncol_global=n_mo)
-      IF (SIZE(valence_aos) == n_ao) RETURN
-      CALL create_selection_of_rows(valence_aos, SIZE(valence_aos), n_ao, &
-                                    mo_coeff%matrix_struct%context, E)
-      CALL cp_fm_create(mo_valence, mo_coeff%matrix_struct, nrow=SIZE(valence_aos))
-      CALL parallel_gemm("N", "N", SIZE(valence_aos), n_mo, n_ao, 1.0_dp, E, mo_coeff, 0.0_dp, &
-                         mo_valence)
-      CALL cp_fm_release(E)
-      CALL cp_fm_release(mo_coeff)
-      mo_coeff = mo_valence
-
-   END SUBROUTINE diffuse_parts_of_orbitals
 
 ! **************************************************************************************************
 !> \brief Density matrix of the diffuse parts and of the functions e = {a, λ} of the atoms with

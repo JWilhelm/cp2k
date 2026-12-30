@@ -46,7 +46,7 @@ MODULE ri_rs_types
       REAL(KIND=dp), ALLOCATABLE :: raw_points(:, :)
    END TYPE ri_rs_atomic_grid_type
 
-   ! RI_RS_RPA: RI-RS grid and AUTO_RI basis of the first geometry of an MD or optimisation. All
+   ! RI_RS_RPA and HF%RI_RS: RI-RS grid and AUTO_RI basis of the first geometry of an MD or optimisation. All
    ! later geometries use them, so that energies, forces and stress belong to one energy surface.
    TYPE ri_rs_first_geometry_type
       LOGICAL                                          :: available = .FALSE.
@@ -55,12 +55,16 @@ MODULE ri_rs_types
       ! without k-points: Z_lP is fitted on all grid points instead of the spheres of the atoms
       LOGICAL                                          :: fit_domain_available = .FALSE.
       LOGICAL                                          :: fit_on_all_grid_points = .FALSE.
+      ! .FALSE.: the AUTO_RI basis is optimized for the density matrix of SCF_GUESS (start_second_auto_ri_optimization)
+      LOGICAL                                          :: auto_ri_basis_is_final = .FALSE.
       ! grid points relative to their atoms, and as fractional coordinates (input order of atoms)
       TYPE(ri_rs_atomic_grid_type), ALLOCATABLE        :: atomic_grids(:)
       REAL(KIND=dp), ALLOCATABLE                       :: fractional_grid(:, :)
-      ! AUTO_RI contraction U_Pp of every atom, as in auto_ri_type
+      ! AUTO_RI contraction U_Pp of every atom and RI_AO_RATIO, as in auto_ri_type
+      REAL(KIND=dp)                                    :: ri_ao_ratio = -1.0_dp
       INTEGER, ALLOCATABLE                             :: sizes_opt_RI(:), sizes_ref_RI(:), &
                                                           U_Pp_atom_offset(:)
+      REAL(KIND=dp), ALLOCATABLE                       :: checksum_ref_RI(:)
       REAL(KIND=dp), ALLOCATABLE                       :: U_Pp_atom(:)
    END TYPE ri_rs_first_geometry_type
 
@@ -88,9 +92,9 @@ MODULE ri_rs_types
       LOGICAL                                          :: d_lP_by_quadrature = .FALSE.
       ! RI_RS_RPA: the MD or optimisation computes forces or the stress at some geometry
       LOGICAL                                          :: forces_in_run = .FALSE.
-      ! RI_RS_RPA, later geometries of an MD or optimisation: atomic_grids, the AUTO_RI basis and
-      ! the computation of d_lP are those of the first geometry
-      LOGICAL                                          :: use_grid_and_ri_of_first_geometry = .FALSE.
+      ! atomic_grids and the computation of d_lP are those of the first geometry: later geometries of an MD or
+      ! optimisation, and the second optimization of the AUTO_RI basis in the SCF of the first geometry
+      LOGICAL                                          :: use_grid_of_first_geometry = .FALSE.
       ! the AUTO_RI basis is that of the first geometry: the first geometry has stored one
       LOGICAL                                          :: use_auto_ri_of_first_geometry = .FALSE.
       ! k-points: ϕ_μ(r_l) is cut at the radius of ao_radius_factor*EPS_FILTER (RPA: 0.01)
@@ -111,6 +115,9 @@ MODULE ri_rs_types
       INTEGER                                          :: unit_nr = -1, n_atom = 0
       TYPE(gto_basis_set_p_type), POINTER              :: basis_set_AO(:) => NULL()
       TYPE(gto_basis_set_p_type), POINTER              :: basis_set_RI(:) => NULL()
+      ! RI functions of the integrals (μν|P): basis_set_RI, with AUTO_RI only its functions with a
+      ! contraction coefficient U_Pp /= 0
+      TYPE(gto_basis_set_p_type), POINTER              :: basis_set_RI_3c(:) => NULL()
       TYPE(coulomb_operator_type)                      :: ri_metric = coulomb_operator_type()
       INTEGER, ALLOCATABLE                             :: sizes_AO(:)
       ! Default RS_AO_RATIO by basis set name (rs_ao_ratio_of_kind), for RI-RS with k-points
@@ -492,6 +499,7 @@ CONTAINS
       ri_rs%unit_nr = unit_nr
       ri_rs%basis_set_AO => basis_set_AO
       ri_rs%basis_set_RI => basis_set_RI
+      ri_rs%basis_set_RI_3c => basis_set_RI
       ri_rs%ri_metric = ri_metric
       ri_rs%basis_specific_rs_ao_ratio = basis_specific_rs_ao_ratio
       ri_rs%periodic_chi_and_W = .FALSE.

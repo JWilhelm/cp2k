@@ -45,10 +45,10 @@
 # 07: all-electron H₂ with GAPW and AUTO_RI: forces and stress include the one-centre terms of -E^xc and of the
 # relaxed density matrix; 7e-9 Ha/bohr and 0.004 bar.
 "07_RIRS_RPA_PBE_H2_all_electron_GAPW_forces_stress.inp"                       = [
-  {matcher = "M011", tol = 1e-6, ref = -1.181153396},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0298886232},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00789885384},
-  {matcher = "M031", tol = 1e-5, ref = -15472.94202}
+  {matcher = "M011", tol = 1e-6, ref = -1.180851303355356},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0299462529},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00794687779},
+  {matcher = "M031", tol = 1e-5, ref = -15975.63826}
 ]
 # 08: slab (PERIODIC XY, hexagonal cell) on an odd mesh, where the Coulomb matrix at q = 0 has one negative eigenvalue;
 # forces and the in-plane stress; 4e-8 Ha/bohr and 0.03 bar.
@@ -64,28 +64,28 @@
 ]
 # Test with cc-PVDZ basis set
 "H2_forces_stress-cc-pvdz.inp"                                                 = [
-  {matcher = "M011", tol = 1e-8, ref = -1.196724381},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00777852516},
-  {matcher = "M031", tol = 1e-5, ref = 8528.845373}
+  {matcher = "M011", tol = 1e-8, ref = -1.196898684576487},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = -0.00772940323},
+  {matcher = "M031", tol = 1e-5, ref = 8611.95941712}
 ]
 # 10: all-electron LiH with GAPW and FROZEN_CORE_BELOW_VBM, all AO functions on the RI-RS grid: the Li 1s band is
 # left out of χ and kept in E^EXX; 3e-8 Ha/bohr and 0.1 bar.
 "10_RIRS_RPA_PBE_LiH_all_electron_GAPW_frozen_core_forces_stress.inp"          = [
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0483023629},
-  {matcher = "M011", tol = 1e-6, ref = -7.792856413},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0124877769},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00670205822},
-  {matcher = "M031", tol = 1e-5, ref = -157206.9409}
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0482868041},
+  {matcher = "M011", tol = 1e-6, ref = -7.793311110651266},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0125099286},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00669368099},
+  {matcher = "M031", tol = 1e-5, ref = -157614.545986}
 ]
 # 11: all-electron LiH with GAPW, FROZEN_CORE_BELOW_VBM and SEPARATE_CORE_VALENCE_BASIS: the steep Li s function is kept
 # off the RI-RS grid, its exchange terms come from the one-centre expansion and the compensation Gaussians;
 # even 4x3x1 mesh (q = k - k' on the Γ-centred mesh); 1e-6 Ha/bohr and 3 bar.
 "11_RIRS_RPA_PBE_LiH_all_electron_GAPW_frozen_core_off_grid_forces_stress.inp" = [
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590632747},
-  {matcher = "M011", tol = 1e-6, ref = -7.525976199},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.00520599351},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00264894689},
-  {matcher = "M031", tol = 1e-5, ref = -109272.302}
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0590738448},
+  {matcher = "M011", tol = 1e-6, ref = -7.526034587410983},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.00529169818},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.00270870575},
+  {matcher = "M031", tol = 1e-5, ref = -109686.36373}
 ]
 # 12: H₂ triplet, whose beta spin channel has no electrons; 1e-8 Ha/bohr and 0.06 bar.
 "12_RIRS_RPA_PBE_periodic_H2_triplet_forces_stress.inp"                        = [
@@ -96,8 +96,8 @@
 # 12: charged all-electron cell (Li⁺ with GAPW, uniform neutralising background): the stress contains the interaction of
 # the one-centre part of the relaxed density with the background; 3e-8 Ha.
 "12_RIRS_RPA_PBE_Li_cation_all_electron_GAPW_stress.inp"                       = [
-  {matcher = "M011", tol = 1e-6, ref = -7.130253692},
-  {matcher = "M031", tol = 1e-5, ref = -144582.7533}
+  {matcher = "M011", tol = 1e-6, ref = -7.130599498145098},
+  {matcher = "M031", tol = 1e-5, ref = -146263.17784}
 ]
 # 12: wire (PERIODIC X) on an even mesh of 4 k points (q = k - k' on the Γ-centred mesh); 7e-7 Ha/bohr with DX 0.001 and
 # 3e-6 Ha/bohr with DX 0.002.
@@ -109,10 +109,10 @@
 # singular overlap of the diffuse parts), 3x1x1 mesh and a Li-H distance of 1.5 Å; central differences: 1e-8 Ha/bohr, 1e-6 Ha
 # (EPS_SCF 1e-11).
 "12_RIRS_RPA_PBE_LiH_all_electron_GAPW_mixed_contractions_forces_stress.inp"   = [
-  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0571030439},
-  {matcher = "M011", tol = 1e-6, ref = -7.342539901},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0946862526},
-  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.0872631747},
-  {matcher = "M031", tol = 1e-5, ref = -193222.0258}
+  {matcher = "E_RIRS_RPA_correlation", tol = 1e-6, ref = -0.0572788076},
+  {matcher = "M011", tol = 1e-6, ref = -7.343156223900196},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.0950766477},
+  {matcher = "QS_atom_2_force_y", tol = 1e-5, ref = -0.0873671806},
+  {matcher = "M031", tol = 1e-5, ref = -193094.208156}
 ]
 #EOF

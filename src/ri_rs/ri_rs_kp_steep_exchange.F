@@ -28,46 +28,46 @@
 !> \author Jan Wilhelm
 ! **************************************************************************************************
 MODULE ri_rs_kp_steep_exchange
-   USE basis_set_types,                      ONLY: gto_basis_set_type
-   USE cell_types,                           ONLY: pbc
-   USE cp_array_utils,                       ONLY: cp_2d_r_p_type,&
-                                                   cp_3d_c_p_type
-   USE cp_cfm_types,                         ONLY: cp_cfm_get_submatrix
-   USE gamma,                                ONLY: fgamma_0
-   USE gaunt_coefficients,                   ONLY: real_gaunt_coefficients
-   USE kinds,                                ONLY: dp,&
-                                                   int_8
-   USE kpoint_coulomb_2c,                    ONLY: basis_fourier_transforms
-   USE kpoint_lattice_fft,                   ONLY: k_grid_to_cell_fft
-   USE lebedev,                              ONLY: get_number_of_lebedev_grid,&
-                                                   lebedev_grid
-   USE mathconstants,                        ONLY: fourpi,&
-                                                   gaussi,&
-                                                   pi,&
-                                                   twopi,&
-                                                   z_mone,&
-                                                   z_one,&
-                                                   z_zero
-   USE mathlib,                              ONLY: diamat_all,&
-                                                   gauss_legendre,&
-                                                   inv_3x3
-   USE message_passing,                      ONLY: mp_para_env_type
-   USE orbital_pointers,                     ONLY: init_orbital_pointers
-   USE physcon,                              ONLY: evolt
-   USE qs_environment_types,                 ONLY: qs_environment_type
-   USE ri_rs_ao_on_grid,                     ONLY: evaluate_ao_basis_on_grid
-   USE ri_rs_kp_X_ll_fft,                    ONLY: ll_images_batch,&
-                                                   nearest_cells_of_displacement,&
-                                                   prepare_nearest_cell_search
-   USE ri_rs_kp_metric_and_coulomb_matrices, ONLY: atom_contractions
-   USE ri_rs_kp_orbitals_on_grid,            ONLY: mo_coefficients_of_rank
-   USE ri_rs_kp_types,                       ONLY: nearest_cell_search_type,&
-                                                   one_centre_expansion_type,&
-                                                   steep_exchange_type
-   USE ri_rs_regularized_metric_inverse,     ONLY: regularized_inverse_eigenvalues,&
-                                                   regularized_metric_inverse_adjoint,&
-                                                   similarity_transform
-   USE spherical_harmonics,                  ONLY: y_lm
+   USE auto_ri_types,                   ONLY: atom_contractions
+   USE basis_set_types,                 ONLY: gto_basis_set_type
+   USE cell_types,                      ONLY: pbc
+   USE cp_array_utils,                  ONLY: cp_2d_r_p_type,&
+                                              cp_3d_c_p_type
+   USE cp_cfm_types,                    ONLY: cp_cfm_get_submatrix
+   USE gamma,                           ONLY: fgamma_0
+   USE gaunt_coefficients,              ONLY: real_gaunt_coefficients
+   USE kinds,                           ONLY: dp,&
+                                              int_8
+   USE kpoint_coulomb_2c,               ONLY: basis_fourier_transforms
+   USE kpoint_lattice_fft,              ONLY: k_grid_to_cell_fft
+   USE lebedev,                         ONLY: get_number_of_lebedev_grid,&
+                                              lebedev_grid
+   USE mathconstants,                   ONLY: fourpi,&
+                                              gaussi,&
+                                              pi,&
+                                              twopi,&
+                                              z_mone,&
+                                              z_one,&
+                                              z_zero
+   USE mathlib,                         ONLY: diamat_all,&
+                                              gauss_legendre,&
+                                              inv_3x3
+   USE message_passing,                 ONLY: mp_para_env_type
+   USE orbital_pointers,                ONLY: init_orbital_pointers
+   USE physcon,                         ONLY: evolt
+   USE qs_environment_types,            ONLY: qs_environment_type
+   USE ri_rs_ao_on_grid,                ONLY: evaluate_ao_basis_on_grid
+   USE ri_rs_kp_X_ll_fft,               ONLY: ll_images_batch,&
+                                              nearest_cells_of_displacement,&
+                                              prepare_nearest_cell_search
+   USE ri_rs_kp_orbitals_on_grid,       ONLY: mo_coefficients_of_rank
+   USE ri_rs_kp_types,                  ONLY: nearest_cell_search_type,&
+                                              one_centre_expansion_type,&
+                                              steep_exchange_type
+   USE ri_rs_regularized_metric_inverse,ONLY: regularized_inverse_eigenvalues,&
+                                              regularized_metric_inverse_adjoint,&
+                                              similarity_transform
+   USE spherical_harmonics,             ONLY: y_lm
 
 !$ USE omp_lib, ONLY: omp_get_max_threads
 #include "../base/base_uses.f90"

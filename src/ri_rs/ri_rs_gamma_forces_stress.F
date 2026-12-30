@@ -24,6 +24,7 @@
 ! **************************************************************************************************
 MODULE ri_rs_gamma_forces_stress
    USE auto_ri_types,                   ONLY: auto_ri_contraction_of_atom,&
+                                              auto_ri_contraction_of_needed_functions,&
                                               auto_ri_type
    USE basis_set_types,                 ONLY: gto_basis_set_p_type,&
                                               gto_basis_set_type
@@ -403,7 +404,7 @@ CONTAINS
 
       ! integral tables, workspaces of the threads and locks of the AO columns for all atoms P
       CALL three_centre_context_create(context, ri_rs%ri_metric, ri_rs%basis_set_AO, &
-                                       ri_rs%basis_set_AO, ri_rs%basis_set_RI, &
+                                       ri_rs%basis_set_AO, ri_rs%basis_set_RI_3c, &
                                        ri_rs%atomic_kind_set, ri_rs%cell, n_atom, ri_rs%para_env, &
                                        ri_rs%particle_set, derivative_order=1)
       ALLOCATE (value_ws(0:omp_get_max_threads() - 1), derivative_ws(0:omp_get_max_threads() - 1), &
@@ -451,7 +452,7 @@ CONTAINS
          END IF
 
          ! 3. Change of d_lP; without AUTO_RI, U_Pp is not allocated and is an absent argument
-         IF (auto_ri%enabled) CALL auto_ri_contraction_of_atom(auto_ri, atom, U_Pp)
+         IF (auto_ri%enabled) CALL auto_ri_contraction_of_needed_functions(auto_ri, atom, U_Pp)
          CALL forces_stress_from_three_centre_integrals(context, value_ws, derivative_ws, &
                                                         lock_of_atom, atom, phi_atom, ao_atoms, &
                                                         ao_col_start, B, rank_in_group, &
