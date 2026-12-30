@@ -134,7 +134,7 @@ CONTAINS
       ! χ_PQ(iτ,k=0) -> χ_PQ(iω,k=0) -> ε_PQ(iω,k=0) -> W_PQ(iω,k=0) -> W(iτ) -> M⁺ W M⁺, in real
       ! arithmetic; molecule: the routine of the molecular RI-RS GW (compute_W); periodic cell: the
       ! single point k = 0, M⁺ W(q = 0) M⁺, plus
-      !   1D, 2D: M⁺_c ΔW(iτ) M⁺_c, the head and wings (GPW slab: none, the head enters Σ^c below),
+      !   1D: M⁺_c ΔW(iτ) M⁺_c, the head and wings,  2D: nothing, the head enters Σ^c below,
       !   3D: [Σ_k γ̃^cos(τ, ω_k) (1/ε_0(iω_k) − 1)] M⁺ K M⁺, the sphere tail
       CALL get_W_MIC(bs_env, qs_env, fm_W_MIC_time)
 
@@ -179,7 +179,7 @@ CONTAINS
          DEALLOCATE (dSigma)
       END IF
 
-      ! GPW slab: head and zone remainder of the Γ-point correction in the AO basis (not in the restart files),
+      ! Slab: head and zone remainder of the Γ-point correction in the AO basis (not in the restart files),
       ! Σ^c(∓i|τ|) ∓= ΔS[G^occ/vir], ΔS of q0_corr_ao_head_sigma
       IF (bs_env%q0_corr%ao_head) THEN
          DO ispin = 1, bs_env%n_spin

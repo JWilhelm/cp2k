@@ -222,7 +222,7 @@ CONTAINS
 !>          K_w,α(R,iω) = (A/(2π)²) ∮dq̂ w(q̂) q̂_α ∫_0^{q_max} dq q · [2π/(1 + 2πq a)] sin(q q̂·R)
 !>
 !>        a = q̂ᵀ S q̂ · ρ(q, iω); K_h1, K_h2, K_w1,α have an extra factor q, q², q. Then calls
-!>        q0_corr_tabulate_remainder_2d. GPW slab (qc%ao_head): no wing kernels, head tables at the
+!>        q0_corr_tabulate_remainder_2d. Slab (qc%ao_head): no wing kernels, head tables at the
 !>        outputs i, K(R, i) = Σ_k w2t_ik K(R, iω_k). Bulk: only calls q0_corr_direction_coefficients.
 !>        Wire: only calls q0_corr_tabulate_wire.
 !> \param bs_env band-structure environment; the tables are stored in its q0_corr
@@ -288,7 +288,7 @@ CONTAINS
       ALLOCATE (nodes(n_radial), rule(n_radial))
       CALL gauss_legendre(n_radial, nodes, rule)
 
-      ! wing kernels only for the fold into W (not for the head on Σ^c of a GPW slab)
+      ! wing kernels only for the fold into W (not for the head on Σ^c of a slab)
       wings = .NOT. qc%ao_head
 
       ! Square n_tab x n_tab table, flattened: K_head(i_R, i_w), K_wing(i_R, α, i_w).
@@ -418,7 +418,7 @@ CONTAINS
       END DO
 
       IF (qc%ao_head) THEN
-         ! GPW slab: tables at the outputs i, K(R, i) = Σ_k w2t_ik K(R, iω_k) (w2t square)
+         ! Slab: tables at the outputs i, K(R, i) = Σ_k w2t_ik K(R, iω_k) (w2t square)
          CPASSERT(SIZE(qc%w2t, 1) == n_w)
          CPASSERT(SIZE(qc%w2t, 2) == n_w)
          CALL head_tables_frequency_to_time(qc%K_head, qc%w2t)
@@ -430,7 +430,7 @@ CONTAINS
       END IF
 
       qc%wall_time = qc%wall_time + m_walltime() - start_time
-      ! GPW slab: the correction is complete here
+      ! Slab: the correction is complete here
       IF (qc%ao_head .AND. bs_env%unit_nr > 0) WRITE (bs_env%unit_nr, '(T2,A,T60,A,F7.1,A)') &
          'Computed Γ-point head for Σ^c (2D slab, AO basis),', 'Execution time', qc%wall_time, ' s'
 
@@ -1329,7 +1329,7 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Slab: head kernel of the coefficient types (k, l) (1 c, 2 m, 3 s) of atoms (X, Y) at R_XY, without 1/A,
 !>          c c: K_h + K^rem_h,AB,   c m, m c: −K_h1,   m m: K_h2,   c s, s c: K_h2/2,   else 0,
-!>        for the table columns j1 .. j2 (frequencies ω_k, or outputs i for a GPW slab).
+!>        for the table columns j1 .. j2 (frequencies ω_k, or outputs i for a slab).
 !> \param qc Γ-point correction data (tables, classes, fractional atom positions)
 !> \param X atom of the first function
 !> \param Y atom of the second function
@@ -1380,7 +1380,7 @@ CONTAINS
    END SUBROUTINE q0_corr_head_element
 
 ! **************************************************************************************************
-!> \brief GPW slab: kernel k^(n) of the node q_n = nκ of e^{−q(u+u')} ≈ Σ_n L_n(q) e^{−nκu} e^{−nκu'}, atoms (X, Y), without 1/A,
+!> \brief Slab: kernel k^(n) of the node q_n = nκ of e^{−q(u+u')} ≈ Σ_n L_n(q) e^{−nκu} e^{−nκu'}, atoms (X, Y), without 1/A,
 !>          k^(0) = h_cc + 3 h_cm/(2κ) + h_mm/(2κ²),   k^(1) = −2 h_cm/κ − h_mm/κ²,   k^(2) = h_cm/(2κ) + h_mm/(2κ²),
 !>        h_cc = K_h + K^rem_h, h_cm = −K_h1, h_mm = K_h2, u = |z − z_s|; table columns j1 .. j2 (outputs i).
 !> \param qc Γ-point correction data (tables, classes, fractional atom positions, cell area A of κ = sqrt(π/A))

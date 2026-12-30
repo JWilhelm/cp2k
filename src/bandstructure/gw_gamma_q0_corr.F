@@ -11,7 +11,7 @@
 !>        the auxiliary charge c_P (V(0), F_density, G_extern) and the 3D sphere-tail operator,
 !>        AO commutators [H, r^α] and transition dipoles, MO exponentials and dipole products of
 !>        the head and wings, products with the inverse M⁺_c of the RI metric, the fold of ΔW into
-!>        W_f = M⁺ W M⁺ (1D, 2D) or of the sphere-tail term (3D), the 2D head in Σ^c (AO basis, GPW)
+!>        W_f = M⁺ W M⁺ (1D) or of the sphere-tail term (3D), the 2D head in Σ^c (AO basis)
 !>        and the transform of MO-diagonal Σ^c shifts to the AO basis. Physics and notation: gw_ri_rs_Gamma_q0_corr.
 ! **************************************************************************************************
 MODULE gw_gamma_q0_corr
@@ -35,6 +35,7 @@ MODULE gw_gamma_q0_corr
                                               dbcsr_allocate_matrix_set,&
                                               dbcsr_deallocate_matrix_set
    USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale,&
+                                              cp_fm_row_scale,&
                                               cp_fm_scale_and_add
    USE cp_fm_diag,                      ONLY: cp_fm_power,&
                                               cp_fm_syevd
@@ -78,8 +79,10 @@ MODULE gw_gamma_q0_corr
    USE qs_integrate_potential,          ONLY: integrate_v_rspace
    USE qs_kind_types,                   ONLY: get_qs_kind,&
                                               qs_kind_type
+   USE qs_ks_types,                     ONLY: qs_ks_env_type
    USE qs_neighbor_list_types,          ONLY: neighbor_list_set_p_type
    USE qs_operators_ao,                 ONLY: build_lin_mom_matrix
+   USE qs_overlap,                      ONLY: build_overlap_matrix
    USE ri_rs_api,                       ONLY: charges_of_ri_functions,&
                                               madelung_constant_3d,&
                                               ri_2c_matrix_gamma
@@ -96,7 +99,7 @@ MODULE gw_gamma_q0_corr
    ! and the linear dependence of the RI basis.
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_null_V_b = 1.0E-10_dp
 
-   ! Largest deviation of the overlap integrated on the real-space grid from S
+   ! Largest deviation of the overlap integrated on the real-space grid from the analytic one
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_ao_overlap = 1.0E-3_dp
 
    PUBLIC :: q0_corr_init, &
@@ -114,7 +117,6 @@ MODULE gw_gamma_q0_corr
              q0_corr_fm_times_rep, &
              q0_corr_minv_c_rep, &
              q0_corr_add_mo_diag_to_ao, &
-             q0_corr_ao_head_wanted, &
              q0_corr_ao_form_factors, &
              q0_corr_ao_head_sigma
 
@@ -189,7 +191,7 @@ CONTAINS
 !>          F_density = M⁺_c Π V_b^(1/2) ,    G_extern = V(0) Π V_b^(−1/2) ,
 !>
 !>        with Π_PQ = δ_PQ − ĉ_P ĉ_Q (slab, wire) or Π = 1 (bulk) and V_b^(±1/2) restricted to the
-!>        eigenvalues λ > eps_null_V_b λ_max. GPW slab (qc%ao_head, no wings): no G_extern.
+!>        eigenvalues λ > eps_null_V_b λ_max. Slab (qc%ao_head, no wings): no G_extern.
 !> \param qs_env QS environment, for the 2c Coulomb integrals and the RI_AUX basis
 !> \param bs_env band-structure environment; fills bs_env%q0_corr (charge, maps)
 ! **************************************************************************************************
@@ -1642,30 +1644,10 @@ CONTAINS
    END SUBROUTINE add_SC_diag_SCt
 
 ! **************************************************************************************************
-!> \brief Whether the head and zone remainder of the 2D Γ-point correction enter Σ^c in the AO basis
-!>        instead of W: Γ-point W of a slab with GPW.
-!> \param qs_env QS environment, for the DFT method
-!> \param bs_env band-structure environment
-!> \return .TRUE. for the AO head
-! **************************************************************************************************
-   FUNCTION q0_corr_ao_head_wanted(qs_env, bs_env) RESULT(wanted)
-      TYPE(qs_environment_type), POINTER                 :: qs_env
-      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
-      LOGICAL                                            :: wanted
-
-      TYPE(dft_control_type), POINTER                    :: dft_control
-
-      NULLIFY (dft_control)
-      CALL get_qs_env(qs_env, dft_control=dft_control)
-      wanted = bs_env%gamma_point_W .AND. COUNT(bs_env%periodic /= 0) == 2 .AND. &
-               dft_control%qs_control%gpw
-
-   END FUNCTION q0_corr_ao_head_wanted
-
-! **************************************************************************************************
 !> \brief AO form factors of the 2D head, E^n_λσ = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩, n = 1, 2, κ = sqrt(π/A),
-!>        integrated on the real-space grid of the SCF, E^n_λσ = Σ_r ϕ_λ(r) [v(r) ΔV] ϕ_σ(r); needs the
-!>        SCF grids and task lists. Checks v = 1 against S.
+!>        integrated on the real-space grid of the SCF, E^n_λσ = Σ_r ϕ_λ(r) [v_n(r) ΔV] ϕ_σ(r); needs the
+!>        SCF grids and task lists. Checks n = 0 (v = 1) against the overlap of the integrated functions.
+!>        GAPW: the grid holds only the soft parts of the AOs, see add_hard_part_to_form_factors.
 !> \param qs_env QS environment (pw_env, task list, overlap, neighbor list, particles, cell)
 !> \param bs_env band-structure environment with bs_env%q0_corr%ao_head; fills bs_env%q0_corr%fm_ao_form
 !>        and the slab axes %i_par, %i_normal
@@ -1680,13 +1662,14 @@ CONTAINS
       INTEGER                                            :: handle, i, i_normal, i_v, j, k
       INTEGER, DIMENSION(2, 3)                           :: bo
       INTEGER, DIMENSION(3)                              :: lb
+      LOGICAL                                            :: soft_aos
       REAL(KIND=dp)                                      :: area, dvol, dz, kappa, l_z, max_dev, &
                                                             start_time, z_sheet
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: diag_1, diag_2, diag_s
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: diag_1, diag_2, diag_s, z_atom
       REAL(KIND=dp), DIMENSION(3, 3)                     :: b_recip, dh
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dbcsr_p_type)                                 :: mat_v
-      TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_s
+      TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: matrix_s, overlap_on_grid
       TYPE(dft_control_type), POINTER                    :: dft_control
       TYPE(neighbor_list_set_p_type), DIMENSION(:), &
          POINTER                                         :: sab_orb
@@ -1695,17 +1678,18 @@ CONTAINS
       TYPE(pw_pool_type), POINTER                        :: auxbas_pw_pool
       TYPE(pw_r3d_rs_type)                               :: v_rspace
       TYPE(q0_corr_type), POINTER                        :: qc
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
 
       CALL timeset(routineN, handle)
       start_time = m_walltime()
       qc => bs_env%q0_corr
 
-      NULLIFY (pw_env, matrix_s, sab_orb, particle_set, cell, dft_control, auxbas_pw_pool)
-      CALL get_qs_env(qs_env, pw_env=pw_env, matrix_s=matrix_s, sab_orb=sab_orb, &
+      NULLIFY (ks_env, overlap_on_grid, pw_env, matrix_s, sab_orb, particle_set, cell, dft_control, auxbas_pw_pool)
+      CALL get_qs_env(qs_env, ks_env=ks_env, pw_env=pw_env, matrix_s=matrix_s, sab_orb=sab_orb, &
                       particle_set=particle_set, cell=cell, dft_control=dft_control)
       CPASSERT(qc%ao_head)
-      CPASSERT(dft_control%qs_control%gpw)
       CPASSERT(dft_control%nimages == 1)
+      soft_aos = dft_control%qs_control%gapw .OR. dft_control%qs_control%gapw_xc
 
       ! node κ = sqrt(π/A), A the cell area; slab axes as in q0_corr_init
       CALL q0_corr_slab_axes(bs_env%periodic, qc%i_par, qc%i_normal)
@@ -1713,8 +1697,9 @@ CONTAINS
       CALL q0_corr_cell_geometry(bs_env, .TRUE., area, b_recip)
       kappa = SQRT(pi/area)
 
-      ! sheet plane z_s and period l_z along the normal
-      CALL slab_atom_heights(particle_set, cell, z_sheet=z_sheet)
+      ! sheet plane z_s, atom heights and period l_z along the normal
+      ALLOCATE (z_atom(SIZE(particle_set)))
+      CALL slab_atom_heights(particle_set, cell, z_sheet, z_atom)
       l_z = cell%hmat(i_normal, i_normal)
 
       ! grid function on the auxiliary basis grid, point (n_1, n_2, n_3) at Σ_d dh(:, d) (n_d − lb_d)
@@ -1730,10 +1715,15 @@ CONTAINS
       CALL dbcsr_create(mat_v%matrix, template=matrix_s(1)%matrix, name='AO form factor')
       CALL cp_dbcsr_alloc_block_from_nbl(mat_v%matrix, sab_orb)
 
+      ! overlap of the functions on the grid: soft parts of the AOs with GAPW, otherwise the AOs
+      CALL build_overlap_matrix(ks_env, matrix_s=overlap_on_grid, matrix_name="OVERLAP ON GRID", &
+                                basis_type_a=MERGE("ORB_SOFT", "ORB     ", soft_aos), &
+                                basis_type_b=MERGE("ORB_SOFT", "ORB     ", soft_aos), sab_nl=sab_orb)
+
       IF (ALLOCATED(qc%fm_ao_form)) CALL cp_fm_release(qc%fm_ao_form)
       ALLOCATE (qc%fm_ao_form(2))
 
-      ! i_v = 0: v = 1 (check against S), i_v = n = 1, 2: v = e^{−nκ|z − z_s|}
+      ! i_v = 0: v = 1 (check against the overlap), i_v = n = 1, 2: v = e^{−nκ|z − z_s|}
       DO i_v = 0, 2
          ! v(r) ΔV at the local grid points, z − z_s by the minimum image along the normal
          DO k = bo(1, 3), bo(2, 3)
@@ -1748,14 +1738,15 @@ CONTAINS
          END DO
          ! E^v_λσ = Σ_r ϕ_λ(r) [v(r) ΔV] ϕ_σ(r)
          CALL dbcsr_set(mat_v%matrix, 0.0_dp)
-         CALL integrate_v_rspace(v_rspace=v_rspace, hmat=mat_v, qs_env=qs_env, calculate_forces=.FALSE.)
+         CALL integrate_v_rspace(v_rspace=v_rspace, hmat=mat_v, qs_env=qs_env, calculate_forces=.FALSE., &
+                                 gapw=soft_aos)
          IF (i_v == 0) THEN
-            ! max |E^(v=1) − S| on the blocks of the overlap
-            CALL dbcsr_add(mat_v%matrix, matrix_s(1)%matrix, 1.0_dp, -1.0_dp)
+            ! max |E^(v=1) − overlap|
+            CALL dbcsr_add(mat_v%matrix, overlap_on_grid(1)%matrix, 1.0_dp, -1.0_dp)
             max_dev = dbcsr_maxabs(mat_v%matrix)
             IF (max_dev > eps_ao_overlap) THEN
                WRITE (message, '(A,ES9.2,A,ES9.2,A)') "Gamma-point correction: the overlap "// &
-                  "integrated on the real-space grid deviates from S by ", max_dev, " (limit ", &
+                  "integrated on the real-space grid deviates from the analytic one by ", max_dev, " (limit ", &
                   eps_ao_overlap, "); increase MGRID%CUTOFF or REL_CUTOFF"
                CPABORT(TRIM(message))
             END IF
@@ -1766,6 +1757,8 @@ CONTAINS
       END DO
       CALL auxbas_pw_pool%give_back_pw(v_rspace)
       CALL dbcsr_deallocate_matrix(mat_v%matrix)
+      IF (soft_aos) CALL add_hard_part_to_form_factors(qs_env, bs_env, overlap_on_grid(1)%matrix, kappa, z_atom - z_sheet)
+      CALL dbcsr_deallocate_matrix_set(overlap_on_grid)
 
       ! 0 ≤ E^2_λλ ≤ E^1_λλ ≤ S_λλ (each within eps_ao_overlap S_λλ): e^{−nκ|z−z_s|} ∈ (0, 1]
       ALLOCATE (diag_s(bs_env%n_ao), diag_1(bs_env%n_ao), diag_2(bs_env%n_ao))
@@ -1785,6 +1778,69 @@ CONTAINS
       CALL timestop(handle)
 
    END SUBROUTINE q0_corr_ao_form_factors
+
+! **************************************************************************************************
+!> \brief Adds the hard parts h_λ = ϕ_λ − ϕ̃_λ of the AOs (GAPW) to the form factors Ẽ^n_λσ = ⟨ϕ̃_λ|v_n|ϕ̃_σ⟩ of
+!>        the soft parts ϕ̃_λ,
+!>        E^n_λσ = Ẽ^n_λσ + ⟨h_λ|v_n|ϕ_σ⟩ + ⟨ϕ̃_λ|v_n|h_σ⟩ ,   v_n(z) = e^{−nκ|z − z_s|} .
+!>        h_λ is zero except close to its atom A(λ), where v_n hardly changes and is taken at the atom,
+!>        E^n_λσ ≈ Ẽ^n_λσ + v_n(z_A(λ)) (⟨ϕ_λ|ϕ_σ⟩ − ⟨ϕ̃_λ|ϕ_σ⟩) + (⟨ϕ̃_λ|ϕ_σ⟩ − ⟨ϕ̃_λ|ϕ̃_σ⟩) v_n(z_A(σ)) .
+!> \param qs_env QS environment, for the overlap integrals
+!> \param bs_env band-structure environment; bs_env%q0_corr%fm_ao_form holds Ẽ^n on entry, E^n on exit
+!> \param overlap_soft ⟨ϕ̃_λ|ϕ̃_σ⟩
+!> \param kappa κ = sqrt(π/A) with the area A of the cell (1/bohr)
+!> \param height z_A − z_s of every atom
+! **************************************************************************************************
+   SUBROUTINE add_hard_part_to_form_factors(qs_env, bs_env, overlap_soft, kappa, height)
+      TYPE(qs_environment_type), POINTER                 :: qs_env
+      TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
+      TYPE(dbcsr_type), INTENT(IN)                       :: overlap_soft
+      REAL(KIND=dp), INTENT(IN)                          :: kappa
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: height
+
+      INTEGER                                            :: i_atom, n
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: v_ao
+      TYPE(cp_fm_type)                                   :: fm_hard_left, fm_hard_right, fm_work
+      TYPE(dbcsr_p_type), DIMENSION(:), POINTER          :: overlap_soft_full
+      TYPE(neighbor_list_set_p_type), DIMENSION(:), &
+         POINTER                                         :: sab_all
+      TYPE(qs_ks_env_type), POINTER                      :: ks_env
+
+      NULLIFY (ks_env, overlap_soft_full, sab_all)
+      CALL get_qs_env(qs_env, ks_env=ks_env, sab_all=sab_all)
+      CALL cp_fm_create(fm_hard_left, bs_env%fm_s_Gamma%matrix_struct)
+      CALL cp_fm_create(fm_hard_right, bs_env%fm_s_Gamma%matrix_struct)
+      CALL cp_fm_create(fm_work, bs_env%fm_s_Gamma%matrix_struct)
+
+      ! ⟨ϕ_λ|ϕ_σ⟩ − ⟨ϕ̃_λ|ϕ_σ⟩ and ⟨ϕ̃_λ|ϕ_σ⟩ − ⟨ϕ̃_λ|ϕ̃_σ⟩
+      CALL build_overlap_matrix(ks_env, matrix_s=overlap_soft_full, matrix_name="SOFT FULL OVERLAP", &
+                                basis_type_a="ORB_SOFT", basis_type_b="ORB", sab_nl=sab_all)
+      CALL copy_dbcsr_to_fm(overlap_soft_full(1)%matrix, fm_hard_right)
+      CALL cp_fm_to_fm(bs_env%fm_s_Gamma, fm_hard_left)
+      CALL cp_fm_scale_and_add(1.0_dp, fm_hard_left, -1.0_dp, fm_hard_right)
+      CALL copy_dbcsr_to_fm(overlap_soft, fm_work)
+      CALL cp_fm_scale_and_add(1.0_dp, fm_hard_right, -1.0_dp, fm_work)
+
+      ALLOCATE (v_ao(bs_env%n_ao))
+      DO n = 1, 2
+         DO i_atom = 1, bs_env%n_atom
+            v_ao(bs_env%i_ao_start_from_atom(i_atom):bs_env%i_ao_end_from_atom(i_atom)) = &
+               EXP(-REAL(n, dp)*kappa*ABS(height(i_atom)))
+         END DO
+         CALL cp_fm_to_fm(fm_hard_left, fm_work)
+         CALL cp_fm_row_scale(fm_work, v_ao)
+         CALL cp_fm_scale_and_add(1.0_dp, bs_env%q0_corr%fm_ao_form(n), 1.0_dp, fm_work)
+         CALL cp_fm_to_fm(fm_hard_right, fm_work)
+         CALL cp_fm_column_scale(fm_work, v_ao)
+         CALL cp_fm_scale_and_add(1.0_dp, bs_env%q0_corr%fm_ao_form(n), 1.0_dp, fm_work)
+      END DO
+
+      CALL cp_fm_release(fm_hard_left)
+      CALL cp_fm_release(fm_hard_right)
+      CALL cp_fm_release(fm_work)
+      CALL dbcsr_deallocate_matrix_set(overlap_soft_full)
+
+   END SUBROUTINE add_hard_part_to_form_factors
 
 ! **************************************************************************************************
 !> \brief Adds the head and zone remainder of the 2D Γ-point correction to Σ^c in the AO basis at output i,
