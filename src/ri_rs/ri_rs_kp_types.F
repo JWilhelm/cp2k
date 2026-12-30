@@ -149,8 +149,9 @@ MODULE ri_rs_kp_types
       TYPE(X_ll_fft_batch_type), ALLOCATABLE :: batches(:)
    END TYPE X_ll_fft_type
 
-   ! Search for the cells R with the shortest distance |r_l - r_l' - R| among R + L, L = lattice
-   ! vectors of the supercell of a k mesh (nearest_cells_of_ll)
+   ! Search for the cells R with the shortest distance |d - R| among R + L (nearest_cells_of_displacement):
+   ! d = vector between two centres (two grid points, grid point and atom, or two atoms),
+   ! L = lattice vectors of the supercell of a k mesh
    TYPE nearest_cell_search_type
       ! The L that bound the Wigner-Seitz cell of the supercell, and |L|²/2 with the tolerance
       REAL(KIND=dp), ALLOCATABLE             :: supercell_vectors(:, :), half_squares(:)

@@ -65,7 +65,7 @@ MODULE ri_rs_kp_X_ll_fft
              X_ll_fft_batch_bytes, ll_indices, ll_images_at_k_points, max_number_of_nearest_cells, &
              X_ll_at_q_from_shortest_images, X_ll_at_shortest_images_only, &
              supercell_images_of_cell, fill_conjugate_ll, mpi_batches_of_ll, pack_ll_columns, &
-             send_receive_ll_batch
+             send_receive_ll_batch, prepare_nearest_cell_search, nearest_cells_of_displacement
 
    ! RI columns per column_batch of the projection of (r_l, r_l') onto the RI basis
    INTEGER, PARAMETER :: ri_columns_per_batch = 64
@@ -77,7 +77,8 @@ MODULE ri_rs_kp_X_ll_fft
    ! 7 cells are equally near only within equal_distance_tolerance: rounding error below 0.5/120
    INTEGER, PARAMETER :: nearest_cell_denominator = 120
    INTEGER, PARAMETER, PUBLIC :: ll_batch_cols = 32
-   ! (r_l, r_l') per thread batch of the image sums of ll_images_at_k_points
+   ! (r_l, r_l') per thread batch of the image sums of ll_images_at_k_points, rows per thread batch of
+   ! bloch_sums_of_nearest_cells
    INTEGER, PARAMETER, PUBLIC :: ll_images_batch = 256
    ! Two images are equally short when their lengths differ by less than eps_equal_image_length
    ! times the shortest length (at least 1 bohr⁻¹ or 1 bohr), which also finds equal images in
@@ -579,7 +580,7 @@ CONTAINS
 !> \param k_mesh Γ-centred mesh of both transforms instead of the k mesh of ri_rs_kp (GW: the
 !>        refined mesh of G in Σ), with the cells R of cells_of_k_mesh
 !> \param nearest_cells the forward transform uses X_ll'(R) at the cells R nearest to r_l - r_l'
-!>        (nearest_cells_of_ll) instead of the nearest ones per lattice direction
+!>        (nearest_cells_of_displacement) instead of the nearest ones per lattice direction
 ! **************************************************************************************************
    SUBROUTINE X_ll_fft_create(ri_rs_kp, i_batch, n_batches, env, plan, apply_cutoff, q_indices, &
                               index_of_minus_q, inverse_on_q_mesh, forward_on_q_mesh, reuse, &
@@ -858,13 +859,14 @@ CONTAINS
       !$OMP END PARALLEL DO
       IF (nearest_cells_weights) THEN
          CALL prepare_nearest_cell_search(search, hmat, ri_rs%cell%perd, nmesh, plan, half_shift, cutoff_squared)
-         !$OMP PARALLEL DEFAULT(NONE) SHARED(hmat, n_ll, plan, search) &
+         !$OMP PARALLEL DEFAULT(NONE) SHARED(hmat, n_ll, nmesh, plan, search) &
          !$OMP PRIVATE(i, i_c, i_mesh_cell, icell, n_nearest, nearest_weight, sum_of_weights)
          ALLOCATE (i_c(SIZE(search%cells, 2)), i_mesh_cell(SIZE(search%cells, 2)), &
                    nearest_weight(SIZE(search%cells, 2)), sum_of_weights(SIZE(plan%weight, 2)))
          !$OMP DO SCHEDULE(STATIC)
          DO i = 1, n_ll
-            CALL nearest_cells_of_ll(search, plan, i, hmat, n_nearest, i_c, i_mesh_cell, nearest_weight)
+            CALL nearest_cells_of_displacement(search, nmesh, plan%displacement(:, i), plan%image_shift(:, i), hmat, &
+                                               n_nearest, i_c, i_mesh_cell, nearest_weight)
             sum_of_weights(:) = 0.0_dp
             DO icell = 1, n_nearest
                sum_of_weights(i_mesh_cell(icell)) = sum_of_weights(i_mesh_cell(icell)) + nearest_weight(icell)
@@ -1684,7 +1686,7 @@ CONTAINS
    END SUBROUTINE ll_products_of_columns
 
 ! **************************************************************************************************
-!> \brief Prepare the search for the cells R nearest to r_l - r_l' (nearest_cells_of_ll). With the
+!> \brief Prepare the search for the cells R nearest to r_l - r_l' (nearest_cells_of_displacement). With the
 !>        lattice vector s nearest to r_l - r_l' per direction (image_shift), δ = r_l - r_l' - s and
 !>        R = s + c, no other cell R + L is nearer than R if δ - c lies in the Wigner-Seitz cell of the
 !>        supercell of the k mesh, (δ - c)·L <= |L|²/2 for all lattice vectors L of the supercell.
@@ -1781,33 +1783,34 @@ CONTAINS
    END FUNCTION max_number_of_nearest_cells
 
 ! **************************************************************************************************
-!> \brief Cells R nearest to r_l - r_l' for one (r_l, r_l') and every cell of the k mesh. Equally
-!>        near cells share the weight.
+!> \brief Cells R nearest to the vector between two centres (two grid points, a grid point and an
+!>        atom, or two atoms), for every cell of the k mesh. Equally near cells share the weight.
 !> \param search prepared search
-!> \param fft lattice vector s and r_l - r_l' of the (r_l, r_l') of this rank, k mesh
-!> \param i_ll the (r_l, r_l')
+!> \param nmesh k mesh
+!> \param displacement vector between the two centres
+!> \param image_shift lattice vector s nearest to displacement per direction
 !> \param hmat cell matrix
 !> \param n_nearest number of nearest cells R = s + c
 !> \param i_c index of c in search%cells
 !> \param i_mesh_cell index of the cell of the k mesh that differs from R by an L
 !> \param weight weight of R, with the sign of its wrap back to the cell of the k mesh
 ! **************************************************************************************************
-   PURE SUBROUTINE nearest_cells_of_ll(search, fft, i_ll, hmat, n_nearest, i_c, i_mesh_cell, weight)
+   PURE SUBROUTINE nearest_cells_of_displacement(search, nmesh, displacement, image_shift, hmat, n_nearest, &
+                                                 i_c, i_mesh_cell, weight)
       TYPE(nearest_cell_search_type), INTENT(IN)         :: search
-      TYPE(X_ll_fft_type), INTENT(IN)                    :: fft
-      INTEGER, INTENT(IN)                                :: i_ll
+      INTEGER, INTENT(IN)                                :: nmesh(3)
+      REAL(KIND=dp), INTENT(IN)                          :: displacement(3)
+      INTEGER, INTENT(IN)                                :: image_shift(3)
       REAL(KIND=dp), INTENT(IN)                          :: hmat(3, 3)
       INTEGER, INTENT(OUT)                               :: n_nearest
       INTEGER, INTENT(INOUT)                             :: i_c(:), i_mesh_cell(:)
       REAL(KIND=dp), INTENT(INOUT)                       :: weight(:)
 
-      INTEGER                                            :: cell(3), i, lower(3), n_wraps(3), &
-                                                            wrapped(3)
+      INTEGER :: cell(3), i, lower(3), n_wraps(3), wrapped(3), number_of_nearest(PRODUCT(nmesh))
       REAL(KIND=dp) :: delta(3), bounds(SIZE(search%half_squares))
-      INTEGER :: number_of_nearest(PRODUCT(fft%nmesh))
 
-      lower = -fft%nmesh/2
-      delta(:) = fft%displacement(:, i_ll) - MATMUL(hmat, REAL(fft%image_shift(:, i_ll), dp))
+      lower = -nmesh/2
+      delta(:) = displacement - MATMUL(hmat, REAL(image_shift, dp))
       bounds(:) = MATMUL(delta, search%supercell_vectors) - search%half_squares
       number_of_nearest(:) = 0
       n_nearest = 0
@@ -1817,18 +1820,18 @@ CONTAINS
              SUM((delta - search%cell_vectors(:, i))**2) > search%cutoff_squared) CYCLE
          n_nearest = n_nearest + 1
          i_c(n_nearest) = i
-         cell(:) = fft%image_shift(:, i_ll) + search%cells(:, i)
-         wrapped(:) = MODULO(cell - lower, fft%nmesh)
-         n_wraps(:) = (cell - lower - wrapped)/fft%nmesh
+         cell(:) = image_shift + search%cells(:, i)
+         wrapped(:) = MODULO(cell - lower, nmesh)
+         n_wraps(:) = (cell - lower - wrapped)/nmesh
          weight(n_nearest) = REAL(1 - 2*MODULO(DOT_PRODUCT(search%sign_of_wrap, n_wraps), 2), dp)
-         i_mesh_cell(n_nearest) = 1 + wrapped(3) + fft%nmesh(3)*(wrapped(2) + fft%nmesh(2)*wrapped(1))
+         i_mesh_cell(n_nearest) = 1 + wrapped(3) + nmesh(3)*(wrapped(2) + nmesh(2)*wrapped(1))
          number_of_nearest(i_mesh_cell(n_nearest)) = number_of_nearest(i_mesh_cell(n_nearest)) + 1
       END DO
       DO i = 1, n_nearest
          weight(i) = weight(i)/REAL(number_of_nearest(i_mesh_cell(i)), dp)
       END DO
 
-   END SUBROUTINE nearest_cells_of_ll
+   END SUBROUTINE nearest_cells_of_displacement
 
 ! **************************************************************************************************
 !> \brief All integer vectors with components between -n_max(i) and n_max(i).
@@ -1857,7 +1860,7 @@ CONTAINS
 !> \brief X_ll'(k) = Σ_R e^{2πik·R} X_ll'(R) of the (r_l, r_l') of this rank at any k points.
 !>        A k mesh gives X_ll'(R) up to a sign for all cells R + L, L = lattice vectors of its
 !>        supercell, but e^{2πik·R} differs between the mesh points. X_ll'(R) is used at the cell R
-!>        nearest to r_l - r_l' (nearest_cells_of_ll). With R = s + c, all (r_l, r_l') share the phases
+!>        nearest to r_l - r_l' (nearest_cells_of_displacement). With R = s + c, all (r_l, r_l') share the phases
 !>        e^{2πik·c}: batches of (r_l, r_l') are summed by two real GEMMs.
 !> \param fft lattice vector s and r_l - r_l' of the (r_l, r_l') of this rank, k mesh of values_R
 !> \param values_R X_ll'(R) on the cells of the k mesh, indexed (ll', 1, cell)
@@ -1914,7 +1917,9 @@ CONTAINS
          n_ll = MIN(ll_images_batch, SIZE(values_R, 1) - i_first + 1)
          images(:, :) = 0.0_dp
          DO i_ll = 1, n_ll
-            CALL nearest_cells_of_ll(search, fft, i_first + i_ll - 1, hmat, n_nearest, i_c, i_mesh_cell, weight)
+            CALL nearest_cells_of_displacement(search, fft%nmesh, fft%displacement(:, i_first + i_ll - 1), &
+                                               fft%image_shift(:, i_first + i_ll - 1), hmat, n_nearest, i_c, &
+                                               i_mesh_cell, weight)
             DO i = 1, n_nearest
                images(i_c(i), i_ll) = weight(i)*values_R(i_first + i_ll - 1, 1, i_mesh_cell(i))
             END DO
