@@ -212,7 +212,7 @@ CONTAINS
 !>        arrays, with dense matrices in units of R = 8 n_RI²/n_proc and A = 8 n_AO²/n_proc bytes;
 !>        aborts when it cannot fit. Static COHSEX (one frequency ω = 0, no Σ^c(iτ), no W files):
 !>        Σ^c and QP step 2 R + (10 + 2 n_spin) A, X(iτ) and X(0) only, tables at one frequency.
-!>        GPW slab: Σ^c step + (3 n_spin + 3) A, no wing remainder tables.
+!>        Slab: Σ^c step + (3 n_spin + 3) A, no wing remainder tables.
 !> \param qs_env QS environment, for the atoms (form-factor classes) and the input
 !> \param bs_env band-structure environment
 !> \param n_k number of distinct band and DOS k-points in the quasiparticle step
@@ -280,7 +280,7 @@ CONTAINS
          qp_GB = REAL(n_t + 4, dp)*R + REAL(8 + 2*bs_env%n_spin + 2*n_k*bs_env%n_spin, dp)*A
       END IF
       IF (bulk) qp_GB = qp_GB + REAL(bs_env%n_spin + 1, dp)*A
-      ! GPW slab: E^n C per spin and the work matrices X, E^n C f, ΔS of q0_corr_ao_head_sigma
+      ! Slab: E^n C per spin and the work matrices X, E^n C f, ΔS of q0_corr_ao_head_sigma
       IF (bs_env%q0_corr%ao_head) qp_GB = qp_GB + REAL(3*bs_env%n_spin + 3, dp)*A
       corr_GB = 11.0_dp*R + bytes_dp*(2.0_dp*d_grid*d_occ + REAL(bs_env%n_ao, dp)*d_occ + &
                                       3.0_dp*d_occ*d_vir)/REAL(n_proc, dp)*to_GB
@@ -297,7 +297,7 @@ CONTAINS
       IF (slab) THEN
          CALL q0_corr_classify_atoms(qs_env, n_class, atom_class, d_class, rep_atom)
          DEALLOCATE (atom_class, d_class, rep_atom)
-         ! head per class pair, wing per class and in-plane direction (no wings for a GPW slab)
+         ! head per class pair, wing per class and in-plane direction (no wings for a slab)
          rem_GB = REAL(n_class*(n_class + 1)/2, dp)
          IF (.NOT. bs_env%q0_corr%ao_head) rem_GB = rem_GB + 2.0_dp*REAL(n_class, dp)
          rem_GB = REAL(n_tab_rem**2, dp)*REAL(n_w, dp)*rem_GB*bytes_dp*to_GB

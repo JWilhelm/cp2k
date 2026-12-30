@@ -219,8 +219,8 @@ CONTAINS
          CALL compute_coulomb_factor_Gamma(bs_env, fm_A)
          CALL compute_W_MIC_Gamma_real(bs_env, mat_chi_Gamma_tau, fm_A, fm_W_time)
 
-         ! 2a. The Γ-point correction in the same folded representation (GPW slabs: none, head in Σ^c),
-         !       wires, slabs: W_f(iτ) += M⁺_c ΔW(iτ) M⁺_c = F K(iτ) Fᵀ,  F = M⁺_c E  (head and wings)
+         ! 2a. The Γ-point correction in the same folded representation (slabs: none, head in Σ^c),
+         !       wires: W_f(iτ) += M⁺_c ΔW(iτ) M⁺_c = F K(iτ) Fᵀ,  F = M⁺_c E  (head and wings)
          !       bulk:  W_f(iτ) += [Σ_k T^(ω→τ)(1/ε_0(iω_k) − 1)] M⁺ K M⁺  (sphere-tail term;
          !              head and wings go to Σ^c, q0_corr_sigma_shifts)
          IF (bs_env%q0_corr%enabled .AND. .NOT. bs_env%q0_corr%ao_head) THEN
@@ -468,7 +468,7 @@ CONTAINS
       CALL cp_fm_release(fm_A)
       CALL cp_fm_release(fm_AAt)
 
-      ! 4. Γ-point correction at ω = 0 in the same folded representation; GPW slabs: nothing, the
+      ! 4. Γ-point correction at ω = 0 in the same folded representation; slabs: nothing, the
       !    head enters Σ^c(0) in the AO basis
       IF (.NOT. bs_env%q0_corr%ao_head) THEN
          CALL q0_corr_add_folded_to_W(bs_env, qs_env, fm_W_MIC_freq_zero)

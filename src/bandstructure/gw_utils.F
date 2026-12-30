@@ -70,7 +70,6 @@ MODULE gw_utils
         dbt_iterator_next_block, dbt_iterator_start, dbt_iterator_stop, dbt_iterator_type, &
         dbt_mp_environ_pgrid, dbt_pgrid_create, dbt_pgrid_destroy, dbt_pgrid_type, dbt_type
    USE gw_gamma_q0_corr,                ONLY: q0_corr_ao_form_factors,&
-                                              q0_corr_ao_head_wanted,&
                                               q0_corr_commutator_matrices
    USE gw_gamma_q0_corr_types,          ONLY: q0_corr_type
    USE gw_ri_rs_Gamma_q0_corr_kernels,  ONLY: q0_corr_slab_axes
@@ -235,11 +234,11 @@ CONTAINS
 
       CALL read_gw_input_parameters(qs_env, bs_env, bs_sec, rpa_sec)
 
-      ! GPW slab with the Γ-point W: the head and zone remainder of the 2D Γ-point correction
+      ! Slab with the Γ-point W: the head and zone remainder of the 2D Γ-point correction
       ! enter Σ^c in the AO basis, not W, so W(iω = 0) of PROPERTIES%BSE lacks them
-      bs_env%q0_corr%ao_head = q0_corr_ao_head_wanted(qs_env, bs_env)
+      bs_env%q0_corr%ao_head = bs_env%gamma_point_W .AND. COUNT(bs_env%periodic /= 0) == 2
       IF (bs_env%q0_corr%ao_head .AND. bs_env%keep_W_freq_zero) THEN
-         CALL cp_abort(__LOCATION__, "Gamma-only GW of a slab with GPW: BSE is not available, "// &
+         CALL cp_abort(__LOCATION__, "Gamma-only GW of a slab: BSE is not available, "// &
                        "because the 2D Gamma-point correction is added to the self-energy and "// &
                        "W at zero frequency does not contain it.")
       END IF
@@ -336,7 +335,7 @@ CONTAINS
             CALL dbcsr_deallocate_matrix_set(bs_env%q0_corr%mat_commutator)
          END IF
          CALL q0_corr_commutator_matrices(qs_env, bs_env%q0_corr%mat_commutator)
-         ! GPW slab: E^n = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩, n = 1, 2, on the SCF grid (released below)
+         ! Slab: E^n = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩, n = 1, 2, on the SCF grid (released below)
          IF (bs_env%q0_corr%ao_head) CALL q0_corr_ao_form_factors(qs_env, bs_env)
       END IF
 

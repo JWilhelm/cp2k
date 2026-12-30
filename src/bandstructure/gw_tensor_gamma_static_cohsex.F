@@ -92,7 +92,7 @@ CONTAINS
          CALL get_mat_chi_Gamma_tau(bs_env, qs_env, bs_env%mat_chi_Gamma_tau)
 
          ! χ_PQ(iτ,k=0) -> χ_PQ(iω=0,k=0) -> W_f(iω=0) = M⁺ W(q = 0, iω=0) M⁺; periodic cell:
-         ! + Γ-point correction at ω = 0 (1D, 2D: ΔW(0), 3D: sphere tail; none for a GPW slab)
+         ! + Γ-point correction at ω = 0 (1D: ΔW(0), 3D: sphere tail; 2D: added to Σ^c below)
          CALL get_W_MIC_freq_zero(bs_env, qs_env, bs_env%mat_chi_Gamma_tau, fm_W_MIC_freq_zero)
          CALL store_3c_finish(bs_env, bs_env%store_3c_chi)
 
@@ -104,7 +104,7 @@ CONTAINS
          CALL store_3c_init(bs_env, bs_env%store_3c_Sigma, bs_env%n_intervals_j)
          CALL get_Sigma_c(bs_env, qs_env, fm_W_MIC_freq_zero, fm_Sigma_c_Gamma)
          CALL store_3c_finish(bs_env, bs_env%store_3c_W, bs_env%store_3c_Sigma)
-         ! GPW slab: head of the Γ-point correction in the AO basis,
+         ! Slab: head of the Γ-point correction in the AO basis,
          ! Σ^c_λσ += ½ Σ_n K^(n)(A(λ),A(σ)) [E^n (G^vir − G^occ) E^n]_λσ
          CALL add_ao_head_to_static_Sigma_c(bs_env, fm_Sigma_c_Gamma)
          CALL write_Sigma_c_freq_zero(bs_env, qs_env, fm_Sigma_c_Gamma)

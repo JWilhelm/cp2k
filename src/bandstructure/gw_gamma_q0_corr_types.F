@@ -88,7 +88,7 @@ MODULE gw_gamma_q0_corr_types
       ! AO matrices of [H, r^α] = −∂^α + [V_nl, r^α], α = x, y, z, built before GW releases the
       ! SCF environment (needs the neighbor list sap_ppnl)
       TYPE(dbcsr_p_type), DIMENSION(:), POINTER        :: mat_commutator => NULL()
-      ! slab with GPW: the head and zone remainder enter Σ^c in the AO basis, not W
+      ! slab: the head and zone remainder enter Σ^c in the AO basis, not W
       LOGICAL                                          :: ao_head = .FALSE.
       ! E^n_λσ = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩, n = 1, 2, layout of fm_s_Gamma
       TYPE(cp_fm_type), ALLOCATABLE, DIMENSION(:)      :: fm_ao_form

@@ -97,7 +97,7 @@ MODULE gw_utils_static_cohsex
 CONTAINS
 
 ! **************************************************************************************************
-!> \brief GPW slab: head of the 2D Γ-point correction in the AO basis added to the static Σ^c,
+!> \brief Slab: head of the 2D Γ-point correction in the AO basis added to the static Σ^c,
 !>          Σ^c_λσ(0) += ½ Σ_n K^(n)(A(λ), A(σ)) [E^n (G^vir − G^occ) E^n]_λσ ;
 !>        returns at once without bs_env%q0_corr%ao_head.
 !> \param bs_env band-structure environment
