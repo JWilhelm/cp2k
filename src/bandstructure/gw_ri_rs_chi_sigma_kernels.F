@@ -24,6 +24,7 @@ MODULE gw_ri_rs_chi_sigma_kernels
                                               cp_fm_type
    USE gw_gamma_q0_corr,                ONLY: q0_corr_add_mo_diag_to_ao,&
                                               q0_corr_ao_head_sigma
+   USE gw_gamma_q0_corr_types,          ONLY: q0_corr_slab
    USE gw_utils,                        ONLY: G_occ_vir
    USE kinds,                           ONLY: dp
    USE machine,                         ONLY: m_flush,&
@@ -395,7 +396,7 @@ CONTAINS
 
             ! 2D head of the Γ-point correction in the AO basis (slab) at this τ:
             ! Σ^c(−i|τ|) −= ΔS[G^occ] (FM sector 2), Σ^c(+i|τ|) += ΔS[G^vir] (FM sector 1)
-            IF (bs_env%q0_corr%ao_head) THEN
+            IF (bs_env%q0_corr%geometry == q0_corr_slab) THEN
                CALL q0_corr_ao_head_sigma(bs_env, i_t, tau, ispin, fm_Sigma_pair(2), fm_Sigma_pair(1), 1.0_dp)
             END IF
 

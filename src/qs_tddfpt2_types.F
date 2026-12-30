@@ -126,7 +126,7 @@ MODULE qs_tddfpt2_types
       REAL(KIND=dp)                                      :: zero_momentum_prefactor = 0.0_dp
       !> basis functions at the grid points ϕ_µ(r_l) [n_grid x nao]
       TYPE(cp_fm_type)                                   :: phi_l_mu = cp_fm_type()
-      !> Coulomb matrix V_ll' = Σ_PQ Z_lP Ṽ_PQ Z_l'Q of the grid points [n_grid x n_grid]
+      !> Coulomb matrix V_ll' = Σ_PQ (Z M⁺)_lP ((V M⁺) Zᵀ)_Pl' of the grid points [n_grid x n_grid]
       TYPE(cp_fm_type)                                   :: V_ll = cp_fm_type()
       !> overlap matrix S_µν [nao x nao]
       TYPE(cp_fm_type)                                   :: S_mu_nu = cp_fm_type()

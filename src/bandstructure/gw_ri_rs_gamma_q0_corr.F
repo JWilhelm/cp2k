@@ -406,8 +406,8 @@ CONTAINS
       ALLOCATE (Y_head_vel(3, 3, n_w))
       Y_head_vel(:, :, :) = qc%S_head(:, :, :)
 
-      ! wing vector T_Pα: not with the AO head (no wings)
-      IF (.NOT. qc%ao_head) THEN
+      ! wing vector T_Pα (slab: no wings)
+      IF (qc%geometry /= q0_corr_slab) THEN
          ALLOCATE (qc%T_RI(n_RI, 3, n_w))
          qc%T_RI(:, :, :) = 0.0_dp
       END IF
@@ -768,7 +768,7 @@ CONTAINS
 !>
 !>          π̃(iω) = L [V(0) p − G_extern (y − B⁻¹ y)],  C_eff = pᵀ π̃,  π̂ = π̃ − C_eff c .
 !> \param bs_env band-structure environment; uses qc%fm_F_density, qc%fm_G_extern (wire: also
-!>        qc%fm_V_zero, qc%profile), adds to qc%S_head and fills qc%T_RI, not with qc%ao_head
+!>        qc%fm_V_zero, qc%profile), adds to qc%S_head and fills qc%T_RI (not for a slab)
 !>        (wire: qc%pi_hat, qc%C_eff)
 !> \param fm_chi work matrix in the RI x RI layout
 !> \param mat_chi_Gamma_tau χ_PQ(Γ, iτ)
@@ -851,7 +851,7 @@ CONTAINS
          END DO
 
          ! T_Pα(iω) = [G_extern x]_Pα, the wing vector in the RI projection representation.
-         IF (.NOT. qc%ao_head) THEN
+         IF (qc%geometry /= q0_corr_slab) THEN
             CALL q0_corr_fm_times_rep('N', qc%fm_G_extern, x_rep(:, 1:3), qc%T_RI(:, :, i_w))
          END IF
 

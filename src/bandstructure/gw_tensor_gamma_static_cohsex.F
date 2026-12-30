@@ -128,8 +128,8 @@ CONTAINS
 !> \brief Static screened Coulomb interaction at iω = 0, in real arithmetic at k = 0:
 !>          χ_PQ(iω=0) = sum_i w^0_i χ_PQ(iτ_i)   (w^0: time weights at zero frequency)
 !>          ε(0) = Id + Aᵀ χ(0) A,   W_f(iω=0) = M⁺ W(0) M⁺ = A (ε⁻¹(0) − Id) Aᵀ,   A = M⁺ Bᵀ, Bᵀ B = V
-!>        Periodic cell: plus the Γ-point correction at ω = 0 (1D, 2D: M⁺_c ΔW(0) M⁺_c; 3D:
-!>        (1/ε_0(0) − 1) M⁺ K M⁺; 3D head and wings go to Σ^c, get_Sigma_c), prepared on the static
+!>        Periodic cell: plus the Γ-point correction at ω = 0 (1D: M⁺_c ΔW(0) M⁺_c; 3D:
+!>        (1/ε_0(0) − 1) M⁺ K M⁺; 2D head, 3D head and wings go to Σ^c), prepared on the static
 !>        frequency set with the wing projection (Zᵀ X)(0) = sum_t w^0_t (Zᵀ X)(iτ_t); no W(iτ), no
 !>        W restart files. Molecule: compute_W_freq_zero.
 !> \param bs_env ...

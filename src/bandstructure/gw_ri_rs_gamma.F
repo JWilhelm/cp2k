@@ -132,7 +132,7 @@ CONTAINS
       !      X_lα(iτ)  = (2/√A) Σ_ia ψ_i(r_l) ψ_a(r_l) µ^α_ai e^(-(ϵ_a-ϵ_i)τ)
       !      B(iω)     = 1 + F_densityᵀ χ(Γ,iω) F_density,   E(iω) = F_densityᵀ Zᵀ X(iω)
       !      S_αβ(iω)  = Y_αβ − [Eᵀ B⁻¹ E]_αβ,               T_Pα(iω) = [G_extern B⁻¹ E]_Pα
-      !      2D: K_h, K_w,α, K_h1, K_h2, K_w1 (R, iω), integrals over the Wigner-Seitz cell
+      !      2D: E^n_λσ = ⟨ϕ_λ| e^{−nκ|z − z_s|} |ϕ_σ⟩; K_h, K_h1, K_h2 (R, iω), integrals over the Wigner-Seitz cell
       !          of the reciprocal supercell lattice, tabulated on in-plane displacements R
       !      3D: head constant w(iω), A_αβ(iω), B_αβ(iω), 1/ε0(iω) − 1 = −4πā/(1 + 4πā),
       !          ā = tr S/3;  tail operator K = V^tr − V^E − ξ c cᵀ

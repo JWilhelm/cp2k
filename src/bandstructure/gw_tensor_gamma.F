@@ -39,7 +39,8 @@ MODULE gw_tensor_Gamma
                                               cp_fm_to_dbt
    USE gw_gamma_q0_corr,                ONLY: q0_corr_add_mo_diag_to_ao,&
                                               q0_corr_ao_head_sigma
-   USE gw_gamma_q0_corr_types,          ONLY: q0_corr_bulk
+   USE gw_gamma_q0_corr_types,          ONLY: q0_corr_bulk,&
+                                              q0_corr_slab
    USE gw_tensor_Gamma_3c,              ONLY: check_dist,&
                                               get_3c_integrals,&
                                               store_3c_finish,&
@@ -181,7 +182,7 @@ CONTAINS
 
       ! Slab: head and zone remainder of the Γ-point correction in the AO basis (not in the restart files),
       ! Σ^c(∓i|τ|) ∓= ΔS[G^occ/vir], ΔS of q0_corr_ao_head_sigma
-      IF (bs_env%q0_corr%ao_head) THEN
+      IF (bs_env%q0_corr%geometry == q0_corr_slab) THEN
          DO ispin = 1, bs_env%n_spin
             DO i_t = 1, bs_env%num_time_freq_points
                CALL q0_corr_ao_head_sigma(bs_env, i_t, bs_env%time_frequency_grid%imaginary_time(i_t), ispin, &
