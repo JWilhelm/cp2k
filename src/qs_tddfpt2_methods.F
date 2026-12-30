@@ -1243,7 +1243,8 @@ CONTAINS
                                   ncol_global=MAXVAL(nao_spin), para_env=para_env, context=blacs_env_all)
          CALL rskp_transform_prepare(transform, overlap_deriv, [2, 3, 4], sab_kp, kpoints%cell_to_index, &
                                      fm_struct, para_env, para_env_kp, para_env_inter_kp, &
-                                     kpoints%rskp_transform, kpoints%xkp, kpoints%nkp_grid, kpoints%kp_dist)
+                                     kpoints%rskp_transform, kpoints%xkp, kpoints%nkp_grid, kpoints%kp_dist, &
+                                     mirror_sign=-1)
          CALL cp_fm_struct_release(fm_struct)
       END IF
 
@@ -1313,13 +1314,13 @@ CONTAINS
 
             DO ideriv = 1, nderivs
                IF (.NOT. use_scf_moment_dipoles) THEN
-                  ! Keep the existing transpose convention: these terms form C^T A C.
+                  ! C^H(k) D(k) C(k), where D(k) = <phi_mu|d/dr|phi_nu>(k) is anti-Hermitian
                   CALL rskp_transform_evaluate(transform, ideriv, ikp, kpoints%xkp, &
                                                fm_operator_real, fm_operator_imag)
                   CALL cp_fm_to_cfm(fm_operator_real, fm_operator_imag, cfm_operator)
                   CALL parallel_gemm("N", "N", nao, nmo_spin(ispin), nao, z_one, cfm_operator, &
                                      cfm_mo_coeff_global, z_zero, cfm_work)
-                  CALL parallel_gemm("T", "N", nmo_spin(ispin), nmo_spin(ispin), nao, z_one, &
+                  CALL parallel_gemm("C", "N", nmo_spin(ispin), nmo_spin(ispin), nao, z_one, &
                                      cfm_mo_coeff_global, cfm_work, z_zero, cfm_moment)
                END IF
 
