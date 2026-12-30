@@ -2466,7 +2466,7 @@ CONTAINS
                sent(1:n_local*n_round) => sigma_mesh(:, :, start:start + n_round - 1)
             ELSE
                IF (.NOT. ALLOCATED(send_buffer)) ALLOCATE (send_buffer(n_local, n_round))
-               CALL band_self_energy(bs_env, sigma_mesh, mesh_slot, sigma_R, jobs(:n_round), plan, fft, &
+               CALL band_self_energy(bs_env, sigma_mesh, mesh_slot, sigma_R, jobs(:n_round), fft, &
                                      send_buffer(:, :n_round), apply_cutoff)
                sent(1:n_local*n_round) => send_buffer(:, :n_round)
             END IF
@@ -2619,18 +2619,16 @@ CONTAINS
 !> \param mesh_slot FFT column for each target
 !> \param sigma_R ...
 !> \param k_targets band k points in send-buffer order
-!> \param plan mesh index of the band k points
 !> \param fft lattice images of the (l,l') of this ranks
 !> \param sigma_k ...
 !> \param apply_cutoff leave out images beyond the cutoff radius of W
 ! **************************************************************************************************
-   SUBROUTINE band_self_energy(bs_env, sigma_mesh, mesh_slot, sigma_R, k_targets, plan, fft, sigma_k, apply_cutoff)
+   SUBROUTINE band_self_energy(bs_env, sigma_mesh, mesh_slot, sigma_R, k_targets, fft, sigma_k, apply_cutoff)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       COMPLEX(KIND=dp), INTENT(IN)                       :: sigma_mesh(:, :, :)
       INTEGER, INTENT(IN)                                :: mesh_slot(:)
       REAL(KIND=dp), INTENT(IN), OPTIONAL                :: sigma_R(:, :, :)
       INTEGER, INTENT(IN)                                :: k_targets(:)
-      TYPE(sigma_projection_type), INTENT(IN)            :: plan
       TYPE(X_ll_fft_type), INTENT(IN)                    :: fft
       COMPLEX(KIND=dp), INTENT(OUT)                      :: sigma_k(:, :)
       LOGICAL, INTENT(IN)                                :: apply_cutoff
