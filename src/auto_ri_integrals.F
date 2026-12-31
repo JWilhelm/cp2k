@@ -25,12 +25,21 @@ MODULE auto_ri_integrals
                                               coulomb_integral_context_type,&
                                               coulomb_integral_init
    USE cp_blacs_env,                    ONLY: cp_blacs_env_type
+   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_lu_invert,&
+                                              cp_cfm_scale_and_add_fm
+   USE cp_cfm_types,                    ONLY: cp_cfm_create,&
+                                              cp_cfm_release,&
+                                              cp_cfm_to_fm,&
+                                              cp_cfm_type,&
+                                              cp_fm_to_cfm
    USE cp_dbcsr_api,                    ONLY: &
         dbcsr_create, dbcsr_distribution_get, dbcsr_distribution_new, dbcsr_distribution_release, &
         dbcsr_distribution_type, dbcsr_finalize, dbcsr_get_stored_coordinates, dbcsr_put_block, &
         dbcsr_release, dbcsr_type, dbcsr_type_symmetric
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm
-   USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale
+   USE cp_fm_basic_linalg,              ONLY: cp_fm_column_scale,&
+                                              cp_fm_scale_and_add,&
+                                              cp_fm_transpose
    USE cp_fm_diag,                      ONLY: cp_fm_geeig
    USE cp_fm_struct,                    ONLY: cp_fm_struct_create,&
                                               cp_fm_struct_release,&
@@ -48,6 +57,8 @@ MODULE auto_ri_integrals
                                               coulomb_operator_type,&
                                               library_libint
    USE kinds,                           ONLY: dp
+   USE mathconstants,                   ONLY: gaussi,&
+                                              z_one
    USE mathlib,                         ONLY: diamat_all
    USE message_passing,                 ONLY: mp_para_env_type
    USE orbital_pointers,                ONLY: init_orbital_pointers,&
@@ -629,8 +640,11 @@ CONTAINS
 ! **************************************************************************************************
 !> \brief Computes the smooth regularized inverse of the optimized fitting metric M_opt.
 !>
-!>        The generalized problem M_opt X=M_AA X λ separates linearly dependent directions.
-!>        The result is M_opt^+ = X diag(λ/(λ² + μ²)) X^T, μ = ε mean(λ), ε = optimized_M_regularization.
+!>        The generalized problem M_opt X=M_AA X λ, X^T M_AA X = 1, separates linearly dependent
+!>        directions; the mean of its eigenvalues λ is 1, as M_AA holds the blocks of M_opt of every atom.
+!>        The result is M_opt^+ = X diag(λ/(λ² + ε²)) X^T, ε = optimized_M_regularization. With
+!>        λ/(λ² + ε²) = Re 1/(λ + iε), M_opt^+ = Re (M_opt + iε M_AA)^-1 needs no diagonalization:
+!>        X and λ are only calculated if the forces need them.
 !> \param qs_env ...
 !> \param auto_ri AUTO_RI settings and data
 !> \param M_pq optimized RI fitting metric
@@ -650,6 +664,7 @@ CONTAINS
       REAL(KIND=dp), ALLOCATABLE                         :: eigenval(:)
       REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
          POINTER                                         :: M_pq_AA_local, M_pq_local
+      TYPE(cp_cfm_type)                                  :: complex_M
       TYPE(cp_fm_type)                                   :: M_pq_AA, work, X_pq
 
       CALL timeset(routineN, handle)
@@ -657,9 +672,7 @@ CONTAINS
       RI_size_opt = SUM(auto_ri%sizes_opt_RI)
       CALL create_distributed_matrix(qs_env, auto_ri%M_pq_inv, &
                                      RI_size_opt, RI_size_opt)
-      CALL create_distributed_matrix(qs_env, X_pq, RI_size_opt, RI_size_opt)
       CALL create_distributed_matrix(qs_env, M_pq_AA, RI_size_opt, RI_size_opt)
-      CALL create_distributed_matrix(qs_env, work, RI_size_opt, RI_size_opt)
       CALL cp_fm_get_info(M_pq, nrow_local=nrow_local, ncol_local=ncol_local, &
                           row_indices=row_indices, col_indices=col_indices, &
                           local_data=M_pq_local)
@@ -670,21 +683,31 @@ CONTAINS
                                row_indices(:nrow_local), col_indices(:ncol_local), &
                                auto_ri%sizes_opt_RI)
 
-      ALLOCATE (eigenval(RI_size_opt))
-      CALL cp_fm_geeig(M_pq, M_pq_AA, X_pq, eigenval, work)
-      CPASSERT(MAXVAL(eigenval) > 0.0_dp)
-      CALL cp_fm_column_scale(work, regularized_inverse_eigenvalues(eigenval, optimized_M_regularization), &
-                              source=X_pq)
-      CALL parallel_gemm("N", "T", RI_size_opt, RI_size_opt, RI_size_opt, 1.0_dp, work, X_pq, 0.0_dp, &
-                         auto_ri%M_pq_inv)
       IF (keep_eigenvectors) THEN
+         CALL create_distributed_matrix(qs_env, X_pq, RI_size_opt, RI_size_opt)
+         CALL create_distributed_matrix(qs_env, work, RI_size_opt, RI_size_opt)
+         ALLOCATE (eigenval(RI_size_opt))
+         CALL cp_fm_geeig(M_pq, M_pq_AA, X_pq, eigenval, work)
+         CPASSERT(MAXVAL(eigenval) > 0.0_dp)
+         CALL cp_fm_column_scale(work, regularized_inverse_eigenvalues(eigenval, optimized_M_regularization), &
+                                 source=X_pq)
+         CALL parallel_gemm("N", "T", RI_size_opt, RI_size_opt, RI_size_opt, 1.0_dp, work, X_pq, 0.0_dp, &
+                            auto_ri%M_pq_inv)
          auto_ri%metric_eigenvectors = X_pq
          CALL MOVE_ALLOC(eigenval, auto_ri%metric_eigenvalues)
+         CALL cp_fm_release(work)
       ELSE
-         CALL cp_fm_release(X_pq)
+         CALL cp_cfm_create(complex_M, M_pq%matrix_struct)
+         CALL cp_fm_to_cfm(msourcer=M_pq, mtarget=complex_M)
+         CALL cp_cfm_scale_and_add_fm(z_one, complex_M, optimized_M_regularization*gaussi, M_pq_AA)
+         CALL cp_cfm_lu_invert(complex_M)
+         CALL cp_cfm_to_fm(complex_M, mtargetr=auto_ri%M_pq_inv)
+         ! the inverse from an LU decomposition is not exactly symmetric (M_pq_AA: work matrix)
+         CALL cp_fm_transpose(auto_ri%M_pq_inv, M_pq_AA)
+         CALL cp_fm_scale_and_add(0.5_dp, auto_ri%M_pq_inv, 0.5_dp, M_pq_AA)
+         CALL cp_cfm_release(complex_M)
       END IF
       CALL cp_fm_release(M_pq_AA)
-      CALL cp_fm_release(work)
 
       CALL timestop(handle)
 

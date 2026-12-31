@@ -37,6 +37,7 @@ MODULE ri_rs_setup
    USE cp_fm_types,                     ONLY: cp_fm_release,&
                                               cp_fm_type
    USE kinds,                           ONLY: dp,&
+                                              int_8,&
                                               max_line_length
    USE machine,                         ONLY: m_flush,&
                                               m_walltime
@@ -83,6 +84,9 @@ MODULE ri_rs_setup
    ! Z_lP is fitted on all grid points if it fits in memory and global_fit_cost_factor*C_global < C_local,
    ! else on the spheres of the atoms
    REAL(KIND=dp), PARAMETER, PRIVATE :: global_fit_cost_factor = 4.0_dp
+   ! cost of the products ϕ_μ(r_l) ϕ_ν(r_l) of d_lP in units of the cost of one column of d_lP, from
+   ! run times of molecules; it only balances the load
+   REAL(KIND=dp), PARAMETER, PRIVATE :: ao_product_cost = 64.0_dp
    ! Largest number of elements of the local ScaLAPACK slice of a rank (32-bit indices)
    REAL(KIND=dp), PARAMETER, PRIVATE :: scalapack_loc_limit = 2.0E9_dp
    ! Threshold of the terms of d_lP relative to the Jacobi scale S_l = Σ_μ ϕ_μ(r_l)² of the fit
@@ -241,10 +245,10 @@ CONTAINS
       CHARACTER(LEN=*), PARAMETER :: routineN = 'compute_Z_lP_gamma'
       REAL(KIND=dp), PARAMETER                           :: imbalance_factor = 1.3_dp
 
-      INTEGER :: atom_j_mepos, atom_j_mepos_all, atom_j_stride, atom_j_stride_all, atom_P, &
-         first_col_all, G, handle, i_blk, iatom, idx, iphase, my_group, n_big, n_done, n_fits, &
-         n_groups, n_loc_ri, n_local_grid, n_my_atoms, n_ref_ri, n_small, n_trans, natom, &
-         npcol_phi, num_grid_chunks, phase_hi, rank_fit_max
+      INTEGER :: atom_P, first_col_all, G, handle, i_blk, iatom, idx, iphase, my_group, n_big, &
+         n_done, n_fits, n_groups, n_loc_ri, n_local_grid, n_my_atoms, n_ranks_of_group, &
+         n_ranks_of_group_all, n_ref_ri, n_small, n_trans, natom, npcol_phi, num_grid_chunks, &
+         phase_hi, rank_fit_max, rank_in_group, rank_in_group_all
       INTEGER, ALLOCATABLE, DIMENSION(:) :: ao_atoms, ao_col_start, big_list, local_grid_idx, &
          my_atoms_A, my_atoms_all, my_atoms_B, n_ao_sphere, n_local_grid_atom, n_rhs_atom, &
          ref_blk_sizes, row_offset, small_list
@@ -405,8 +409,8 @@ CONTAINS
                                   mem_avail_GB=mem_avail_GB, too_large=too_large)
 
          ! Fit domain: the spheres of the atoms or all grid points
-         CALL assign_global_fit_atoms(para_env, n_rhs_atom, my_atoms_all, atom_j_mepos_all, &
-                                      atom_j_stride_all, first_col_all)
+         CALL assign_atoms_by_cost_of_d_lP(para_env, n_rhs_atom, n_ao_sphere, my_atoms_all, &
+                                           rank_in_group_all, n_ranks_of_group_all, first_col_all)
          CALL choose_fit_on_all_grid_points(ri_rs, n_local_grid_atom, n_ao_sphere, n_rhs_atom, &
                                             my_atoms_all, n_trans > 1, mem_avail_GB, global_fit)
          ri_rs%fit_on_all_grid_points = global_fit
@@ -420,12 +424,12 @@ CONTAINS
 
             ! LPT assignment of the atoms by solve cost n_local_grid³ to ranks (Phase A) and
             ! subgroups (Phase B)
-            CALL lpt_assign_atoms(small_list, n_small, n_local_grid_atom, para_env%num_pe, &
+            CALL lpt_assign_atoms(small_list, n_small, REAL(n_local_grid_atom, dp)**3, para_env%num_pe, &
                                   para_env%mepos, my_atoms_A)
             IF (n_big > 0) THEN
                n_groups = para_env%num_pe/G
                my_group = MIN(para_env%mepos/G, n_groups - 1)
-               CALL lpt_assign_atoms(big_list, n_big, n_local_grid_atom, n_groups, my_group, &
+               CALL lpt_assign_atoms(big_list, n_big, REAL(n_local_grid_atom, dp)**3, n_groups, my_group, &
                                      my_atoms_B)
             ELSE
                ALLOCATE (my_atoms_B(0))
@@ -457,14 +461,14 @@ CONTAINS
             CALL fit_Z_lP_on_all_grid_points(ri_rs, auto_ri, eps_filter, ri_rs_grid_points, &
                                              periodic_images, ctx_3c, fit_ref, &
                                              n_trans > 1, n_rhs_atom, ri_blk_sizes, ref_blk_sizes, &
-                                             my_atoms_all, atom_j_mepos_all, atom_j_stride_all, first_col_all, &
+                                             my_atoms_all, rank_in_group_all, n_ranks_of_group_all, first_col_all, &
                                              r_blk_sizes, row_offset, z_lp_buf, fits, n_fits)
          ELSE
             DO iphase = 1, 2
                IF (iphase == 1) THEN
                   use_dist = .FALSE.
-                  atom_j_mepos = 0
-                  atom_j_stride = 1
+                  rank_in_group = 0
+                  n_ranks_of_group = 1
                   phase_hi = SIZE(my_atoms_A)
                ELSE
                   IF (n_big == 0) CYCLE
@@ -474,8 +478,8 @@ CONTAINS
                   ALLOCATE (para_env_sub)
                   CALL para_env_sub%from_split(para_env, my_group)
                   CALL cp_blacs_env_create(blacs_env=blacs_env_sub, para_env=para_env_sub)
-                  atom_j_mepos = para_env_sub%mepos
-                  atom_j_stride = para_env_sub%num_pe
+                  rank_in_group = para_env_sub%mepos
+                  n_ranks_of_group = para_env_sub%num_pe
                   ! All ranks of a subgroup share my_group, hence the identical my_atoms_B list
                   ! (the per-atom ScaLAPACK solve is collective over the subgroup).
                   phase_hi = SIZE(my_atoms_B)
@@ -514,7 +518,7 @@ CONTAINS
                   d_lp_local = 0.0_dp
 
                   CALL compute_d_lp(ctx_3c, auto_ri, fit_ref, phi_local, ao_atoms, ao_col_start, &
-                                    d_lp_local, n_ref_ri, atom_P, atom_j_mepos, atom_j_stride, &
+                                    d_lp_local, n_ref_ri, atom_P, rank_in_group, n_ranks_of_group, &
                                     periodic_images)
 
                   DEALLOCATE (ao_atoms, ao_col_start)
@@ -704,36 +708,33 @@ CONTAINS
    END SUBROUTINE store_contracted_Z_lP_columns
 
 ! **************************************************************************************************
-!> \brief Atoms of this rank in the fit on all grid points: consecutive atoms with about the same
-!>        number of right-hand sides for each of min(n_fit, num_pe) groups of ranks, whose ranks
-!>        split the AO pairs of d_lP.
+!> \brief Atoms of this rank in the forces of the fit of Z_lP: consecutive atoms with about the same
+!>        number of right-hand sides for each of at most min(n_fit, num_pe) groups of ranks, whose ranks
+!>        split the AO pairs, so that the columns of a group are consecutive in Z_lP.
 !> \param para_env all ranks
 !> \param n_rhs_atom right-hand sides of every atom (0: not fitted)
 !> \param my_atoms atoms of the group of this rank
-!> \param atom_j_mepos rank of this rank in its group
-!> \param atom_j_stride number of ranks of the group
+!> \param rank_in_group MPI rank within the group
+!> \param n_ranks_of_group number of ranks of the group
 !> \param first_col first column of my_atoms in a matrix with the right-hand sides of all atoms
 !> \param min_ranks_per_group smallest number of ranks of a group (default 1)
 ! **************************************************************************************************
-   SUBROUTINE assign_global_fit_atoms(para_env, n_rhs_atom, my_atoms, atom_j_mepos, atom_j_stride, &
+   SUBROUTINE assign_global_fit_atoms(para_env, n_rhs_atom, my_atoms, rank_in_group, n_ranks_of_group, &
                                       first_col, min_ranks_per_group)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       INTEGER, DIMENSION(:), INTENT(IN)                  :: n_rhs_atom
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: my_atoms
-      INTEGER, INTENT(OUT)                               :: atom_j_mepos, atom_j_stride, first_col
+      INTEGER, INTENT(OUT)                               :: rank_in_group, n_ranks_of_group, &
+                                                            first_col
       INTEGER, INTENT(IN), OPTIONAL                      :: min_ranks_per_group
 
-      INTEGER                                            :: first_rank, i, my_group, n_groups
+      INTEGER                                            :: i, my_group, n_groups
       INTEGER, DIMENSION(SIZE(n_rhs_atom))               :: group_of_atom
 
       n_groups = para_env%num_pe
       IF (PRESENT(min_ranks_per_group)) n_groups = para_env%num_pe/min_ranks_per_group
       n_groups = MAX(1, MIN(COUNT(n_rhs_atom > 0), n_groups))
-      ! largest g with floor(g num_pe/n_groups) ≤ mepos
-      my_group = ((para_env%mepos + 1)*n_groups - 1)/para_env%num_pe
-      first_rank = (my_group*para_env%num_pe)/n_groups
-      atom_j_mepos = para_env%mepos - first_rank
-      atom_j_stride = ((my_group + 1)*para_env%num_pe)/n_groups - first_rank
+      CALL group_of_rank(para_env, n_groups, my_group, rank_in_group, n_ranks_of_group)
       ! the group that has the middle one of the columns of the atom
       group_of_atom(:) = [(INT(REAL(n_groups, dp)*(SUM(n_rhs_atom(:i - 1)) + 0.5_dp*n_rhs_atom(i))/ &
                                REAL(MAX(SUM(n_rhs_atom), 1), dp)), i=1, SIZE(n_rhs_atom))]
@@ -744,6 +745,68 @@ CONTAINS
    END SUBROUTINE assign_global_fit_atoms
 
 ! **************************************************************************************************
+!> \brief Divides all ranks into groups of consecutive ranks of about the same size.
+!> \param para_env all ranks
+!> \param n_groups number of groups
+!> \param my_group group of this rank (0, ..., n_groups - 1)
+!> \param rank_in_group MPI rank within the group
+!> \param n_ranks_of_group number of ranks of the group
+! **************************************************************************************************
+   SUBROUTINE group_of_rank(para_env, n_groups, my_group, rank_in_group, n_ranks_of_group)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, INTENT(IN)                                :: n_groups
+      INTEGER, INTENT(OUT)                               :: my_group, rank_in_group, n_ranks_of_group
+
+      INTEGER                                            :: first_rank
+
+      ! largest g with floor(g num_pe/n_groups) ≤ mepos
+      my_group = INT(((para_env%mepos + 1_int_8)*n_groups - 1)/para_env%num_pe)
+      first_rank = INT(my_group*INT(para_env%num_pe, int_8)/n_groups)
+      rank_in_group = para_env%mepos - first_rank
+      n_ranks_of_group = INT((my_group + 1_int_8)*para_env%num_pe/n_groups) - first_rank
+
+   END SUBROUTINE group_of_rank
+
+! **************************************************************************************************
+!> \brief Atoms of this rank in the fit of Z_lP on all grid points: the fitted atoms are assigned to
+!>        min(n_fit, num_pe) groups of ranks such that all groups have about the same cost of d_lP;
+!>        the ranks of a group split the AO pairs of d_lP.
+!> \param para_env all ranks
+!> \param n_rhs_atom right-hand sides of every atom (0: not fitted)
+!> \param n_ao_sphere AOs near every atom; the cost of d_lP of an atom is
+!>        (n_rhs_atom + ao_product_cost)*n_ao_sphere
+!> \param my_atoms atoms of the group of this rank
+!> \param rank_in_group MPI rank within the group
+!> \param n_ranks_of_group number of ranks of the group
+!> \param first_col first column of my_atoms in a matrix with the right-hand sides of all atoms, in
+!>        the order of the groups
+! **************************************************************************************************
+   SUBROUTINE assign_atoms_by_cost_of_d_lP(para_env, n_rhs_atom, n_ao_sphere, my_atoms, rank_in_group, &
+                                           n_ranks_of_group, first_col)
+      TYPE(mp_para_env_type), POINTER                    :: para_env
+      INTEGER, DIMENSION(:), INTENT(IN)                  :: n_rhs_atom, n_ao_sphere
+      INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: my_atoms
+      INTEGER, INTENT(OUT)                               :: rank_in_group, n_ranks_of_group, &
+                                                            first_col
+
+      INTEGER                                            :: i, my_group, n_fit, n_groups
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: columns_of_group, fitted_atoms
+
+      ALLOCATE (fitted_atoms, SOURCE=PACK([(i, i=1, SIZE(n_rhs_atom))], n_rhs_atom > 0))
+      n_fit = SIZE(fitted_atoms)
+      n_groups = MAX(1, MIN(n_fit, para_env%num_pe))
+      CALL group_of_rank(para_env, n_groups, my_group, rank_in_group, n_ranks_of_group)
+      CALL lpt_assign_atoms(fitted_atoms, n_fit, (n_rhs_atom + ao_product_cost)*n_ao_sphere, n_groups, &
+                            my_group, my_atoms)
+
+      ALLOCATE (columns_of_group(0:n_groups - 1), SOURCE=0)
+      IF (rank_in_group == 0) columns_of_group(my_group) = SUM(n_rhs_atom(my_atoms))
+      CALL para_env%sum(columns_of_group)
+      first_col = SUM(columns_of_group(:my_group - 1)) + 1
+
+   END SUBROUTINE assign_atoms_by_cost_of_d_lP
+
+! **************************************************************************************************
 !> \brief Chooses the fit domain of Z_lP: all grid points if it fits in memory and
 !>        global_fit_cost_factor C_global < C_local, else the spheres of the atoms,
 !>        C_local = Σ_a [n_S³/3 + n_S² n_AO,S + 2 n_S² n_rhs(a)],
@@ -752,7 +815,7 @@ CONTAINS
 !> \param n_local_grid_atom n_S of every fitted atom
 !> \param n_ao_sphere n_AO,S of every fitted atom
 !> \param n_rhs_atom n_rhs of every atom (0: not fitted), the columns of d_lP
-!> \param my_atoms atoms of this rank in the fit on all grid points (assign_global_fit_atoms)
+!> \param my_atoms atoms of this rank in the fit on all grid points (assign_atoms_by_cost_of_d_lP)
 !> \param keep_fits the fits are kept for translated images
 !> \param mem_avail_GB available memory per rank (≤ 0: unknown)
 !> \param global_fit .TRUE.: fit on all grid points
@@ -805,9 +868,10 @@ CONTAINS
                   real_bytes*ng*REAL(MAXVAL(n_rhs_atom), dp)*REAL(1 + nthreads, dp) + &
                   2.0_dp*real_bytes*ng*REAL(SUM(n_rhs_atom), dp)/num_pe
       fits_memory = mem_avail_GB <= 0.0_dp .OR. mem_bytes <= z_lp_mem_safety*mem_avail_GB*bytes_per_GB
-      ! 32-bit indices: ϕ_μ(r_l), local slices of D'_ll' and of the right-hand sides
+      ! 32-bit indices: ϕ_μ(r_l), local slices of D'_ll' and of the right-hand sides, columns of a group
       fits_index_range = ng*ng/num_pe < scalapack_loc_limit .AND. &
                          ng*REAL(SUM(n_rhs_atom), dp)/num_pe < scalapack_loc_limit .AND. &
+                         ng*REAL(my_cols, dp) < scalapack_loc_limit .AND. &
                          ng*n_ao < scalapack_loc_limit
       global_is_cheaper = global_fit_cost_factor*c_global < c_local
 
@@ -854,8 +918,8 @@ CONTAINS
 !> \param ri_blk_sizes RI functions of every atom in mat_Z_lP
 !> \param ref_blk_sizes reference RI functions of every atom
 !> \param my_atoms atoms of the rank group of this rank
-!> \param atom_j_mepos rank of this rank in its group
-!> \param atom_j_stride number of ranks of the group
+!> \param rank_in_group MPI rank within the group
+!> \param n_ranks_of_group number of ranks of the group
 !> \param first_col first column of my_atoms in the matrix with the right-hand sides of all atoms
 !> \param r_blk_sizes grid row blocks of mat_Z_lP
 !> \param row_offset first row - 1 of every grid row block
@@ -866,7 +930,7 @@ CONTAINS
    SUBROUTINE fit_Z_lP_on_all_grid_points(ri_rs, auto_ri, eps_filter, ri_rs_grid_points, &
                                           periodic_images, ctx_3c, fit_ref, keep_fits, &
                                           n_rhs_atom, ri_blk_sizes, ref_blk_sizes, my_atoms, &
-                                          atom_j_mepos, atom_j_stride, first_col, r_blk_sizes, row_offset, &
+                                          rank_in_group, n_ranks_of_group, first_col, r_blk_sizes, row_offset, &
                                           z_lp_buf, fits, n_fits)
       TYPE(ri_rs_env), INTENT(INOUT)                     :: ri_rs
       TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
@@ -877,7 +941,8 @@ CONTAINS
       LOGICAL, INTENT(IN)                                :: fit_ref, keep_fits
       INTEGER, DIMENSION(:), INTENT(IN)                  :: n_rhs_atom, ri_blk_sizes, ref_blk_sizes, &
                                                             my_atoms
-      INTEGER, INTENT(IN)                                :: atom_j_mepos, atom_j_stride, first_col
+      INTEGER, INTENT(IN)                                :: rank_in_group, n_ranks_of_group, &
+                                                            first_col
       INTEGER, DIMENSION(:), INTENT(IN)                  :: r_blk_sizes, row_offset
       TYPE(z_lp_block_buffer_type), INTENT(INOUT)        :: z_lp_buf
       TYPE(z_lp_fit_type), DIMENSION(:), INTENT(INOUT)   :: fits
@@ -922,10 +987,10 @@ CONTAINS
          first = last + 1
          last = last + n_rhs_atom(atom_P)
          CALL compute_d_lp(ctx_3c, auto_ri, fit_ref, phi, ao_atoms, ao_col_start, &
-                           d_lP_columns(:, first:last), ref_blk_sizes(atom_P), atom_P, atom_j_mepos, &
-                           atom_j_stride, periodic_images)
+                           d_lP_columns(:, first:last), ref_blk_sizes(atom_P), atom_P, rank_in_group, &
+                           n_ranks_of_group, periodic_images)
       END DO
-      CALL group%from_split(para_env, para_env%mepos - atom_j_mepos)
+      CALL group%from_split(para_env, para_env%mepos - rank_in_group)
       CALL group%sum(d_lP_columns)
       CALL group%free()
       DEALLOCATE (ao_atoms, ao_col_start)
@@ -939,7 +1004,7 @@ CONTAINS
       ! Distributed right-hand sides d_l d_lP; the first rank of every group has the columns
       ! first_col, ..., last_col
       last_col = first_col - 1
-      IF (atom_j_mepos == 0) last_col = last_col + n_cols
+      IF (rank_in_group == 0) last_col = last_col + n_cols
       CALL scale_rows_by_diag(d_lP_columns, d_vec)
       CALL create_ri_rs_fit_rhs(fm_D, SUM(n_rhs_atom), fm_rhs)
       CALL cp_array_columns_to_fm(fm_rhs, d_lP_columns, para_env, first_col, last_col, n_rows)
@@ -966,7 +1031,7 @@ CONTAINS
       CALL cp_fm_to_array(Z_columns, 1, n_rows, first_col, last_col, fm_rhs)
       CALL scale_rows_by_diag(Z_columns, d_vec)
       last = 0
-      DO i_my = 1, MERGE(SIZE(my_atoms), 0, atom_j_mepos == 0)
+      DO i_my = 1, MERGE(SIZE(my_atoms), 0, rank_in_group == 0)
          atom_P = my_atoms(i_my)
          first = last + 1
          last = last + n_rhs_atom(atom_P)
@@ -1202,22 +1267,22 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief LPT (longest-processing-time) assignment of the Z_lP atoms to workers (MPI ranks in
-!>        Phase A, rank subgroups in Phase B): sort by estimated solve cost n_local_grid³
-!>        (the per-atom Cholesky dominates; the n² assembly terms order the atoms the same
-!>        way) and greedily give each atom to the least-loaded worker.
+!>        Phase A, rank subgroups in Phase B): sort by estimated cost and greedily give each
+!>        atom to the least-loaded worker. Cost of the fits on the spheres: n_local_grid³ (the
+!>        per-atom Cholesky dominates; the n² assembly terms order the atoms the same way).
 !> \param atom_list ...
 !> \param n_atoms ...
-!> \param n_local_grid_atom ...
+!> \param cost_of_atom estimated cost of every atom
 !> \param n_workers ...
 !> \param my_worker ...
 !> \param my_atoms ...
 ! **************************************************************************************************
-   SUBROUTINE lpt_assign_atoms(atom_list, n_atoms, n_local_grid_atom, n_workers, my_worker, &
+   SUBROUTINE lpt_assign_atoms(atom_list, n_atoms, cost_of_atom, n_workers, my_worker, &
                                my_atoms)
 
       INTEGER, DIMENSION(:), INTENT(IN)                  :: atom_list
       INTEGER, INTENT(IN)                                :: n_atoms
-      INTEGER, DIMENSION(:), INTENT(IN)                  :: n_local_grid_atom
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: cost_of_atom
       INTEGER, INTENT(IN)                                :: n_workers, my_worker
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: my_atoms
 
@@ -1237,7 +1302,7 @@ CONTAINS
 
       ALLOCATE (cost(n_atoms), perm(n_atoms), mine_tmp(n_atoms), load(n_workers))
       DO i = 1, n_atoms
-         cost(i) = REAL(n_local_grid_atom(atom_list(i)), dp)**3
+         cost(i) = cost_of_atom(atom_list(i))
       END DO
       CALL sort(cost, n_atoms, perm)   ! ascending; walk backwards for largest-first
 
@@ -1285,12 +1350,12 @@ CONTAINS
 !> \param d_lp RHS (grid rows × functions P or p), zeroed by the caller and accumulated here
 !> \param n_int_ri number of RI functions P on atom_P of the integrals (μν|P)
 !> \param atom_P RI atom fixed in the reference cell (0,0,0)
-!> \param atom_j_mepos rank of this rank in its group
-!> \param atom_j_stride number of ranks of the group
+!> \param rank_in_group MPI rank within the group
+!> \param n_ranks_of_group number of ranks of the group
 !> \param periodic_images sum the AO images with RI atom P fixed in the reference cell
 ! **************************************************************************************************
    SUBROUTINE compute_d_lp(ctx, auto_ri, fit_ref, phi_val, ao_atoms, ao_col_start, d_lp, n_int_ri, &
-                           atom_P, atom_j_mepos, atom_j_stride, periodic_images)
+                           atom_P, rank_in_group, n_ranks_of_group, periodic_images)
 
       TYPE(three_centre_context_type), INTENT(IN)        :: ctx
       TYPE(auto_ri_type), INTENT(IN)                     :: auto_ri
@@ -1298,8 +1363,8 @@ CONTAINS
       REAL(KIND=dp), DIMENSION(:, :), INTENT(IN)         :: phi_val
       INTEGER, DIMENSION(:), INTENT(IN)                  :: ao_atoms, ao_col_start
       REAL(KIND=dp), DIMENSION(:, :), INTENT(INOUT)      :: d_lp
-      INTEGER, INTENT(IN)                                :: n_int_ri, atom_P, atom_j_mepos, &
-                                                            atom_j_stride
+      INTEGER, INTENT(IN)                                :: n_int_ri, atom_P, rank_in_group, &
+                                                            n_ranks_of_group
       LOGICAL, INTENT(IN)                                :: periodic_images
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'compute_d_lp'
@@ -1332,7 +1397,7 @@ CONTAINS
 
       !$OMP PARALLEL DEFAULT(NONE) &
       !$OMP SHARED(ctx, phi_val, ao_atoms, ao_col_start, d_lp, n_grid_total, n_int_ri, n_rhs, atom_P, &
-      !$OMP        max_ao_size, do_contract, U_Pp, atom_j_mepos, atom_j_stride, periodic_images, &
+      !$OMP        max_ao_size, do_contract, U_Pp, rank_in_group, n_ranks_of_group, periodic_images, &
       !$OMP        n_items, norm2_of_atom, row_scale2) &
       !$OMP PRIVATE(grid_index, grid_result, n_ll, point, pair_factor, phi_j, phi_k, jj, kk, atom_j, &
       !$OMP         atom_k, c, handle2, j, jk_idx, jsize, jstart, k, ksize, kstart, l, l0, ri, &
@@ -1353,13 +1418,16 @@ CONTAINS
       ALLOCATE (b2_p(n_rhs))
       d_lp_prv(:, :) = 0.0_dp
 
-      ! MPI assigns each unordered pair through its first atom; OpenMP divides the pairs.
       !$OMP DO COLLAPSE(2) SCHEDULE(DYNAMIC)
       DO jj = 1, n_items
          DO kk = 1, n_items
             atom_j = ao_atoms(jj)
             atom_k = ao_atoms(kk)
-            IF (kk < jj .OR. MOD(atom_j - 1, atom_j_stride) /= atom_j_mepos) CYCLE
+            IF (kk < jj) CYCLE
+            ! the ranks of the group take the pairs jj ≤ kk in turn, so that each gets about the same
+            ! number of pairs of every atom jj
+            IF (MOD((jj - 1_int_8)*n_items - jj*(jj - 1_int_8)/2 + kk, INT(n_ranks_of_group, int_8)) &
+                /= rank_in_group) CYCLE
             ! no grid point with ϕ_μ(r_l) of both atoms
             IF (ALL(norm2_of_atom(:, jj)*norm2_of_atom(:, kk) <= 0.0_dp)) CYCLE
             jstart = ao_col_start(jj)
