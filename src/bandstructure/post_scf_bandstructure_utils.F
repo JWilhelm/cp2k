@@ -1922,11 +1922,12 @@ CONTAINS
                CALL compute_proj_mo_on_kind(proj_mo_on_kind, kind_of_row, cfm_mos_ikp(ispin), &
                                             cfm_s_ikp, bs_env%cfm_work_mo)
                CALL add_to_DOS_PDOS(DOS_scf, PDOS_scf, eigenval, ikp, bs_env, n_E, E_min, &
-                                    proj_mo_on_kind)
+                                    bs_env%spin_degeneracy, proj_mo_on_kind)
 
                IF (bs_env%do_gw) THEN
                   CALL add_to_DOS_PDOS(DOS_GW, PDOS_GW, bs_env%eigenval_GW(:, ikp, ispin), &
-                                       ikp, bs_env, n_E, E_min, proj_mo_on_kind)
+                                       ikp, bs_env, n_E, E_min, bs_env%spin_degeneracy, &
+                                       proj_mo_on_kind)
                END IF
             END IF
 
@@ -2561,7 +2562,8 @@ CONTAINS
       END IF
 
       IF (bs_env%do_dos_pdos .AND. ikp <= bs_env%nkp_only_DOS) THEN
-         CALL add_to_DOS_PDOS(DOS, PDOS, eigenval_spinor, ikp, bs_env, SIZE(DOS), E_min)
+         ! each spinor holds one electron
+         CALL add_to_DOS_PDOS(DOS, PDOS, eigenval_spinor, ikp, bs_env, SIZE(DOS), E_min, 1.0_dp)
       END IF
       homo = bs_env%n_occ(1) + bs_env%n_occ(bs_env%n_spin)
       band_edges%VBM = MAX(band_edges%VBM, eigenval_spinor(homo))
@@ -2715,9 +2717,11 @@ CONTAINS
 !> \param bs_env ...
 !> \param n_E ...
 !> \param E_min ...
+!> \param spin_degeneracy number of electrons per state: 2 (closed shell), 1 (open shell or spinor)
 !> \param proj_mo_on_kind orbital weights by atom kind, omitted for spinor DOS
 ! **************************************************************************************************
-   SUBROUTINE add_to_DOS_PDOS(DOS, PDOS, eigenval, ikp, bs_env, n_E, E_min, proj_mo_on_kind)
+   SUBROUTINE add_to_DOS_PDOS(DOS, PDOS, eigenval, ikp, bs_env, n_E, E_min, spin_degeneracy, &
+                              proj_mo_on_kind)
 
       REAL(KIND=dp), DIMENSION(:)                        :: DOS
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: PDOS
@@ -2726,6 +2730,7 @@ CONTAINS
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       INTEGER                                            :: n_E
       REAL(KIND=dp)                                      :: E_min
+      REAL(KIND=dp), INTENT(IN)                          :: spin_degeneracy
       REAL(dp), INTENT(IN), OPTIONAL                     :: proj_mo_on_kind(:, :)
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'add_to_DOS_PDOS'
@@ -2743,8 +2748,7 @@ CONTAINS
       nkind = 0
       IF (PRESENT(proj_mo_on_kind)) nkind = SIZE(proj_mo_on_kind, 2)
 
-      ! normalize to closed-shell / open-shell
-      wkp = bs_env%kpoints_DOS%wkp(ikp)*bs_env%spin_degeneracy
+      wkp = bs_env%kpoints_DOS%wkp(ikp)*spin_degeneracy
       DO i_E = 1, n_E
          energy = E_min + i_E*energy_step_DOS
          DO i_mo = 1, n_mo
@@ -2921,7 +2925,7 @@ CONTAINS
                                               "ORB", bs_env%kpoints_DOS%wkp(ikp))
 
                ! add contribution from down,down to fm_non_spinor
-               CALL get_cfm_submat(cfm_non_spinor, cfm_weighted_dm_ikp, n_mo/2, n_mo/2)
+               CALL get_cfm_submat(cfm_non_spinor, cfm_weighted_dm_ikp, n_mo/2 + 1, n_mo/2 + 1)
                CALL MIC_contribution_from_ikp(qs_env, fm_non_spinor, &
                                               cfm_non_spinor, ikp, bs_env%kpoints_DOS, &
                                               "ORB", bs_env%kpoints_DOS%wkp(ikp))
