@@ -111,5 +111,5 @@
 ]
 
 # He dimer: Z_lP reaches 1E8. Neglecting matrix products on the grid below 1E-8 makes the gap wrong by 2 eV.
-"23_RIRS_G0W0_PBE_He2_EPS_FILTER.inp" = [{matcher = "E_molecule_G0W0_gap", tol = 1e-03, ref = 66.666}]
+"23_RIRS_G0W0_PBE_He2_EPS_FILTER.inp" = [{matcher = "E_molecule_G0W0_gap", tol = 1e-03, ref = 64.572}]
 #EOF

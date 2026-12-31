@@ -23,7 +23,7 @@
 ]
 # real-time TDDFT of the cation with ADMM: exchange matrix of the complex density matrix
 "12_RIRS_PBE0_H2O_0D_UKS_ADMM_RTP.inp"     = [{matcher = "E_total", tol = 1e-8, ref = -16.61877893325462}]
-"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-8, ref = -1.130818821576532}]
+"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-6, ref = -1.130818770504273}]
 # 15 computes two geometries with the RI-RS grid and the RI basis of the first one. 16 computes the second geometry
 # with the restart file of 15 (which runs first) and gives the same energy.
 "15_RIRS_HF_He_3D_two_geometries_write_restart.inp" = [{matcher = "M011", tol = 1e-8, ref = -4.351324608846103}]

@@ -21,10 +21,11 @@ MODULE ri_rs_gamma_dbcsr_matrices
         dbcsr_add, dbcsr_copy, dbcsr_create, dbcsr_distribution_get, dbcsr_distribution_new, &
         dbcsr_distribution_release, dbcsr_distribution_type, dbcsr_finalize, dbcsr_get_data_size, &
         dbcsr_get_info, dbcsr_get_occupation, dbcsr_iterator_blocks_left, &
-        dbcsr_iterator_next_block, dbcsr_iterator_start, dbcsr_iterator_stop, dbcsr_iterator_type, &
-        dbcsr_multiply, dbcsr_p_type, dbcsr_put_block, dbcsr_release, dbcsr_set, dbcsr_type, &
-        dbcsr_type_no_symmetry
-   USE cp_dbcsr_contrib,                ONLY: dbcsr_hadamard_product_inplace
+        dbcsr_iterator_next_block, dbcsr_iterator_readonly_start, dbcsr_iterator_start, &
+        dbcsr_iterator_stop, dbcsr_iterator_type, dbcsr_multiply, dbcsr_p_type, dbcsr_put_block, &
+        dbcsr_release, dbcsr_set, dbcsr_type, dbcsr_type_no_symmetry
+   USE cp_dbcsr_contrib,                ONLY: dbcsr_hadamard_product_inplace,&
+                                              dbcsr_scale_by_vector
    USE cp_dbcsr_operations,             ONLY: copy_dbcsr_to_fm,&
                                               copy_fm_to_dbcsr,&
                                               max_elements_per_block
@@ -1272,6 +1273,9 @@ CONTAINS
 !>        cutoff); with a cutoff r_c only the grid block pairs with d(c_b, c_c) ≤ r_c are formed.
 !>        The sequence of screening with eps and floating-point reductions may differ from
 !>        a full-grid evaluation.
+!>        Every grid point has two factors ϕ and one factor Z. Z_lP reaches 1E8 where ϕ_μ(r_l) is tiny and
+!>        would amplify what is screened. During the products, ϕ_μ(r_l) is multiplied by s_l and Z_lP by
+!>        1/s_l² (grid_point_scaling), which leaves out_i unchanged.
 !>
 !>        The contractions (signs and spin factors in gw_ri_rs_chi_sigma_kernels):
 !>          χ:    L_A = L_B = ϕ, M_A = G^occ, M_B = G^vir, L_out = Z        → RI × RI
@@ -1331,9 +1335,10 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: gmap
       LOGICAL                                            :: use_cutoff
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: grid_used, usedA, usedB
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: scaling
       TYPE(dbcsr_type)                                   :: A_pan(2), B_pan, LB_pan, LB_panC, &
                                                             MA_sub, MB_sub, tmp2, tmpA, tmpB
-      TYPE(dbcsr_type), POINTER                          :: batch_out, RB_A, RB_B, RB_out
+      TYPE(dbcsr_type), POINTER                          :: batch_out, RB_A, RB_B, RB_out, Z_lP
       TYPE(dbcsr_type), TARGET                           :: LA_near, LA_pan, LA_panC, LB_near, &
                                                             Lout_near, Lout_pan
 
@@ -1341,6 +1346,8 @@ CONTAINS
 
       CPASSERT(SIZE(M_A) >= 1 .AND. SIZE(M_A) <= 2)
       CPASSERT(SIZE(mat_out) == SIZE(M_A))
+      ! ϕ, ϕ, Z or ϕ, Z, ϕ
+      CPASSERT(lb_eq_la .NEQV. lout_eq_la)
 
       use_cutoff = PRESENT(centroids) .AND. PRESENT(cutoff)
       IF (use_cutoff) use_cutoff = cutoff > 0.0_dp
@@ -1353,6 +1360,15 @@ CONTAINS
             CALL dbcsr_set(mat_out(i_A)%matrix, 0.0_dp)
          END DO
       END IF
+
+      IF (lb_eq_la) THEN
+         Z_lP => L_out
+      ELSE
+         Z_lP => L_B
+      END IF
+      CALL grid_point_scaling(Z_lP, para_env, scaling)
+      CALL dbcsr_scale_by_vector(L_A, scaling, side='left')
+      CALL dbcsr_scale_by_vector(Z_lP, 1.0_dp/scaling**2, side='left')
 
       DO ipan = 1, SIZE(pan_first)
          blk0 = pan_first(ipan)
@@ -1514,9 +1530,50 @@ CONTAINS
 
       END DO
 
+      ! exact, because the factors are powers of two
+      CALL dbcsr_scale_by_vector(L_A, 1.0_dp/scaling, side='left')
+      CALL dbcsr_scale_by_vector(Z_lP, scaling**2, side='left')
+
       CALL timestop(handle)
 
    END SUBROUTINE contract_grid_block_batches
+
+! **************************************************************************************************
+!> \brief Factor s_l of every grid point r_l with max_P |Z_lP|/s_l² between 1/2 and 2: the power of two next to
+!>        (max_P |Z_lP|)^(1/2), or 1 for a grid point without fit coefficients.
+!> \param mat_Z_lP fit coefficients Z_lP
+!> \param para_env communicator containing all matrix ranks
+!> \param scaling s_l of all grid points
+! **************************************************************************************************
+   SUBROUTINE grid_point_scaling(mat_Z_lP, para_env, scaling)
+      TYPE(dbcsr_type), INTENT(IN)                       :: mat_Z_lP
+      TYPE(mp_para_env_type), INTENT(IN), POINTER        :: para_env
+      REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: scaling(:)
+
+      INTEGER                                            :: first_row, l, n_grid, n_rows
+      REAL(KIND=dp), CONTIGUOUS, DIMENSION(:, :), &
+         POINTER                                         :: block
+      TYPE(dbcsr_iterator_type)                          :: iter
+
+      CALL dbcsr_get_info(mat_Z_lP, nfullrows_total=n_grid)
+      ALLOCATE (scaling(n_grid), SOURCE=0.0_dp)
+      CALL dbcsr_iterator_readonly_start(iter, mat_Z_lP)
+      DO WHILE (dbcsr_iterator_blocks_left(iter))
+         CALL dbcsr_iterator_next_block(iter, block=block, row_size=n_rows, row_offset=first_row)
+         DO l = 1, n_rows
+            scaling(first_row + l - 1) = MAX(scaling(first_row + l - 1), MAXVAL(ABS(block(l, :))))
+         END DO
+      END DO
+      CALL dbcsr_iterator_stop(iter)
+      CALL para_env%max(scaling)
+
+      WHERE (scaling > 0.0_dp)
+         scaling = 2.0_dp**NINT(0.5_dp*LOG(scaling)/LOG(2.0_dp))
+      ELSEWHERE
+         scaling = 1.0_dp
+      END WHERE
+
+   END SUBROUTINE grid_point_scaling
 
 ! **************************************************************************************************
 !> \brief Two-centre matrix A_PQ = Σ_T (φ_P|v|φ_Q T) of the RI functions at the Γ-point or of a
