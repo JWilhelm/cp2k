@@ -41,7 +41,7 @@ MODULE ri_rs_input
    REAL(KIND=dp), PARAMETER, PRIVATE :: eps_ri_metric_range = 1.0E-10_dp
    ! Default ω (bohr⁻¹) of the erfc RI metric without k-points: a smaller ω reduces the RI error of a
    ! molecule, a larger one makes the metric short-ranged
-   REAL(KIND=dp), PARAMETER, PRIVATE :: omega_ri_metric_molecule = 0.2_dp, &
+   REAL(KIND=dp), PARAMETER, PRIVATE :: omega_ri_metric_molecule = 0.3_dp, &
                                         omega_ri_metric_periodic = 0.8_dp
 
 CONTAINS

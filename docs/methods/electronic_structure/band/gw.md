@@ -620,7 +620,7 @@ For a molecule (`PERIODIC NONE`), the *GW* section reads
 together with an RI basis set in `&KIND` (`BASIS_SET RI_AUX ...`), for example the RIFIT basis sets
 of Sec. 3. All parameters have well-tested default values: the tabulated RI-RS grids of Duchemin and
 Blase \[[](#Duchemin2021)\], which are available for the elements up to Kr, 30 time and frequency
-points, and the RI metric erfc(*ωr*)/*r* with *ω* = 0.2 bohr<sup>-1</sup>. With the tabulated grids
+points, and the RI metric erfc(*ωr*)/*r* with *ω* = 0.3 bohr<sup>-1</sup>. With the tabulated grids
 (and, in this test, the truncated Coulomb interaction with a radius of 3 Å as RI metric), the
 *G*<sub>0</sub>*W*<sub>0</sub>@PBE0 HOMO and LUMO energies of the *GW*100 test set (def2-TZVP basis
 set, 93 molecules with elements up to Kr) agree within 1 meV with the tensor-based low-scaling *GW*

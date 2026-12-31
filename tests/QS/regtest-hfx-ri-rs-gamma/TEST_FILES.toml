@@ -1,12 +1,12 @@
 # Hartree-Fock exchange with RI-RS without k-points: molecules and periodic cells at the Gamma point
-"01_RIRS_HF_H2O_0D_COULOMB.inp"            = [{matcher = "M011", tol = 1e-8, ref = -16.909434406033554}]
-"02_RIRS_PBE0_OH_0D_UKS_MIX_CL.inp"        = [{matcher = "M011", tol = 1e-8, ref = -15.952259203932165}]
+"01_RIRS_HF_H2O_0D_COULOMB.inp"            = [{matcher = "M011", tol = 1e-8, ref = -16.908292288163775}]
+"02_RIRS_PBE0_OH_0D_UKS_MIX_CL.inp"        = [{matcher = "M011", tol = 1e-8, ref = -15.952070372345968}]
 "03_RIRS_HF_H2O_1D_SHORTRANGE.inp"                  = [{matcher = "M011", tol = 1e-8, ref = -15.555200732432262}]
 "04_RIRS_HF_H2O_2D_TRUNCATED.inp"                   = [{matcher = "M011", tol = 1e-8, ref = -16.872334641039906}]
 "05_RIRS_HF_He_3D_COULOMB.inp"                      = [{matcher = "M011", tol = 1e-8, ref = -5.793885330946492}]
 "06_RIRS_PBE0_OH_3D_UKS_MIX_CL.inp"                 = [{matcher = "M011", tol = 1e-8, ref = -15.953403490023875}]
 "07_RIRS_HF_He_3D_COULOMB_AUTO_RI.inp"     = [{matcher = "M011", tol = 1e-8, ref = -5.809318412096841}]
-"08_RIRS_PBE0_CH4_0D_ADMM_AUTO_RI.inp"     = [{matcher = "M011", tol = 1e-8, ref = -8.070377759053246}]
+"08_RIRS_PBE0_CH4_0D_ADMM_AUTO_RI.inp"     = [{matcher = "M011", tol = 1e-8, ref = -8.071427903011466}]
 "09_RIRS_HF_He_3D_SHORTRANGE.inp"                   = [{matcher = "M011", tol = 1e-8, ref = -5.084070845489001}]
 "10_RIRS_HF_H2O_2D_SHORTRANGE_AUTO_RI.inp" = [{matcher = "M011", tol = 1e-8, ref = -15.552529730735138}]
 "11_RIRS_H2_band_structure.inp"            = [{matcher = "Band_first_eigenvalue", tol = 1e-6, ref = -14.04692766}]
@@ -22,8 +22,8 @@
   {matcher = "M031", tol = 1e-4, ref = 1.20725502180E+04}
 ]
 # real-time TDDFT of the cation with ADMM: exchange matrix of the complex density matrix
-"12_RIRS_PBE0_H2O_0D_UKS_ADMM_RTP.inp"     = [{matcher = "E_total", tol = 1e-8, ref = -16.61877893325462}]
-"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-6, ref = -1.130818770504273}]
+"12_RIRS_PBE0_H2O_0D_UKS_ADMM_RTP.inp"     = [{matcher = "E_total", tol = 1e-8, ref = -16.63126910802713}]
+"16_RIRS_HF_H2_0D_LARGE_AUTO_RI.inp"                = [{matcher = "M011", tol = 1e-6, ref = -1.130832764359075}]
 # 15 computes two geometries with the RI-RS grid and the RI basis of the first one. 16 computes the second geometry
 # with the restart file of 15 (which runs first) and gives the same energy.
 "15_RIRS_HF_He_3D_two_geometries_write_restart.inp" = [{matcher = "M011", tol = 1e-8, ref = -4.351324608846103}]
@@ -39,8 +39,8 @@
   {matcher = "M031", tol = 1e-4, ref = -83712.0609942}
 ]
 "18_RIRS_HF_BeH_0D_all_electron_UKS_forces.inp"     = [
-  {matcher = "M011", tol = 1e-8, ref = -15.12771594315221},
-  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.00041059978}
+  {matcher = "M011", tol = 1e-8, ref = -15.127438352288252},
+  {matcher = "FIST_atom_1_force_x", tol = 1e-5, ref = 0.000416030585}
 ]
 # excitation energies: Tamm-Dancoff approximation and full linear response
 "13_RIRS_PBE0_H2O_3D_COULOMB_TDDFPT.inp"   = [
@@ -48,6 +48,6 @@
   {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.11035534E-01}
 ]
 "14_RIRS_PBE0_NH2_UKS_ADMM_ABBA.inp"       = [
-  {matcher = "TDDFPT_Check_Energy", tol = 5e-6, ref = 0.26850347},
-  {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.04642374}
+  {matcher = "TDDFPT_Check_Energy", tol = 5e-6, ref = 0.27003626},
+  {matcher = "TDDFPT_Check_Osc_Strength", tol = 1e-5, ref = 0.046396642}
 ]

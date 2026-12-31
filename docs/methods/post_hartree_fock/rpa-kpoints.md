@@ -350,8 +350,8 @@ after the SCF, and no [ADDED_MOS](#CP2K_INPUT.FORCE_EVAL.DFT.SCF.ADDED_MOS) are 
   *k*-point calculation is much faster than a supercell.
 - **RI metric:** The RI metric is $\text{erfc}(\omega r)/r$. The default of
   [RI_CUTOFF_ATTENUATION](#CP2K_INPUT.FORCE_EVAL.DFT.XC.WF_CORRELATION.RI_RS_RPA.RI_CUTOFF_ATTENUATION)
-  $\omega$ is 0.2 bohr$^{-1}$ for molecules, 0.8 bohr$^{-1}$ for periodic cells without *k*-points
-  and 0.3 bohr$^{-1}$ with *k*-points. The shorter range in periodic cells keeps the fit of
+  $\omega$ is 0.3 bohr$^{-1}$ for molecules and with *k*-points and 0.8 bohr$^{-1}$ for periodic
+  cells without *k*-points. The shorter range in periodic cells keeps the fit of
   $Z_{\ell P}$ local, which is what makes large cells affordable; a smaller value is more accurate
   and more expensive.
 - **Comparison with a *k*-point calculation:** For silicon, diamond and LiF, the

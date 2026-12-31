@@ -122,7 +122,7 @@
 # Distorted honeycomb slab at 5000 K with two bands at K 0.36 eV apart, less than k_BT: their part of the head of
 # χ(iω) is summed analytically with the complete velocity matrix element of the non-orthogonal basis.
 "28_RIRS_G0W0_PBE_2D_H2_close_bands_finite_temperature.inp" = [
-  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.905},
+  {matcher = "E_RIRS_HOMO", tol = 1e-3, ref = 2.928},
   {matcher = "E_RIRS_LUMO", tol = 1e-3, ref = 3.492}
 ]
 # G0W0 after an HSE06 SCF whose exchange is computed with HF%RI_RS; HF%RI gives a gap of 34.118 eV

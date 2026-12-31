@@ -258,7 +258,7 @@ CONTAINS
                           "is to the Coulomb interaction and the smaller is the error of the "// &
                           "resolution of the identity, but the more three-center integrals are "// &
                           "needed. A value of zero or below selects the default: "// &
-                          "0.2 bohr^-1 for molecules, 0.3 bohr^-1 for RI-RS with k-points "// &
+                          "0.3 bohr^-1 for molecules and for RI-RS with k-points "// &
                           "and 0.8 bohr^-1 for periodic calculations at the Gamma point. Not "// &
                           "used by tensor-based GW (no RI_RS) for molecules and with k-points.", &
                           usage="RI_CUTOFF_ATTENUATION 0.3", default_r_val=-1.0_dp, &

@@ -317,8 +317,8 @@ The implementation follows the RI-RS *GW* algorithm for large systems \[[](#Tyag
   geometry, an SCF step needs only multiplications of sparse matrices and no integrals. The batches
   of $V^\text{x}_{\ell\ell'}$ do not depend on the density matrix and are kept between the SCF steps
   if the memory allows it.
-- **RI metric.** The RI metric is $\text{erfc}(\omega r)/r$ with the default $\omega = 0.2$
-  bohr$^{-1}$ for molecules, 0.8 bohr$^{-1}$ for periodic cells and 0.3 bohr$^{-1}$ with k-points
+- **RI metric.** The RI metric is $\text{erfc}(\omega r)/r$ with the default $\omega = 0.3$
+  bohr$^{-1}$ for molecules and with k-points and 0.8 bohr$^{-1}$ for periodic cells without k-points
   ([RI_CUTOFF_ATTENUATION](#CP2K_INPUT.FORCE_EVAL.DFT.XC.HF.RI_RS.RI_CUTOFF_ATTENUATION)). The
   shorter range in periodic cells keeps the fit of $Z_{\ell P}$ local, which is what makes large
   cells affordable; a smaller value is more accurate and more expensive.
