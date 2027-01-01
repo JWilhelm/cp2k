@@ -35,8 +35,10 @@
 !>        are computed in the decoupling of Δh and stored in rel_control.
 !>
 !>        Nuclear attraction in the decoupling: every nucleus is screened, -Z erfc(α r)/r. A
-!>        constant shift of V does not change Δh, and the smooth part Z erf(α r)/r is nearly
-!>        constant where the relativistic correction is large (close to the nuclei).
+!>        constant shift of V does not change Δh (up to combinations of Gaussians that are partly
+!>        left out or without full small component, see x2c_correction_at_k), and the smooth part
+!>        Z erf(α r)/r is nearly constant where the relativistic correction is large (close to the
+!>        nuclei).
 !>
 !>        Parallelisation: the matrices of the primitive Gaussians in real space are DBCSR matrices
 !>        with one block per atom and exponent range of the χ_p; pairs of blocks without overlap are
@@ -66,12 +68,9 @@ MODULE x2c_relativistic_hamiltonian
                                               get_cell
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
                                               cp_blacs_env_type
-   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_add_on_diag,&
-                                              cp_cfm_column_scale,&
+   USE cp_cfm_basic_linalg,             ONLY: cp_cfm_column_scale,&
                                               cp_cfm_gemm,&
                                               cp_cfm_hermitian_part,&
-                                              cp_cfm_lu_invert,&
-                                              cp_cfm_scale,&
                                               cp_cfm_scale_and_add,&
                                               cp_cfm_transpose
    USE cp_cfm_diag,                     ONLY: cp_cfm_heevd,&
@@ -192,17 +191,30 @@ MODULE x2c_relativistic_hamiltonian
    ! parts of the atomic orbitals of 18 of the 32 atoms Rb-Bi in the core-valence basis sets)
    REAL(KIND=dp), PARAMETER, PRIVATE    :: steeper_range_dependence_threshold = 1.0E-8_dp
 
-   ! in the crystal, combinations of the primitive Gaussians at one k-point with an overlap
-   ! eigenvalue below this fraction of the largest one are left out (canonical orthogonalisation);
-   ! V(k) and W(k) of the remaining combinations are accurate enough for the decoupling
-   ! (1e-10 gave positive eigenvalues of W(k) and a spurious solution, AlSb)
-   REAL(KIND=dp), PARAMETER, PRIVATE    :: overlap_eigenvalue_threshold = 1.0E-8_dp
+   ! in the crystal, combinations of the primitive Gaussians with an eigenvalue of the overlap
+   ! matrix S(k) below the first limit are left out, those above the second one are kept
+   ! completely, with a smooth transition in between (smooth_inverse_sqrt). Integrals of
+   ! combinations with smaller eigenvalues are not accurate enough for the decoupling (W(k) with
+   ! positive eigenvalues, spurious solutions; seen for AlSb). For a CdTe crystal with diffuse
+   ! functions, a second limit of 1e-6 instead of 1e-7 changes the total energy by 2.4e-4 Hartree,
+   ! limits of 1e-10 and 1e-8 change it by only 4e-6 Hartree. The limits do not depend on the
+   ! largest eigenvalue, whose derivative would be needed for the forces
+   REAL(KIND=dp), PARAMETER, PRIVATE    :: overlap_eigenvalue_left_out = 1.0E-8_dp, &
+                                           overlap_eigenvalue_kept = 1.0E-7_dp
 
-   ! of these, combinations with a kinetic energy below this fraction of the largest one (at Γ, the
-   ! Bloch sum of diffuse functions that is close to a constant function) have a small component
-   ! σ·p χ of zero; only the small component is left out. Leaving out the combination itself would
-   ! remove its matrix elements with the core orbitals from Δh at Γ and at no other k-point
-   REAL(KIND=dp), PARAMETER, PRIVATE    :: kinetic_eigenvalue_threshold = 1.0E-12_dp
+   ! combinations with a kinetic energy (Hartree) below the first limit have no small component
+   ! σ·p χ, those above the second one the full one, with the same smooth transition. A kinetic
+   ! energy that small belongs to the Bloch sum of diffuse functions at Γ that is close to a
+   ! constant function, or is a rounding error, by which W(k) would be divided. Only the small
+   ! component is left out, not the combination. Limits 100 times larger change band energies of
+   ! an argon crystal by 0.002 meV
+   REAL(KIND=dp), PARAMETER, PRIVATE    :: kinetic_energy_no_small_component = 1.0E-6_dp, &
+                                           kinetic_energy_full_small_component = 1.0E-4_dp
+
+   ! relative difference of two eigenvalues below which their divided difference is replaced by the
+   ! mean of the two derivatives (scale_by_divided_differences): the difference of the functions
+   ! would lose digits, the error of the mean is of second order in this number
+   REAL(KIND=dp), PARAMETER, PRIVATE    :: equal_eigenvalues_difference = 1.0E-6_dp
 
    ! largest weight of an atomic orbital ϕ_μ outside the space of the primitive Gaussians,
    ! 1 - <ϕ_μ|P|ϕ_μ> with the projector P onto that space; the atomic orbitals are part of that
@@ -234,9 +246,7 @@ MODULE x2c_relativistic_hamiltonian
    ! of the mesh, Ar with diffuse functions: up to 10 meV with 18 bohr, 1 meV with 26 bohr
    REAL(KIND=dp), PARAMETER, PRIVATE    :: min_supercell_vector = 25.0_dp
 
-   ! factors of the element-wise products in the derivatives of the decoupling
-   INTEGER, PARAMETER, PRIVATE          :: kernel_sqrt = 1, kernel_inverse_sqrt = 2, &
-                                           kernel_inverse_energy_gap = 3
+   COMPLEX(KIND=dp), PARAMETER, PRIVATE :: z_two = (2.0_dp, 0.0_dp)
 
    PUBLIC :: add_x2c_correction_to_kinetic_matrix
 
@@ -2432,14 +2442,19 @@ CONTAINS
 !>        Gaussians of neighbouring atoms can be nearly linearly dependent although every atom's own
 !>        set is orthonormal. The metric of the modified Dirac equation then contains T(k)/(2c^2)
 !>        with eigenvalues down to λ_min(S) T/(2c^2), and its Cholesky decomposition loses all
-!>        digits of the large components. The equation is therefore solved in the orthonormal basis
-!>        of the eigenvectors U_pi of S_pq(k) with eigenvalues λ_i above the threshold:
+!>        digits of the large components. The equation is therefore solved in the basis of the
+!>        eigenvectors U_pi of S_pq(k) with eigenvalues λ_i:
 !>
-!>          X_pi = U_pi λ_i^(-1/2),   M'_ij = Σ_pq X*_pi M_pq X_qj   (M = T, V, W),   S' = 1,
+!>          X_pi = U_pi ρ(λ_i),   M'_ij = Σ_pq X*_pi M_pq X_qj   (M = T, V, W).
 !>
-!>        rotated to the eigenvectors of T'_ij, T'_ij = κ_i δ_ij. A combination with κ_i far below
-!>        the largest one is close to a constant function and gets no small component (κ_i = 0); it
-!>        keeps its nonrelativistic kinetic energy, which is not part of Δh.
+!>        ρ(λ) = λ^(-1/2), S'_ij = δ_ij, for all but the smallest eigenvalues, for which ρ goes
+!>        smoothly to zero (smooth_inverse_sqrt); the combinations with ρ = 0 are left out. In
+!>        between, the matrix elements of a combination are reduced smoothly (X^† S X is not
+!>        exactly the unit matrix), while the modified Dirac equation keeps the metric δ_ij. With
+!>        the eigenvectors K of T'_ij, X is then replaced by X_pi = Σ_j U_pj ρ(λ_j) K_ji, so that
+!>        T'_ij = κ_i δ_ij. The small component of a combination with κ_i close to zero is left
+!>        out (dirac_equation_kinetic_eigenbasis); the combination keeps its nonrelativistic
+!>        kinetic energy, which is not part of Δh.
 !>        In the atomic orbitals,
 !>
 !>          Δh_μν = Σ_ij D_μi Δh'_ij D*_νj,   D_μi = Σ_pq C_pμ S_pq X_qi,
@@ -2448,13 +2463,13 @@ CONTAINS
 !>
 !>          L̃^α_μν = -Σ_pq F*_pμ W^α_pq F_qν/(4c^2),   F_pν = Σ_ij X_pi B'_ij D*_νj.
 !>
-!>        Forces need all λ_i above the threshold.
+!>        All steps are smooth functions of S, T, V, W, whose derivatives give the forces.
 !> \param s S_pq(k)
 !> \param t T_pq(k)
 !> \param v V_pq(k)
 !> \param w W_pq(k)
 !> \param contraction C_pμ
-!> \param correction Δh_μν(k) = Σ_pq C_pμ [h^X2C(k) - T(k) - V(k)]_pq C_qν
+!> \param correction Δh_μν(k)
 !> \param density P_μν(k), for forces
 !> \param adjoint Ḡ^S, Ḡ^T, Ḡ^V, Ḡ^W of the primitive Gaussians, for forces
 !> \param w_so W^α_pq(k) = Σ_βγ ε_αβγ <∂_β χ_p|V|∂_γ χ_q>(k), α = x, y, z, for spin-orbit matrices
@@ -2474,11 +2489,14 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'x2c_correction_at_k'
 
-      INTEGER                                            :: alpha, handle, m, n, nao
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: energies, kinetic_eigenvalues, s_eig
-      TYPE(cp_cfm_type) :: correction_m, density_primitive, eigenvectors, kinetic_eigenbasis, &
-         kinetic_vectors, overlap_ao_x, overlap_eigenbasis, s_vec, small_component_ao, &
-         small_component_map, t_m, v_m, w_m, work_ao, work_n, work_nm
+      INTEGER                                            :: alpha, handle, imatrix, m, n, nao
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:) :: energies, inverse_sqrt_kinetic, &
+         inverse_sqrt_kinetic_derivative, inverse_sqrt_overlap, inverse_sqrt_overlap_derivative, &
+         kinetic_eigenvalues, s_eig
+      TYPE(cp_cfm_type) :: correction_m, density_m, density_times_d, eigenvectors, &
+         kinetic_eigenbasis, kinetic_vectors, overlap_ao_x, overlap_eigenbasis, s_vec, &
+         small_component_ao, small_component_map, t_m, v_m, w_m, work_ao, work_n, work_nm
+      TYPE(cp_cfm_type), DIMENSION(n_dirac_matrices-1)   :: adjoint_tvw
       TYPE(cp_fm_struct_type), POINTER                   :: struct_ao_m, struct_m, struct_n, &
                                                             struct_nm
 
@@ -2488,14 +2506,16 @@ CONTAINS
       CALL cp_cfm_get_info(correction, nrow_global=nao)
       NULLIFY (struct_ao_m, struct_m, struct_nm)
 
-      ! X = U λ^(-1/2) of the m largest eigenvalues of S(k), eigenvalues in ascending order
+      ! X = U ρ(λ) of the m eigenvalues of S(k) with ρ > 0, eigenvalues in ascending order
       CALL cp_cfm_create(s_vec, struct_n)
       CALL cp_cfm_create(work_n, struct_n)
-      ALLOCATE (s_eig(n))
+      ALLOCATE (s_eig(n), inverse_sqrt_overlap(n), inverse_sqrt_overlap_derivative(n))
       CALL cp_cfm_to_cfm(s, work_n)
       CALL cp_cfm_heevd(work_n, s_vec, s_eig)
       CALL cp_cfm_release(work_n)
-      m = COUNT(s_eig > overlap_eigenvalue_threshold*s_eig(n))
+      CALL smooth_inverse_sqrt(s_eig, overlap_eigenvalue_left_out, overlap_eigenvalue_kept, &
+                               inverse_sqrt_overlap, inverse_sqrt_overlap_derivative)
+      m = COUNT(inverse_sqrt_overlap > 0.0_dp)
       CALL cp_fm_struct_create(struct_m, template_fmstruct=struct_n, nrow_global=m, ncol_global=m)
       CALL cp_fm_struct_create(struct_nm, template_fmstruct=struct_n, ncol_global=m)
       CALL cp_fm_struct_create(struct_ao_m, template_fmstruct=struct_n, nrow_global=nao, &
@@ -2503,28 +2523,26 @@ CONTAINS
       CALL cp_cfm_create(overlap_eigenbasis, struct_nm)
       CALL cp_cfm_to_cfm(s_vec, overlap_eigenbasis, m, n - m + 1, 1)
       CALL cp_cfm_column_scale(overlap_eigenbasis, &
-                               CMPLX(1.0_dp/SQRT(s_eig(n - m + 1:n)), 0.0_dp, KIND=dp))
+                               CMPLX(inverse_sqrt_overlap(n - m + 1:n), 0.0_dp, KIND=dp))
       IF (.NOT. PRESENT(adjoint)) CALL cp_cfm_release(s_vec)
 
-      ! X ← X U^T with the eigenvectors U^T_ij of T'_ij; κ_i = 0 below the kinetic threshold
+      ! X ← X K with the eigenvectors K of T'_ij, eigenvalues κ_i
       CALL cp_cfm_create(work_nm, struct_nm)
       CALL cp_cfm_create(t_m, struct_m)
       CALL cp_cfm_create(kinetic_vectors, struct_m)
       ALLOCATE (kinetic_eigenvalues(m), energies(2*m))
-      CALL orthonormal_basis_matrix(t, overlap_eigenbasis, work_nm, t_m)
+      CALL matrix_in_basis(t, overlap_eigenbasis, work_nm, t_m)
       CALL cp_cfm_heevd(t_m, kinetic_vectors, kinetic_eigenvalues)
       CALL cp_cfm_release(t_m)
-      WHERE (kinetic_eigenvalues <= kinetic_eigenvalue_threshold*kinetic_eigenvalues(m))
-         kinetic_eigenvalues = 0.0_dp
-      END WHERE
-      IF (PRESENT(adjoint)) THEN
-         IF (m < n) CPABORT("X2C forces: linearly dependent primitive Gaussians")
-      END IF
+      ALLOCATE (inverse_sqrt_kinetic(m), inverse_sqrt_kinetic_derivative(m))
+      CALL smooth_inverse_sqrt(kinetic_eigenvalues, kinetic_energy_no_small_component, &
+                               kinetic_energy_full_small_component, inverse_sqrt_kinetic, &
+                               inverse_sqrt_kinetic_derivative)
       CALL cp_cfm_create(kinetic_eigenbasis, struct_nm)
       CALL cp_cfm_gemm('N', 'N', n, m, m, z_one, overlap_eigenbasis, kinetic_vectors, &
                        z_zero, kinetic_eigenbasis)
       CALL cp_cfm_release(overlap_eigenbasis)
-      CALL cp_cfm_release(kinetic_vectors)
+      IF (.NOT. PRESENT(adjoint)) CALL cp_cfm_release(kinetic_vectors)
 
       ! D_μi = Σ_pq C_pμ S_pq X_qi, V'_ij, W'_ij
       CALL cp_cfm_create(overlap_ao_x, struct_ao_m)
@@ -2532,8 +2550,8 @@ CONTAINS
       CALL cp_cfm_gemm('C', 'N', nao, m, n, z_one, contraction, work_nm, z_zero, overlap_ao_x)
       CALL cp_cfm_create(v_m, struct_m)
       CALL cp_cfm_create(w_m, struct_m)
-      CALL orthonormal_basis_matrix(v, kinetic_eigenbasis, work_nm, v_m)
-      CALL orthonormal_basis_matrix(w, kinetic_eigenbasis, work_nm, w_m)
+      CALL matrix_in_basis(v, kinetic_eigenbasis, work_nm, v_m)
+      CALL matrix_in_basis(w, kinetic_eigenbasis, work_nm, w_m)
       CALL cp_cfm_release(work_nm)
       IF (.NOT. (PRESENT(adjoint) .OR. PRESENT(spin_orbit))) THEN
          CALL cp_cfm_release(kinetic_eigenbasis)
@@ -2541,21 +2559,23 @@ CONTAINS
 
       CALL cp_cfm_create(correction_m, struct_m)
       IF (PRESENT(spin_orbit)) THEN
-         CALL dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, v_m, w_m, eigenvectors, &
-                                                energies, correction_m, small_component_map)
+         CALL dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, inverse_sqrt_kinetic, v_m, &
+                                                w_m, eigenvectors, energies, correction_m, &
+                                                small_component_map)
       ELSE
-         CALL dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, v_m, w_m, eigenvectors, &
-                                                energies, correction_m)
+         CALL dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, inverse_sqrt_kinetic, v_m, &
+                                                w_m, eigenvectors, energies, correction_m)
       END IF
-      IF (.NOT. PRESENT(adjoint)) CALL cp_cfm_release(eigenvectors)
       CALL cp_cfm_release(v_m)
-      CALL cp_cfm_release(w_m)
+      IF (.NOT. PRESENT(adjoint)) THEN
+         CALL cp_cfm_release(eigenvectors)
+         CALL cp_cfm_release(w_m)
+      END IF
 
       ! Δh_μν = Σ_ij D_μi Δh'_ij D*_νj
       CALL cp_cfm_create(work_ao, struct_ao_m)
       CALL cp_cfm_gemm('N', 'N', nao, m, m, z_one, overlap_ao_x, correction_m, z_zero, work_ao)
       CALL cp_cfm_gemm('N', 'C', nao, nao, m, z_one, work_ao, overlap_ao_x, z_zero, correction)
-      CALL cp_cfm_release(correction_m)
       CALL cp_cfm_release(work_ao)
 
       ! F_pν = Σ_ij X_pi B'_ij D*_νj, L̃^α_μν = -Σ_pq F*_pμ W^α_pq F_qν/(4c^2)
@@ -2579,23 +2599,34 @@ CONTAINS
          CALL cp_cfm_release(small_component_ao)
          CALL cp_cfm_release(work_ao)
       END IF
-      CALL cp_cfm_release(overlap_ao_x)
-      IF (PRESENT(spin_orbit)) CALL cp_cfm_release(kinetic_eigenbasis)
 
-      ! P̃_pq(k) = Σ_μν C_pμ P_μν(k) C_qν and the derivatives Ḡ^M_pq(k)
       IF (PRESENT(adjoint)) THEN
-         CALL cp_cfm_create(work_nm, contraction%matrix_struct)
-         CALL cp_cfm_create(density_primitive, struct_n)
-         CALL cp_cfm_gemm('N', 'N', n, nao, nao, z_one, contraction, density, z_zero, work_nm)
-         CALL cp_cfm_gemm('N', 'C', n, n, nao, z_one, work_nm, contraction, z_zero, &
-                          density_primitive)
-         CALL cp_cfm_release(work_nm)
-         CALL x2c_adjoint_at_k(s, t, v, w, density_primitive, s_vec, s_eig, &
-                               kinetic_eigenbasis, kinetic_eigenvalues, eigenvectors, energies, &
-                               adjoint)
-         CALL cp_cfm_release(density_primitive)
+         ! P'_ij = Σ_μν D*_μi P_μν D_νj
+         CALL cp_cfm_create(density_times_d, struct_ao_m)
+         CALL cp_cfm_create(density_m, struct_m)
+         CALL matrix_in_basis(density, overlap_ao_x, density_times_d, density_m)
+
+         ! derivatives with respect to T'_ij, V'_ij, W'_ij, then to S_pq, T_pq, V_pq, W_pq
+         CALL x2c_adjoint_kinetic_eigenbasis(kinetic_eigenvalues, inverse_sqrt_kinetic, &
+                                             inverse_sqrt_kinetic_derivative, w_m, density_m, &
+                                             eigenvectors, energies, adjoint_tvw)
+         CALL cp_cfm_release(density_m)
+         CALL cp_cfm_release(eigenvectors)
+         CALL cp_cfm_release(w_m)
+         CALL x2c_adjoint_primitive_gaussians(s, [t, v, w], contraction, density_times_d, &
+                                              correction_m, s_vec, s_eig, inverse_sqrt_overlap, &
+                                              inverse_sqrt_overlap_derivative, kinetic_vectors, &
+                                              kinetic_eigenbasis, adjoint_tvw, adjoint)
+         DO imatrix = 1, n_dirac_matrices - 1
+            CALL cp_cfm_release(adjoint_tvw(imatrix))
+         END DO
+         CALL cp_cfm_release(density_times_d)
+         CALL cp_cfm_release(kinetic_vectors)
          CALL cp_cfm_release(s_vec)
       END IF
+      CALL cp_cfm_release(correction_m)
+      CALL cp_cfm_release(overlap_ao_x)
+      IF (PRESENT(adjoint) .OR. PRESENT(spin_orbit)) CALL cp_cfm_release(kinetic_eigenbasis)
       CALL cp_fm_struct_release(struct_ao_m)
       CALL cp_fm_struct_release(struct_m)
       CALL cp_fm_struct_release(struct_nm)
@@ -2608,49 +2639,54 @@ CONTAINS
 !> \brief M'_ij = Σ_pq X*_pi M_pq X_qj
 !> \param matrix M_pq
 !> \param x X_pi
-!> \param work n x m
-!> \param matrix_orthonormal M'_ij
+!> \param matrix_x Σ_q M_pq X_qi
+!> \param matrix_in_x M'_ij
 ! **************************************************************************************************
-   SUBROUTINE orthonormal_basis_matrix(matrix, x, work, matrix_orthonormal)
+   SUBROUTINE matrix_in_basis(matrix, x, matrix_x, matrix_in_x)
       TYPE(cp_cfm_type), INTENT(IN)                      :: matrix, x
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: work, matrix_orthonormal
+      TYPE(cp_cfm_type), INTENT(INOUT)                   :: matrix_x, matrix_in_x
 
       INTEGER                                            :: m, n
 
       CALL cp_cfm_get_info(x, nrow_global=n, ncol_global=m)
-      CALL cp_cfm_gemm('N', 'N', n, m, n, z_one, matrix, x, z_zero, work)
-      CALL cp_cfm_gemm('C', 'N', m, m, n, z_one, x, work, z_zero, matrix_orthonormal)
+      CALL cp_cfm_gemm('N', 'N', n, m, n, z_one, matrix, x, z_zero, matrix_x)
+      CALL cp_cfm_gemm('C', 'N', m, m, n, z_one, x, matrix_x, z_zero, matrix_in_x)
 
-   END SUBROUTINE orthonormal_basis_matrix
+   END SUBROUTINE matrix_in_basis
 
 ! **************************************************************************************************
-!> \brief X2C at one k-point in the orthonormal basis in which the kinetic energy is diagonal,
-!>        S'_ij = δ_ij, T'_ij = κ_i δ_ij. With the small components scaled by (κ_i/(2c^2))^(1/2) the
+!> \brief X2C at one k-point in the basis in which the kinetic energy is diagonal, with metric δ_ij,
+!>        T'_ij = κ_i δ_ij. With the small components scaled by (κ_i/(2c^2))^(1/2) the
 !>        modified Dirac equation is an ordinary Hermitian eigenvalue problem,
 !>
-!>          [ V'_ij                  c (2κ_i)^(1/2) δ_ij                       ] [C_L]   [C_L]
-!>          [ c (2κ_i)^(1/2) δ_ij    W'_ij/(2 (κ_i κ_j)^(1/2)) - 2c^2 δ_ij     ] [C_S] = [C_S] ε,
+!>          [ V'_ij                     c 2^(1/2) κ_i g_i δ_ij       ] [C_L]   [C_L]
+!>          [ c 2^(1/2) κ_i g_i δ_ij    g_i W'_ij g_j/2 - 2c^2 δ_ij  ] [C_S] = [C_S] ε,
+!>
+!>        with g_i = g(κ_i), which is κ_i^(-1/2) (smooth_inverse_sqrt) but goes smoothly to zero for
+!>        small κ_i: a function with g_i = 0 has no small component, its row and column of the
+!>        lower right block are zero except for -2c^2, one of the negative energies. Its kinetic
+!>        energy in the equation is t_i = (κ_i g_i)^2, equal to κ_i above the transition.
 !>
 !>          h^X2C = A ε_+ A^†,   A = C_L (C_L^† C_L)^(-1/2),
 !>
 !>        C_L, C_S, ε_+: large and scaled small components and energies of the positive-energy
-!>        solutions. A function with κ_i = 0 (constant function) has no small component: its row and
-!>        column of the lower right block are zero except for -2c^2, one of the negative energies.
-!> \param kinetic_eigenvalues κ_i, zero for a function without small component
+!>        solutions.
+!> \param kinetic_eigenvalues κ_i
+!> \param inverse_sqrt_kinetic g_i
 !> \param v V'_ij(k)
-!> \param w W'_ij(k); scaled on return
+!> \param w W'_ij(k)
 !> \param eigenvectors all solutions (C_L, C_S), negative energies first; created here
 !> \param energies ε of all solutions
-!> \param correction h^X2C_ij(k) - κ_i δ_ij - V'_ij(k)
-!> \param small_component_map B'_ij = c (2/κ_i)^(1/2) [C_S A^†]_ij, for spin-orbit matrices; maps the
+!> \param correction h^X2C_ij(k) - t_i δ_ij - V'_ij(k)
+!> \param small_component_map B'_ij = c 2^(1/2) g_i [C_S A^†]_ij, for spin-orbit matrices; maps the
 !>        coefficients of a two-component orbital to those of its small component (X R in the
 !>        usual notation of X2C); created here
 ! **************************************************************************************************
-   SUBROUTINE dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, v, w, eigenvectors, energies, &
-                                                correction, small_component_map)
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: kinetic_eigenvalues
-      TYPE(cp_cfm_type), INTENT(IN)                      :: v
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: w
+   SUBROUTINE dirac_equation_kinetic_eigenbasis(kinetic_eigenvalues, inverse_sqrt_kinetic, v, w, &
+                                                eigenvectors, energies, correction, &
+                                                small_component_map)
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: kinetic_eigenvalues, inverse_sqrt_kinetic
+      TYPE(cp_cfm_type), INTENT(IN)                      :: v, w
       TYPE(cp_cfm_type), INTENT(OUT)                     :: eigenvectors
       REAL(KIND=dp), DIMENSION(:), INTENT(OUT)           :: energies
       TYPE(cp_cfm_type), INTENT(INOUT)                   :: correction
@@ -2658,35 +2694,21 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'dirac_equation_kinetic_eigenbasis'
 
-      INTEGER                                            :: col, handle, i, j, n, n_dependent, &
+      INTEGER                                            :: col, handle, i, j, k, n, n_dependent, &
                                                             ncol_local, nrow_local, row
       INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
       REAL(KIND=dp)                                      :: c2
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: inverse_sqrt_kinetic
       TYPE(cp_blacs_env_type), POINTER                   :: context
       TYPE(cp_cfm_type)                                  :: a, dirac, work_n
       TYPE(cp_fm_struct_type), POINTER                   :: struct_2n, struct_n
 
       CALL timeset(routineN, handle)
 
-      CALL cp_cfm_get_info(w, nrow_global=n, matrix_struct=struct_n, nrow_local=nrow_local, &
-                           ncol_local=ncol_local, row_indices=row_indices, col_indices=col_indices)
+      CALL cp_cfm_get_info(w, nrow_global=n, matrix_struct=struct_n)
       context => struct_n%context
       c2 = c_light_au**2
-      ALLOCATE (inverse_sqrt_kinetic(n))
-      inverse_sqrt_kinetic(:) = 0.0_dp
-      WHERE (kinetic_eigenvalues > 0.0_dp) inverse_sqrt_kinetic = 1.0_dp/SQRT(kinetic_eigenvalues)
-      DO j = 1, ncol_local
-         col = col_indices(j)
-         DO i = 1, nrow_local
-            row = row_indices(i)
-            w%local_data(i, j) = 0.5_dp*inverse_sqrt_kinetic(row)*inverse_sqrt_kinetic(col)* &
-                                 w%local_data(i, j)
-         END DO
-      END DO
-      CALL cp_cfm_add_on_diag(w, CMPLX(-2.0_dp*c2, 0.0_dp, KIND=dp))
 
-      ! Dirac matrix: V' and the scaled W' - 2c^2, c (2κ_i)^(1/2) in the two other blocks
+      ! Dirac matrix: V', g W' g/2 - 2c^2 and c 2^(1/2) κ g in the two other blocks
       NULLIFY (struct_2n)
       CALL cp_fm_struct_create(struct_2n, template_fmstruct=struct_n, nrow_global=2*n, &
                                ncol_global=2*n)
@@ -2696,10 +2718,18 @@ CONTAINS
       CALL cp_cfm_get_info(dirac, nrow_local=nrow_local, ncol_local=ncol_local, &
                            row_indices=row_indices, col_indices=col_indices)
       DO j = 1, ncol_local
+         col = col_indices(j)
          DO i = 1, nrow_local
-            IF (ABS(row_indices(i) - col_indices(j)) /= n) CYCLE
-            dirac%local_data(i, j) = &
-               SQRT(2.0_dp*c2*kinetic_eigenvalues(MIN(row_indices(i), col_indices(j))))
+            row = row_indices(i)
+            IF (row > n .AND. col > n) THEN
+               dirac%local_data(i, j) = 0.5_dp*inverse_sqrt_kinetic(row - n)* &
+                                        inverse_sqrt_kinetic(col - n)*dirac%local_data(i, j)
+               IF (row == col) dirac%local_data(i, j) = dirac%local_data(i, j) - 2.0_dp*c2
+            ELSE IF (ABS(row - col) == n) THEN
+               k = MIN(row, col)
+               dirac%local_data(i, j) = SQRT(2.0_dp*c2)*kinetic_eigenvalues(k)* &
+                                        inverse_sqrt_kinetic(k)
+            END IF
          END DO
       END DO
       CALL cp_cfm_create(eigenvectors, struct_2n)
@@ -2717,7 +2747,7 @@ CONTAINS
       CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, eigenvectors, work_n, z_zero, a, &
                        a_first_col=n + 1, a_first_row=1)
 
-      ! h^X2C - T' - V' = A ε_+ A^† - κ - V'
+      ! h^X2C - t - V' with h^X2C = A ε_+ A^†
       CALL cp_cfm_column_scale(work_n, CMPLX(energies(n + 1:2*n), 0.0_dp, KIND=dp), source=a)
       CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work_n, a, z_zero, correction)
       CALL cp_cfm_scale_and_add(z_one, correction, -z_one, v)
@@ -2726,11 +2756,12 @@ CONTAINS
       DO j = 1, ncol_local
          DO i = 1, nrow_local
             IF (row_indices(i) == col_indices(j)) correction%local_data(i, j) = &
-               correction%local_data(i, j) - kinetic_eigenvalues(row_indices(i))
+               correction%local_data(i, j) - &
+               (kinetic_eigenvalues(row_indices(i))*inverse_sqrt_kinetic(row_indices(i)))**2
          END DO
       END DO
 
-      ! B' = c (2/κ)^(1/2) C_S A^†, C_S = rows n+1..2n, columns n+1..2n of the eigenvectors
+      ! B' = c 2^(1/2) g C_S A^†, C_S = rows n+1..2n, columns n+1..2n of the eigenvectors
       IF (PRESENT(small_component_map)) THEN
          CALL cp_cfm_create(small_component_map, struct_n)
          CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, eigenvectors, a, z_zero, small_component_map, &
@@ -2752,347 +2783,340 @@ CONTAINS
    END SUBROUTINE dirac_equation_kinetic_eigenbasis
 
 ! **************************************************************************************************
-!> \brief Derivatives of E(k) = Re Tr[P̃(k) (h^X2C(k) - T(k) - V(k))] with respect to the matrices
-!>        M = S, T, V, W of the primitive Gaussians at one k-point (reverse mode),
+!> \brief x^(-1/2) that goes smoothly to zero for small x, and its derivative,
 !>
-!>          dE(k) = Re Tr[Ḡ^S dS + Ḡ^T dT + Ḡ^V dV + Ḡ^W dW].
+!>          g(x) = θ x^(-1/2),   θ = y^3 (10 - 15y + 6y^2),   y = ln(x/x_0)/ln(x_1/x_0),
 !>
-!>        h^X2C is written with the coupling X = C_S C_L^-1 of the positive-energy solutions (equal
-!>        to A ε_+ A^† of x2c_correction_at_k):
-!>
-!>          L = V + T X + X^† T + X^† B X,   B = W/(4c^2) - T,   S̃ = S + X^† T X/(2c^2),
-!>          Z = S^(-1/2) S̃ S^(-1/2),
-!>          h^X2C = S^(1/2) Z^(-1/2) S^(-1/2) L S^(-1/2) Z^(-1/2) S^(1/2).
-!>
-!>        Derivatives of the matrix functions S^(±1/2), Z^(-1/2) from their eigenvalues (Daleckii
-!>        and Krein); the derivative of X from first-order perturbation theory of the modified
-!>        Dirac equation, which couples positive to negative-energy solutions only:
-!>
-!>          dX = (C_S- - X C_L-) Q C_L+^-1,   Q_ij = [C_-^† (dH - ε_+j dM) C_+]_ij/(ε_+j - ε_-i),
-!>
-!>        H, M: left and right matrix of the modified Dirac equation; energy gaps about 2c^2.
-!>
-!>        The kinetic energy between two functions x_pi (columns of kinetic_eigenbasis) with
-!>        κ_i = κ_j = 0 is not part of Δh. The term -T of Δh therefore gives
-!>
-!>          Ḡ^T_pq = -P̃_pq + Σ_rs Π_pr P̃_rs Π*_qs,   Π_pq = Σ_i(κ_i = 0) Σ_r x_pi x*_ri S_rq.
-!>
-!>        The change of these functions x_pi with S and T is left out. It acts only through W, with
-!>        the factor 1/(4c^2), and is far below the accuracy of the forces: even with a threshold
-!>        larger by 10^6, forces of a SeO crystal still agree with finite differences to 5e-7 a.u.
-!> \param s S_pq(k)
-!> \param t T_pq(k)
-!> \param v V_pq(k)
-!> \param w W_pq(k)
-!> \param density P̃_pq(k)
-!> \param s_vec eigenvectors of S_pq(k)
-!> \param s_eig eigenvalues of S_pq(k)
-!> \param kinetic_eigenbasis orthonormal basis x_pi in which T is diagonal; released here
-!> \param kinetic_eigenvalues κ_i of the x_pi, zero for a function without small component
-!> \param eigenvectors solutions C' of dirac_equation_kinetic_eigenbasis, negative energies first;
-!>        coefficients of the large and of the small component for the primitive Gaussians:
-!>        (C_L)_pi = Σ_j x_pj C'_ji,  (C_S)_pi = Σ_j(κ_j > 0) x_pj c (2/κ_j)^(1/2) C'_(n+j)i; released here
-!> \param energies ε of these solutions
-!> \param adjoint Ḡ^S, Ḡ^T, Ḡ^V, Ḡ^W
+!>        with θ = 0 below x_0 and θ = 1 above x_1. θ is the polynomial of lowest degree with
+!>        θ' = θ'' = 0 at y = 0 and y = 1, so that energy and forces are smooth when an eigenvalue x
+!>        passes x_0 or x_1 as atoms or cell change.
+!> \param x eigenvalue of the overlap matrix or of the kinetic energy
+!> \param x_zero x_0
+!> \param x_full x_1
+!> \param inverse_sqrt g(x)
+!> \param derivative g'(x)
 ! **************************************************************************************************
-   SUBROUTINE x2c_adjoint_at_k(s, t, v, w, density, s_vec, s_eig, kinetic_eigenbasis, &
-                               kinetic_eigenvalues, eigenvectors, energies, adjoint)
-      TYPE(cp_cfm_type), INTENT(IN)                      :: s, t, v, w, density, s_vec
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: s_eig
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: kinetic_eigenbasis
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: kinetic_eigenvalues
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: eigenvectors
+   ELEMENTAL SUBROUTINE smooth_inverse_sqrt(x, x_zero, x_full, inverse_sqrt, derivative)
+      REAL(KIND=dp), INTENT(IN)                          :: x, x_zero, x_full
+      REAL(KIND=dp), INTENT(OUT)                         :: inverse_sqrt, derivative
+
+      REAL(KIND=dp)                                      :: theta, theta_derivative, x_positive, y
+
+      x_positive = MAX(x, x_zero)
+      y = MIN(LOG(x_positive/x_zero)/LOG(x_full/x_zero), 1.0_dp)
+      theta = y**3*(10.0_dp - 15.0_dp*y + 6.0_dp*y**2)
+      inverse_sqrt = theta/SQRT(x_positive)
+      theta_derivative = 30.0_dp*y**2*(1.0_dp - y)**2/(x_positive*LOG(x_full/x_zero))
+      derivative = (theta_derivative - 0.5_dp*theta/x_positive)/SQRT(x_positive)
+
+   END SUBROUTINE smooth_inverse_sqrt
+
+! **************************************************************************************************
+!> \brief Derivatives of E = Re Tr[P' (h^X2C - t(T') - V')] with respect to T', V', W' (reverse
+!>        mode) in the basis of dirac_equation_kinetic_eigenbasis, T'_ij = κ_i δ_ij,
+!>
+!>          dE = Re Tr[Ḡ^T' dT' + Ḡ^V' dV' + Ḡ^W' dW'].
+!>
+!>        H^D is the matrix of the modified Dirac equation with the solutions C_+ and C_- of
+!>        positive and negative energies ε_+ and ε_-; C_L, C_S are their large and small
+!>        components. Its kinetic energy is t(κ) = (κ g(κ))^2. With
+!>
+!>          Λ = (C_L+^† C_L+)^(1/2),   A = C_L+ Λ^-1,   h^X2C = A ε_+ A^†,   p = A^† P' A,
+!>
+!>        first-order perturbation theory for C_+ and ε_+ gives the derivative with respect to H^D,
+!>        d Re Tr[P' h^X2C] = Re Tr[Ḡ^D dH^D],
+!>
+!>          Ḡ^D = C_+ p C_+^† + (C_+ J C_-^† + h.c.)/2,
+!>          J_ab = 2 [Z A^† C_L-]_ab/(ε_+a - ε_-b),   Λ Z + Z Λ = ε_+ p - p ε_+.
+!>
+!>        The auxiliary matrix Z replaces the derivative of Λ; its equation is solved with the
+!>        eigenvectors O of Λ = O l O^†.
+!> \param kinetic_eigenvalues κ_i
+!> \param inverse_sqrt_kinetic g(κ_i)
+!> \param inverse_sqrt_kinetic_derivative g'(κ_i)
+!> \param w W'_ij
+!> \param density P'_ij
+!> \param eigenvectors C_L (rows 1..n) and C_S (rows n+1..2n), negative energies first
+!> \param energies ε of all solutions
+!> \param adjoint_tvw Ḡ^T', Ḡ^V', Ḡ^W'; created here
+! **************************************************************************************************
+   SUBROUTINE x2c_adjoint_kinetic_eigenbasis(kinetic_eigenvalues, inverse_sqrt_kinetic, &
+                                             inverse_sqrt_kinetic_derivative, w, density, &
+                                             eigenvectors, energies, adjoint_tvw)
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN) :: kinetic_eigenvalues, inverse_sqrt_kinetic, &
+         inverse_sqrt_kinetic_derivative
+      TYPE(cp_cfm_type), INTENT(IN)                      :: w, density, eigenvectors
       REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: energies
-      TYPE(cp_cfm_type), DIMENSION(:), INTENT(INOUT)     :: adjoint
+      TYPE(cp_cfm_type), DIMENSION(n_dirac_matrices-1), &
+         INTENT(OUT)                                     :: adjoint_tvw
 
-      CHARACTER(LEN=*), PARAMETER                        :: routineN = 'x2c_adjoint_at_k'
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'x2c_adjoint_kinetic_eigenbasis'
 
-      INTEGER                                            :: handle, imatrix, n, n_zero_kinetic
+      INTEGER                                            :: handle, i, imatrix, j, n, ncol_local, &
+                                                            nrow_local
+      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
       REAL(KIND=dp)                                      :: c2
-      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: small_component_scale, z_eig
-      TYPE(cp_cfm_type)                                  :: b, bx, cl_inv, cl_neg, cl_pos, cs_neg, &
-                                                            cs_pos, g_l, g_lp, g_q, g_qi, g_st, &
-                                                            g_y, g_z, k_x, l, lp, q, qi, st, tx, &
-                                                            work, work2, x_ls, y, z_vec
+      REAL(KIND=dp), ALLOCATABLE, DIMENSION(:)           :: l, sqrt_derivative, sqrt_kinetic
+      TYPE(cp_cfm_type)                                  :: a_o, adjoint_ls_sl, adjoint_ss, &
+                                                            j_pos_neg, l_vec, p, q, work, work2
+      TYPE(cp_fm_struct_type), POINTER                   :: struct_2n_n, struct_n
 
       CALL timeset(routineN, handle)
 
-      CALL cp_cfm_get_info(s, nrow_global=n)
+      CALL cp_cfm_get_info(density, nrow_global=n, matrix_struct=struct_n, nrow_local=nrow_local, &
+                           ncol_local=ncol_local, row_indices=row_indices, col_indices=col_indices)
       c2 = c_light_au**2
-      ALLOCATE (z_eig(n))
+      CALL cp_cfm_create(a_o, struct_n)
+      CALL cp_cfm_create(j_pos_neg, struct_n)
+      CALL cp_cfm_create(l_vec, struct_n)
+      CALL cp_cfm_create(p, struct_n)
+      CALL cp_cfm_create(work, struct_n)
+      CALL cp_cfm_create(work2, struct_n)
 
-      ! Δh = h^X2C - T - V: Ḡ^V = -P̃, Ḡ^T = -P̃ + Π P̃ Π^†, Π_pq = Σ_i(κ_i = 0) Σ_r x_pi x*_ri S_rq;
-      ! the functions with κ_i = 0 are the first columns of kinetic_eigenbasis
-      CALL cp_cfm_create(work, s%matrix_struct)
-      CALL cp_cfm_create(work2, s%matrix_struct)
-      CALL cp_cfm_to_cfm(density, adjoint(2))
-      CALL cp_cfm_scale(-z_one, adjoint(2))
-      CALL cp_cfm_to_cfm(adjoint(2), adjoint(3))
-      n_zero_kinetic = n - COUNT(kinetic_eigenvalues > 0.0_dp)
-      IF (n_zero_kinetic > 0) THEN
-         CALL cp_cfm_gemm('C', 'N', n_zero_kinetic, n, n, z_one, kinetic_eigenbasis, s, z_zero, work)
-         CALL cp_cfm_gemm('N', 'N', n, n, n_zero_kinetic, z_one, kinetic_eigenbasis, work, z_zero, &
-                          work2)
-         CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work2, density, z_zero, work)
-         CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, work2, z_one, adjoint(2))
-      END IF
+      ! C_L+^† C_L+ = O l^2 O^†, A O = C_L+ O l^-1, O^† p O = (A O)^† P' A O
+      ALLOCATE (l(n))
+      CALL cp_cfm_gemm('C', 'N', n, n, n, z_one, eigenvectors, eigenvectors, z_zero, work, &
+                       a_first_col=n + 1, a_first_row=1, b_first_col=n + 1, b_first_row=1)
+      CALL cp_cfm_heevd(work, l_vec, l)
+      l(:) = SQRT(l)
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, eigenvectors, l_vec, z_zero, a_o, &
+                       a_first_col=n + 1, a_first_row=1)
+      CALL cp_cfm_column_scale(a_o, CMPLX(1.0_dp/l, 0.0_dp, KIND=dp))
+      CALL matrix_in_basis(density, a_o, work, p)
 
-      ! large and small components of the negative (-) and positive (+) solutions,
-      ! X = C_S+ C_L+^-1
-      CALL cp_cfm_create(cl_inv, s%matrix_struct)
-      CALL cp_cfm_create(cl_neg, s%matrix_struct)
-      CALL cp_cfm_create(cl_pos, s%matrix_struct)
-      CALL cp_cfm_create(cs_neg, s%matrix_struct)
-      CALL cp_cfm_create(cs_pos, s%matrix_struct)
-      CALL cp_cfm_create(x_ls, s%matrix_struct)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, kinetic_eigenbasis, eigenvectors, z_zero, cl_neg)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, kinetic_eigenbasis, eigenvectors, z_zero, cl_pos, &
-                       b_first_col=n + 1, b_first_row=1)
-      ! a function with κ_i = 0 has no small component
-      ALLOCATE (small_component_scale(n))
-      small_component_scale(:) = 0.0_dp
-      WHERE (kinetic_eigenvalues > 0.0_dp)
-         small_component_scale = SQRT(2.0_dp*c2/kinetic_eigenvalues)
-      END WHERE
-      CALL cp_cfm_column_scale(work, CMPLX(small_component_scale, 0.0_dp, KIND=dp), &
-                               source=kinetic_eigenbasis)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work, eigenvectors, z_zero, cs_neg, &
-                       b_first_col=1, b_first_row=n + 1)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work, eigenvectors, z_zero, cs_pos, &
-                       b_first_col=n + 1, b_first_row=n + 1)
-      CALL cp_cfm_release(eigenvectors)
-      CALL cp_cfm_release(kinetic_eigenbasis)
-      CALL cp_cfm_to_cfm(cl_pos, cl_inv)
-      CALL cp_cfm_lu_invert(cl_inv)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cs_pos, cl_inv, z_zero, x_ls)
-
-      ! L = V + T X + X^† T + X^† B X, S̃ = S + X^† T X/(2c^2)
-      CALL cp_cfm_create(b, s%matrix_struct)
-      CALL cp_cfm_create(bx, s%matrix_struct)
-      CALL cp_cfm_create(l, s%matrix_struct)
-      CALL cp_cfm_create(st, s%matrix_struct)
-      CALL cp_cfm_create(tx, s%matrix_struct)
-      CALL cp_cfm_to_cfm(w, b)
-      CALL cp_cfm_scale_and_add(CMPLX(1.0_dp/(4.0_dp*c2), 0.0_dp, KIND=dp), b, -z_one, t)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, t, x_ls, z_zero, tx)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, b, x_ls, z_zero, bx)
-      CALL cp_cfm_gemm('C', 'N', n, n, n, z_one, x_ls, bx, z_zero, l)
-      CALL cp_cfm_to_cfm(tx, work)
-      CALL cp_cfm_hermitian_part(work, work2)
-      CALL cp_cfm_scale_and_add(z_one, l, CMPLX(2.0_dp, 0.0_dp, KIND=dp), work)
-      CALL cp_cfm_scale_and_add(z_one, l, z_one, v)
-      CALL cp_cfm_to_cfm(s, st)
-      CALL cp_cfm_gemm('C', 'N', n, n, n, CMPLX(1.0_dp/(2.0_dp*c2), 0.0_dp, KIND=dp), x_ls, tx, &
-                       z_one, st)
-      CALL cp_cfm_release(b)
-
-      ! Q = S^(1/2), Q^-1 = S^(-1/2), Y = Z^(-1/2), L' = Q^-1 L Q^-1
-      CALL cp_cfm_create(lp, s%matrix_struct)
-      CALL cp_cfm_create(q, s%matrix_struct)
-      CALL cp_cfm_create(qi, s%matrix_struct)
-      CALL cp_cfm_create(y, s%matrix_struct)
-      CALL cp_cfm_create(z_vec, s%matrix_struct)
-      CALL cp_cfm_column_scale(work, CMPLX(SQRT(s_eig), 0.0_dp, KIND=dp), source=s_vec)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, s_vec, z_zero, q)
-      CALL cp_cfm_column_scale(work, CMPLX(1.0_dp/SQRT(s_eig), 0.0_dp, KIND=dp), source=s_vec)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, s_vec, z_zero, qi)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, st, qi, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, qi, work, z_zero, work2)
-      CALL cp_cfm_heevd(work2, z_vec, z_eig)
-      CALL cp_cfm_column_scale(work, CMPLX(1.0_dp/SQRT(z_eig), 0.0_dp, KIND=dp), source=z_vec)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, z_vec, z_zero, y)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, l, qi, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, qi, work, z_zero, lp)
-
-      ! h = Q Y L' Y Q: Ḡ_L' = Y Q P Q Y, Ḡ_Y = L' Y Q P Q + h.c., Ḡ_Q = P Q Y L' Y + h.c.
-      CALL cp_cfm_create(g_lp, s%matrix_struct)
-      CALL cp_cfm_create(g_q, s%matrix_struct)
-      CALL cp_cfm_create(g_y, s%matrix_struct)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, density, q, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, q, work, z_zero, work2)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work2, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, y, work, z_zero, g_lp)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, lp, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, CMPLX(2.0_dp, 0.0_dp, KIND=dp), work, work2, z_zero, g_y)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, y, work, z_zero, work2)
-      CALL cp_cfm_hermitian_part(g_y, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, q, work2, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, CMPLX(2.0_dp, 0.0_dp, KIND=dp), density, work, z_zero, &
-                       g_q)
-      CALL cp_cfm_hermitian_part(g_q, work)
-      CALL cp_cfm_release(lp)
-      CALL cp_cfm_release(q)
-
-      ! Z = Q^-1 S̃ Q^-1: Ḡ_S̃ = Q^-1 Ḡ_Z Q^-1, Ḡ_Q^-1 = Ḡ_Z Q^-1 S̃ + Ḡ_L' Q^-1 L + h.c.,
-      ! Ḡ_L = Q^-1 Ḡ_L' Q^-1
-      CALL cp_cfm_create(g_l, s%matrix_struct)
-      CALL cp_cfm_create(g_qi, s%matrix_struct)
-      CALL cp_cfm_create(g_st, s%matrix_struct)
-      CALL cp_cfm_create(g_z, s%matrix_struct)
-      CALL daleckii_krein(z_vec, z_eig, kernel_inverse_sqrt, g_y, g_z, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, g_z, qi, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, qi, work, z_zero, g_st)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, CMPLX(2.0_dp, 0.0_dp, KIND=dp), work, st, z_zero, g_qi)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, g_lp, qi, z_zero, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, qi, work, z_zero, g_l)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, CMPLX(2.0_dp, 0.0_dp, KIND=dp), work, l, z_one, g_qi)
-      CALL cp_cfm_hermitian_part(g_qi, work)
-      CALL cp_cfm_release(g_lp)
-      CALL cp_cfm_release(g_y)
-      CALL cp_cfm_release(g_z)
-      CALL cp_cfm_release(l)
-      CALL cp_cfm_release(qi)
-      CALL cp_cfm_release(st)
-      CALL cp_cfm_release(z_vec)
-
-      ! Ḡ^S = DK(S^(1/2))[Ḡ_Q] + DK(S^(-1/2))[Ḡ_Q^-1] + Ḡ_S̃
-      CALL daleckii_krein(s_vec, s_eig, kernel_sqrt, g_q, adjoint(1), work)
-      CALL daleckii_krein(s_vec, s_eig, kernel_inverse_sqrt, g_qi, work2, work)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(1), z_one, work2)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(1), z_one, g_st)
-      CALL cp_cfm_release(g_q)
-      CALL cp_cfm_release(g_qi)
-
-      ! Ḡ^T += X Ḡ_S̃ X^†/(2c^2) + X Ḡ_L + Ḡ_L X^† - X Ḡ_L X^†, Ḡ^V += Ḡ_L, Ḡ^W = X Ḡ_L X^†/(4c^2)
-      CALL cp_cfm_create(k_x, s%matrix_struct)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, x_ls, g_st, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, CMPLX(1.0_dp/(2.0_dp*c2), 0.0_dp, KIND=dp), work, x_ls, &
-                       z_one, adjoint(2))
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, x_ls, g_l, z_zero, work)
-      CALL cp_cfm_to_cfm(work, work2)
-      CALL cp_cfm_hermitian_part(work2, k_x)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(2), CMPLX(2.0_dp, 0.0_dp, KIND=dp), work2)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, x_ls, z_zero, work2)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(2), -z_one, work2)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(3), z_one, g_l)
-      CALL cp_cfm_to_cfm(work2, adjoint(4))
-      CALL cp_cfm_scale(CMPLX(1.0_dp/(4.0_dp*c2), 0.0_dp, KIND=dp), adjoint(4))
-
-      ! dE = Re Tr[K dX], K = 2 Ḡ_L (T + X^† B) + Ḡ_S̃ X^† T/c^2
-      CALL cp_cfm_transpose(bx, 'C', work)
-      CALL cp_cfm_scale_and_add(z_one, work, z_one, t)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, CMPLX(2.0_dp, 0.0_dp, KIND=dp), g_l, work, z_zero, k_x)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, CMPLX(1.0_dp/c2, 0.0_dp, KIND=dp), g_st, tx, z_one, k_x)
-      CALL cp_cfm_release(bx)
-      CALL cp_cfm_release(g_l)
-      CALL cp_cfm_release(g_st)
-      CALL cp_cfm_release(tx)
-
-      ! J = C_L+^-1 K (C_S- - X C_L-), Y_ab = J_ab/(ε_+a - ε_-b)
-      CALL cp_cfm_to_cfm(cs_neg, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, -z_one, x_ls, cl_neg, z_one, work)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, k_x, work, z_zero, work2)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cl_inv, work2, z_zero, y)
-      CALL scale_elements_by_eigenvalue_kernel(y, energies(n + 1:2*n), energies(1:n), &
-                                               kernel_inverse_energy_gap)
-      CALL cp_cfm_release(cl_inv)
-      CALL cp_cfm_release(k_x)
-      CALL cp_cfm_release(x_ls)
-
-      ! Ḡ_H = C_+ Y C_-^†, Ḡ_M = C_+ ε_+ Y C_-^† in blocks of H = [[V, T], [T, B]] and
-      ! M = [[S, 0], [0, T/(2c^2)]]: Ḡ^V += Ḡ_H,LL, Ḡ^T += Ḡ_H,LS + Ḡ_H,SL - Ḡ_H,SS - Ḡ_M,SS/(2c^2),
-      ! Ḡ^W += Ḡ_H,SS/(4c^2), Ḡ^S -= Ḡ_M,LL
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cl_pos, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, cl_neg, z_one, adjoint(3))
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, cs_neg, z_one, adjoint(2))
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cs_pos, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, cl_neg, z_one, adjoint(2))
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, cs_neg, z_zero, work2)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(2), -z_one, work2)
-      CALL cp_cfm_scale_and_add(z_one, adjoint(4), CMPLX(1.0_dp/(4.0_dp*c2), 0.0_dp, KIND=dp), &
-                                work2)
-      CALL cp_cfm_column_scale(cl_pos, CMPLX(energies(n + 1:2*n), 0.0_dp, KIND=dp))
-      CALL cp_cfm_column_scale(cs_pos, CMPLX(energies(n + 1:2*n), 0.0_dp, KIND=dp))
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cl_pos, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, -z_one, work, cl_neg, z_one, adjoint(1))
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, cs_pos, y, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, CMPLX(-1.0_dp/(2.0_dp*c2), 0.0_dp, KIND=dp), work, &
-                       cs_neg, z_one, adjoint(2))
-      CALL cp_cfm_release(cl_neg)
-      CALL cp_cfm_release(cl_pos)
-      CALL cp_cfm_release(cs_neg)
-      CALL cp_cfm_release(cs_pos)
-      CALL cp_cfm_release(work2)
-      CALL cp_cfm_release(y)
-
-      DO imatrix = 1, n_dirac_matrices
-         CALL cp_cfm_hermitian_part(adjoint(imatrix), work)
-      END DO
-      CALL cp_cfm_release(work)
-
-      CALL timestop(handle)
-
-   END SUBROUTINE x2c_adjoint_at_k
-
-! **************************************************************************************************
-!> \brief Derivative of f(A) = A^(1/2) or A^(-1/2) of a Hermitian matrix A = U diag(a) U^† in
-!>        reverse mode (Daleckii and Krein): Ḡ_A = U [(U^† Ḡ_f U) ∘ Γ] U^†,
-!>        Γ_ij = (f(a_i) - f(a_j))/(a_i - a_j).
-!> \param eigenvectors U
-!> \param eigenvalues a
-!> \param kernel kernel_sqrt or kernel_inverse_sqrt
-!> \param g_f Ḡ_f
-!> \param g_a Ḡ_A
-!> \param work ...
-! **************************************************************************************************
-   SUBROUTINE daleckii_krein(eigenvectors, eigenvalues, kernel, g_f, g_a, work)
-      TYPE(cp_cfm_type), INTENT(IN)                      :: eigenvectors
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: eigenvalues
-      INTEGER, INTENT(IN)                                :: kernel
-      TYPE(cp_cfm_type), INTENT(IN)                      :: g_f
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: g_a, work
-
-      INTEGER                                            :: n
-
-      n = SIZE(eigenvalues)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, g_f, eigenvectors, z_zero, work)
-      CALL cp_cfm_gemm('C', 'N', n, n, n, z_one, eigenvectors, work, z_zero, g_a)
-      CALL scale_elements_by_eigenvalue_kernel(g_a, eigenvalues, eigenvalues, kernel)
-      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, eigenvectors, g_a, z_zero, work)
-      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, eigenvectors, z_zero, g_a)
-
-   END SUBROUTINE daleckii_krein
-
-! **************************************************************************************************
-!> \brief matrix_ij -> Γ_ij matrix_ij with Γ_ij from the eigenvalues a_i (rows) and b_j (columns):
-!>        kernel_sqrt: 1/(a_i^(1/2) + b_j^(1/2)),
-!>        kernel_inverse_sqrt: -1/(a_i^(1/2) b_j^(1/2) (a_i^(1/2) + b_j^(1/2))),
-!>        kernel_inverse_energy_gap: 1/(a_i - b_j).
-!> \param matrix ...
-!> \param eigenvalues_row a
-!> \param eigenvalues_col b
-!> \param kernel ...
-! **************************************************************************************************
-   SUBROUTINE scale_elements_by_eigenvalue_kernel(matrix, eigenvalues_row, eigenvalues_col, kernel)
-      TYPE(cp_cfm_type), INTENT(INOUT)                   :: matrix
-      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: eigenvalues_row, eigenvalues_col
-      INTEGER, INTENT(IN)                                :: kernel
-
-      INTEGER                                            :: icol, irow, ncol_local, nrow_local
-      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
-      REAL(KIND=dp)                                      :: a, b, factor
-
-      CALL cp_cfm_get_info(matrix, nrow_local=nrow_local, ncol_local=ncol_local, &
-                           row_indices=row_indices, col_indices=col_indices)
-      DO icol = 1, ncol_local
-         b = eigenvalues_col(col_indices(icol))
-         DO irow = 1, nrow_local
-            a = eigenvalues_row(row_indices(irow))
-            SELECT CASE (kernel)
-            CASE (kernel_sqrt)
-               factor = 1.0_dp/(SQRT(a) + SQRT(b))
-            CASE (kernel_inverse_sqrt)
-               factor = -1.0_dp/(SQRT(a)*SQRT(b)*(SQRT(a) + SQRT(b)))
-            CASE (kernel_inverse_energy_gap)
-               factor = 1.0_dp/(a - b)
-            CASE DEFAULT
-               CPABORT("Unknown kernel")
-            END SELECT
-            matrix%local_data(irow, icol) = factor*matrix%local_data(irow, icol)
+      ! [O^† Z O]_ij = [(O^† ε_+ O) (O^† p O) - h.c.]_ij/(l_i + l_j), in work2
+      CALL cp_cfm_transpose(l_vec, 'C', work)
+      CALL cp_cfm_column_scale(work, CMPLX(energies(n + 1:2*n), 0.0_dp, KIND=dp))
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work, l_vec, z_zero, work2)
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, work2, p, z_zero, work)
+      CALL cp_cfm_transpose(work, 'C', work2)
+      DO j = 1, ncol_local
+         DO i = 1, nrow_local
+            work2%local_data(i, j) = (work%local_data(i, j) - work2%local_data(i, j))/ &
+                                     (l(row_indices(i)) + l(col_indices(j)))
          END DO
       END DO
 
-   END SUBROUTINE scale_elements_by_eigenvalue_kernel
+      ! J_ab = 2 [O (O^† Z O) (A O)^† C_L-]_ab/(ε_+a - ε_-b)
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, l_vec, work2, z_zero, work)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, a_o, z_zero, work2)
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_two, work2, eigenvectors, z_zero, j_pos_neg)
+      DO j = 1, ncol_local
+         DO i = 1, nrow_local
+            j_pos_neg%local_data(i, j) = j_pos_neg%local_data(i, j)/ &
+                                         (energies(n + row_indices(i)) - energies(col_indices(j)))
+         END DO
+      END DO
+      CALL cp_cfm_release(a_o)
+
+      ! p = O (O^† p O) O^†, Q = C_+ p + C_- J^†, so that Ḡ^D = (C_+ Q^† + h.c.)/2
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, l_vec, p, z_zero, work)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, l_vec, z_zero, p)
+      CALL cp_cfm_release(l_vec)
+      NULLIFY (struct_2n_n)
+      CALL cp_fm_struct_create(struct_2n_n, template_fmstruct=struct_n, nrow_global=2*n)
+      CALL cp_cfm_create(q, struct_2n_n)
+      CALL cp_fm_struct_release(struct_2n_n)
+      CALL cp_cfm_gemm('N', 'N', 2*n, n, n, z_one, eigenvectors, p, z_zero, q, &
+                       a_first_col=n + 1, a_first_row=1)
+      CALL cp_cfm_gemm('N', 'C', 2*n, n, n, z_one, eigenvectors, j_pos_neg, z_one, q)
+      CALL cp_cfm_release(j_pos_neg)
+      CALL cp_cfm_release(p)
+
+      ! blocks LL (in Ḡ^V'), LS + SL and SS of Ḡ^D; the Hermitian part of LS + SL is taken at the
+      ! end
+      DO imatrix = 1, n_dirac_matrices - 1
+         CALL cp_cfm_create(adjoint_tvw(imatrix), struct_n)
+      END DO
+      CALL cp_cfm_create(adjoint_ls_sl, struct_n)
+      CALL cp_cfm_create(adjoint_ss, struct_n)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, eigenvectors, q, z_zero, adjoint_tvw(2), &
+                       a_first_col=n + 1, a_first_row=1)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, eigenvectors, q, z_zero, adjoint_ls_sl, &
+                       a_first_col=n + 1, a_first_row=1, b_first_col=1, b_first_row=n + 1)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, eigenvectors, q, z_one, adjoint_ls_sl, &
+                       a_first_col=n + 1, a_first_row=n + 1)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, eigenvectors, q, z_zero, adjoint_ss, &
+                       a_first_col=n + 1, a_first_row=n + 1, b_first_col=1, b_first_row=n + 1)
+      CALL cp_cfm_release(q)
+      CALL cp_cfm_hermitian_part(adjoint_ss, work)
+
+      ! with g = inverse_sqrt_kinetic and r = sqrt_kinetic,
+      ! H^D_LL = V', H^D_LS = c 2^(1/2) r(T'), H^D_SS = g(T') W' g(T')/2 - 2c^2 with
+      ! r(κ) = κ g(κ), t(κ) = r(κ)^2:
+      !   Ḡ^V' = Ḡ^D_LL - P',
+      !   Ḡ^W'_ij = g_i Ḡ^D_SS,ij g_j/2,
+      !   Ḡ^T' = sum of the derivatives with respect to
+      !      g(T'):  (W' g Ḡ^D_SS + h.c.)/2,
+      !      r(T'):  c 2^(1/2) (Ḡ^D_LS + Ḡ^D_SL),
+      !      t(T'):  -P',
+      !   each multiplied by the divided differences of its function of κ
+      ALLOCATE (sqrt_kinetic(n), sqrt_derivative(n))
+      sqrt_kinetic(:) = kinetic_eigenvalues*inverse_sqrt_kinetic
+      sqrt_derivative(:) = inverse_sqrt_kinetic + &
+                           kinetic_eigenvalues*inverse_sqrt_kinetic_derivative
+      CALL cp_cfm_scale_and_add(z_one, adjoint_tvw(2), -z_one, density)
+      DO j = 1, ncol_local
+         DO i = 1, nrow_local
+            adjoint_ss%local_data(i, j) = inverse_sqrt_kinetic(row_indices(i))* &
+                                          adjoint_ss%local_data(i, j)
+            adjoint_tvw(3)%local_data(i, j) = 0.5_dp*adjoint_ss%local_data(i, j)* &
+                                              inverse_sqrt_kinetic(col_indices(j))
+         END DO
+      END DO
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, w, adjoint_ss, z_zero, adjoint_tvw(1))
+      CALL cp_cfm_release(adjoint_ss)
+      CALL scale_by_divided_differences(adjoint_tvw(1), kinetic_eigenvalues, inverse_sqrt_kinetic, &
+                                        inverse_sqrt_kinetic_derivative)
+      CALL scale_by_divided_differences(adjoint_ls_sl, kinetic_eigenvalues, sqrt_kinetic, &
+                                        sqrt_derivative)
+      CALL cp_cfm_to_cfm(density, work2)
+      CALL scale_by_divided_differences(work2, kinetic_eigenvalues, sqrt_kinetic**2, &
+                                        2.0_dp*sqrt_kinetic*sqrt_derivative)
+      CALL cp_cfm_scale_and_add(z_one, adjoint_tvw(1), &
+                                CMPLX(SQRT(2.0_dp*c2), 0.0_dp, KIND=dp), adjoint_ls_sl)
+      CALL cp_cfm_scale_and_add(z_one, adjoint_tvw(1), -z_one, work2)
+      CALL cp_cfm_hermitian_part(adjoint_tvw(1), work)
+      CALL cp_cfm_hermitian_part(adjoint_tvw(2), work)
+
+      CALL cp_cfm_release(adjoint_ls_sl)
+      CALL cp_cfm_release(work)
+      CALL cp_cfm_release(work2)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE x2c_adjoint_kinetic_eigenbasis
+
+! **************************************************************************************************
+!> \brief Derivatives of E(k) = Re Tr[P(k) Δh(k)] with respect to the matrices of the primitive
+!>        Gaussians from those with respect to T', V', W' in the basis X of x2c_correction_at_k,
+!>
+!>          Ḡ^M_pq = Σ_ij X_pi Ḡ^M'_ij X*_qj   (M = T, V, W),
+!>          Ḡ^S = N^S X^† + U {[U^† G^X K^†] ∘ Γ} U^† + h.c.,
+!>          N^S = C P D Δh',   G^X = Σ_M M X Ḡ^M' + S N^S,
+!>
+!>        where X = U ρ(λ) K with the n x n eigenvectors U of S and the m x m eigenvectors K of
+!>        the kinetic energy; ρ(λ) is an n x m matrix with the values ρ_i > 0 of the last m
+!>        eigenvalues on its diagonal, and D = C^T S X. The first term of Ḡ^S is the change of S
+!>        in D, the second one that of ρ(S) with Γ_ij = (ρ_i - ρ_j)/(λ_i - λ_j). The m columns of
+!>        U^† G^X K^† belong to the combinations with ρ > 0 and are supplemented by n - m columns
+!>        of zeros. All n rows are needed: they couple to the combinations that are left out.
+!> \param s S_pq(k)
+!> \param tvw T_pq(k), V_pq(k), W_pq(k)
+!> \param contraction C_pμ
+!> \param density_times_d Σ_ν P_μν D_νi
+!> \param correction_m Δh'_ij
+!> \param s_vec U
+!> \param s_eig λ
+!> \param inverse_sqrt_overlap ρ(λ)
+!> \param inverse_sqrt_overlap_derivative ρ'(λ)
+!> \param kinetic_vectors K
+!> \param kinetic_eigenbasis X_pi
+!> \param adjoint_tvw Ḡ^T', Ḡ^V', Ḡ^W'
+!> \param adjoint Ḡ^S, Ḡ^T, Ḡ^V, Ḡ^W
+! **************************************************************************************************
+   SUBROUTINE x2c_adjoint_primitive_gaussians(s, tvw, contraction, density_times_d, correction_m, &
+                                              s_vec, s_eig, inverse_sqrt_overlap, &
+                                              inverse_sqrt_overlap_derivative, kinetic_vectors, &
+                                              kinetic_eigenbasis, adjoint_tvw, adjoint)
+      TYPE(cp_cfm_type), INTENT(IN)                      :: s
+      TYPE(cp_cfm_type), DIMENSION(n_dirac_matrices-1), &
+         INTENT(IN)                                      :: tvw
+      TYPE(cp_cfm_type), INTENT(IN)                      :: contraction, density_times_d, &
+                                                            correction_m, s_vec
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN) :: s_eig, inverse_sqrt_overlap, &
+         inverse_sqrt_overlap_derivative
+      TYPE(cp_cfm_type), INTENT(IN)                      :: kinetic_vectors, kinetic_eigenbasis
+      TYPE(cp_cfm_type), DIMENSION(n_dirac_matrices-1), &
+         INTENT(IN)                                      :: adjoint_tvw
+      TYPE(cp_cfm_type), DIMENSION(:), INTENT(INOUT)     :: adjoint
+
+      CHARACTER(LEN=*), PARAMETER :: routineN = 'x2c_adjoint_primitive_gaussians'
+
+      INTEGER                                            :: handle, imatrix, m, n, nao
+      TYPE(cp_cfm_type)                                  :: g_rho, g_x, n_s, work, work_nm
+
+      CALL timeset(routineN, handle)
+
+      CALL cp_cfm_get_info(kinetic_eigenbasis, nrow_global=n, ncol_global=m)
+      CALL cp_cfm_get_info(density_times_d, nrow_global=nao)
+      CALL cp_cfm_create(g_x, kinetic_eigenbasis%matrix_struct)
+      CALL cp_cfm_create(n_s, kinetic_eigenbasis%matrix_struct)
+      CALL cp_cfm_create(work_nm, kinetic_eigenbasis%matrix_struct)
+
+      ! N^S = C (P D) Δh'
+      CALL cp_cfm_gemm('N', 'N', n, m, nao, z_one, contraction, density_times_d, z_zero, work_nm)
+      CALL cp_cfm_gemm('N', 'N', n, m, m, z_one, work_nm, correction_m, z_zero, n_s)
+
+      ! Ḡ^M = X Ḡ^M' X^†, G^X = S N^S + Σ_M M X Ḡ^M'
+      CALL cp_cfm_gemm('N', 'N', n, m, n, z_one, s, n_s, z_zero, g_x)
+      DO imatrix = 1, n_dirac_matrices - 1
+         CALL cp_cfm_gemm('N', 'N', n, m, m, z_one, kinetic_eigenbasis, adjoint_tvw(imatrix), &
+                          z_zero, work_nm)
+         CALL cp_cfm_gemm('N', 'C', n, n, m, z_one, work_nm, kinetic_eigenbasis, z_zero, &
+                          adjoint(imatrix + 1))
+         CALL cp_cfm_gemm('N', 'N', n, m, n, z_one, tvw(imatrix), work_nm, z_one, g_x)
+      END DO
+
+      ! 2 U^† G^X K^† in the columns n-m+1..n, the combinations with ρ > 0; the factor of two
+      ! and the Hermitian part at the end are the "+ h.c."
+      CALL cp_cfm_create(g_rho, s%matrix_struct, set_zero=.TRUE.)
+      CALL cp_cfm_create(work, s%matrix_struct)
+      CALL cp_cfm_gemm('N', 'C', n, m, m, z_one, g_x, kinetic_vectors, z_zero, work_nm)
+      CALL cp_cfm_gemm('C', 'N', n, m, n, z_two, s_vec, work_nm, z_zero, g_rho, &
+                       c_first_col=n - m + 1, c_first_row=1)
+      CALL scale_by_divided_differences(g_rho, s_eig, inverse_sqrt_overlap, &
+                                        inverse_sqrt_overlap_derivative)
+      CALL cp_cfm_gemm('N', 'N', n, n, n, z_one, s_vec, g_rho, z_zero, work)
+      CALL cp_cfm_gemm('N', 'C', n, n, n, z_one, work, s_vec, z_zero, adjoint(1))
+      CALL cp_cfm_gemm('N', 'C', n, n, m, z_two, n_s, kinetic_eigenbasis, z_one, adjoint(1))
+      CALL cp_cfm_hermitian_part(adjoint(1), work)
+
+      CALL cp_cfm_release(g_rho)
+      CALL cp_cfm_release(g_x)
+      CALL cp_cfm_release(n_s)
+      CALL cp_cfm_release(work)
+      CALL cp_cfm_release(work_nm)
+
+      CALL timestop(handle)
+
+   END SUBROUTINE x2c_adjoint_primitive_gaussians
+
+! **************************************************************************************************
+!> \brief matrix_ij -> Γ_ij matrix_ij, Γ_ij = [f(a_i) - f(a_j)]/(a_i - a_j): derivative of a
+!>        function f(A) of a Hermitian matrix A in reverse mode, in the basis of the eigenvectors
+!>        of A (Daleckii and Krein)
+!> \param matrix derivative with respect to f(A) on entry, with respect to A on return
+!> \param eigenvalues a_i
+!> \param f f(a_i)
+!> \param f_derivative f'(a_i), used for (nearly) equal eigenvalues
+! **************************************************************************************************
+   SUBROUTINE scale_by_divided_differences(matrix, eigenvalues, f, f_derivative)
+      TYPE(cp_cfm_type), INTENT(INOUT)                   :: matrix
+      REAL(KIND=dp), DIMENSION(:), INTENT(IN)            :: eigenvalues, f, f_derivative
+
+      INTEGER                                            :: col, i, j, ncol_local, nrow_local, row
+      INTEGER, DIMENSION(:), POINTER                     :: col_indices, row_indices
+      REAL(KIND=dp)                                      :: difference, divided_difference, scale
+
+      CALL cp_cfm_get_info(matrix, nrow_local=nrow_local, ncol_local=ncol_local, &
+                           row_indices=row_indices, col_indices=col_indices)
+      DO j = 1, ncol_local
+         col = col_indices(j)
+         DO i = 1, nrow_local
+            row = row_indices(i)
+            difference = eigenvalues(row) - eigenvalues(col)
+            scale = MAX(ABS(eigenvalues(row)), ABS(eigenvalues(col)))
+            IF (ABS(difference) <= equal_eigenvalues_difference*scale) THEN
+               divided_difference = 0.5_dp*(f_derivative(row) + f_derivative(col))
+            ELSE
+               divided_difference = (f(row) - f(col))/difference
+            END IF
+            matrix%local_data(i, j) = divided_difference*matrix%local_data(i, j)
+         END DO
+      END DO
+
+   END SUBROUTINE scale_by_divided_differences
 
 ! **************************************************************************************************
 !> \brief M_μν(R) += Σ_pq C_pμ M̃_pq(R) C_qν for every block of a matrix M̃_pq(R) of the primitive
