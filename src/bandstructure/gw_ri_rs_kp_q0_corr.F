@@ -133,7 +133,7 @@ MODULE gw_ri_rs_kp_q0_corr
    ! A wave vector q with |q| below eps_q_gamma (bohr⁻¹) is the Γ point.
    REAL(KIND=dp), PARAMETER :: eps_q_gamma = 1.0E-8_dp
    ! A metal gets the Gaussian model 4π/k² exp(-αq²) of its regular head 4π/(qᵀEq + k²) when
-   ! q_iᵀ|E|q_i is at most this fraction of k² for the steps q_i = b_i/N_i of the q mesh
+   ! q_iᵀEq_i is at most this fraction of k² for the steps q_i = b_i/N_i of the q mesh
    REAL(KIND=dp), PARAMETER :: metallic_head_flatness = 0.5_dp
    ! The self-energy of the free carriers is computed separately when their Drude term 4πD/ω² in the
    ! dielectric tensor exceeds this value at the lowest frequency ω > 0
@@ -1466,9 +1466,8 @@ CONTAINS
       REAL(KIND=dp) :: alpha, bmat(3, 3), cell_image_weight, dy, dy_bare, eigenvalues(3), gauss, &
          head, measure, mesh_step(3), mesh_weight, p(3), p_max, q(3), r(3), rho, &
          tensor_inverse(3, 3), wing(3), y, y_bare
-      REAL(KIND=dp), ALLOCATABLE                         :: cell_images(:, :), determinant(:), &
-                                                            g_vectors(:, :), screened_exponent(:), &
-                                                            tensor_eigenvectors(:, :)
+      REAL(KIND=dp), ALLOCATABLE :: cell_images(:, :), determinant(:), g_vectors(:, :), &
+         model_tensor(:, :, :), screened_exponent(:), tensor_eigenvectors(:, :)
 
       CALL timeset(routineN, handle)
 
@@ -1482,11 +1481,16 @@ CONTAINS
       alpha = gaussian_exponent_of_gamma_model(bs_env, bs_env%nkp_grid_chi_eps_W_orig, bmat, n_dim)
       ! 3D: exponent a = α/λ_max(E) of the screened Gaussian, which reaches exp(-36) at
       ! |q| = 6/√(a λ_min(E)); 2D: α. With free carriers the head 4π/(qᵀEq + k²) is regular; where
-      ! it is flat over a step q_i of the q mesh, q_iᵀ|E|q_i ≤ metallic_head_flatness k², the
-      ! correction only has to add its value 4π/k² at q = 0, and E, which then hardly matters and
-      ! need not be positive definite, is left out: the metallic model 4π/k² exp(-αq²)
+      ! it is flat over a step q_i of the q mesh, q_iᵀEq_i ≤ metallic_head_flatness k², the
+      ! correction only has to add its value 4π/k² at q = 0, and E, which then hardly matters, is left
+      ! out: the metallic model 4π/k² exp(-αq²).
+      ! With free carriers, E(ω = 0) is incomplete: the intraband term of order q²,
+      ! 4π s/V Σ_k Σ_n f''' v vᵀ/12 with f''' = ∂³f/∂ε³, which can be as large as E, is left out, see
+      ! fermi_window_head_on_adaptive_k_mesh. Approximation: an eigenvalue of E below 1, also a negative
+      ! one, is replaced by 1, the Thomas-Fermi screening q² + k² of free carriers alone
       ALLOCATE (screened_exponent(n_frequency), determinant(n_frequency), tensor_eigenvectors(3, 3), &
                 metallic(n_frequency))
+      ALLOCATE (model_tensor, SOURCE=response_tensor)
       screened_exponent(:) = alpha
       metallic(:) = .FALSE.
       p_max = SQRT(gaussian_cutoff/alpha)
@@ -1494,12 +1498,20 @@ CONTAINS
          DO i_frequency = 1, n_frequency
             tensor_eigenvectors(:, :) = response_tensor(:, :, i_frequency)
             CALL diamat_all(tensor_eigenvectors, eigenvalues)
-            ! q_iᵀ|E|q_i = Σ_j |λ_j| (v_j·q_i)² with the eigenvectors v_j of E
+            IF (free_carrier_screening(i_frequency) > 0.0_dp .AND. eigenvalues(1) < 1.0_dp) THEN
+               eigenvalues(:) = MAX(eigenvalues, 1.0_dp)
+               ! E = Σ_j λ_j v_j v_jᵀ
+               DO i_dir = 1, 3
+                  model_tensor(i_dir, :, i_frequency) = MATMUL(tensor_eigenvectors, eigenvalues* &
+                                                               tensor_eigenvectors(i_dir, :))
+               END DO
+            END IF
             metallic(i_frequency) = free_carrier_screening(i_frequency) > 0.0_dp
             DO i_dir = 1, 3
+               ! q_iᵀEq_i = Σ_j λ_j (v_j·q_i)²
                mesh_step(:) = MATMUL(TRANSPOSE(tensor_eigenvectors), bmat(:, i_dir))/ &
                               REAL(bs_env%nkp_grid_chi_eps_W_orig(i_dir), dp)
-               metallic(i_frequency) = metallic(i_frequency) .AND. SUM(ABS(eigenvalues)*mesh_step**2) <= &
+               metallic(i_frequency) = metallic(i_frequency) .AND. SUM(eigenvalues*mesh_step**2) <= &
                   metallic_head_flatness*free_carrier_screening(i_frequency)
             END DO
             IF (.NOT. metallic(i_frequency)) THEN
@@ -1507,7 +1519,7 @@ CONTAINS
                   CPABORT("Γ-point dielectric tensor is not positive definite")
                END IF
                screened_exponent(i_frequency) = alpha/eigenvalues(3)
-               determinant(i_frequency) = det_3x3(response_tensor(:, :, i_frequency))
+               determinant(i_frequency) = det_3x3(model_tensor(:, :, i_frequency))
                p_max = MAX(p_max, SQRT(gaussian_cutoff/ &
                                        (screened_exponent(i_frequency)*eigenvalues(1))))
             END IF
@@ -1552,7 +1564,7 @@ CONTAINS
                         bloch_phase*measure*0.5_dp*gaussi*gauss/(alpha*free_carrier_screening(i_frequency))*r
                      CYCLE
                   END IF
-                  tensor_inverse(:, :) = inv_3x3(response_tensor(:, :, i_frequency))
+                  tensor_inverse(:, :) = inv_3x3(model_tensor(:, :, i_frequency))
                   rho = SQRT(DOT_PRODUCT(r, MATMUL(tensor_inverse, r)))
                   CALL gaussian_damped_coulomb_integral(rho, screened_exponent(i_frequency), &
                                                         SQRT(free_carrier_screening(i_frequency)), &
@@ -1594,7 +1606,7 @@ CONTAINS
             IF (NORM2(p) > p_max .OR. (is_slab .AND. NORM2(p) < eps_q_gamma)) CYCLE
             DO i_frequency = 1, n_frequency
                CALL gaussian_damped_head_and_wing(p, is_slab, metallic(i_frequency), &
-                                                  response_tensor(:, :, i_frequency), &
+                                                  model_tensor(:, :, i_frequency), &
                                                   free_carrier_screening(i_frequency), &
                                                   screened_exponent(i_frequency), alpha, head, wing)
                mesh_values(1, i_frequency, iq) = mesh_values(1, i_frequency, iq) + head
@@ -1626,7 +1638,7 @@ CONTAINS
       ALLOCATE (model%head_cell_tau(n_cells, n_frequency))
       model%head_cell_tau(:, :) = MATMUL(head_frequency, &
                                          TRANSPOSE(bs_env%time_frequency_grid%cosine_frequency_to_time))
-      DEALLOCATE (cells, determinant, screened_exponent, g_vectors, head_frequency, mesh_cells, &
+      DEALLOCATE (cells, determinant, screened_exponent, g_vectors, head_frequency, model_tensor, mesh_cells, &
                   mesh_values, metallic, shell_average, tensor_eigenvectors)
 
       CALL timestop(handle)
@@ -3510,12 +3522,12 @@ CONTAINS
                                                             window_too_narrow
       LOGICAL, ALLOCATABLE                               :: cube_active(:), grown_active(:), split(:)
       REAL(KIND=dp) :: b_cart(3, 3), band_margin, band_reach, e_window, electron_count, &
-         fermi_carriers, fermi_drude(3, 3), grid_shift(3), gw_mesh_electrons, h_inv(3, 3), &
-         half_diagonal, kT, plasma_frequency, previous_carriers, previous_drude(3, 3), &
-         previous_mu, unresolved_weight
+         energy_margin, fermi_carriers, fermi_drude(3, 3), grid_shift(3), gw_mesh_electrons, &
+         h_inv(3, 3), half_diagonal, kT, mu_max, mu_min, plasma_frequency, previous_carriers, &
+         previous_drude(3, 3), previous_mu, unresolved_weight
       REAL(KIND=dp), ALLOCATABLE :: cell_occupation(:, :, :), cube_weight(:), cube_x(:, :), &
-         eps(:, :, :), grown_x(:, :), mu(:), mu_scf(:), previous_occupation(:, :, :), &
-         vel(:, :, :, :), vnorm(:, :, :)
+         eps(:, :, :), grown_x(:, :), max_energy_below_window(:), min_energy_above_window(:), &
+         mu(:), mu_scf(:), previous_occupation(:, :, :), vel(:, :, :, :), vnorm(:, :, :)
 
 ! cubes_per_cell: the level-0 cubes per point of the mesh of G in Σ and direction are a multiple of this
 ! even number, so these k points, which include the GW k points, lie on cube corners; a cube centred
@@ -3537,12 +3549,13 @@ CONTAINS
       kT = bs_env%temperature
       e_window = MAX(window_per_kT*kT, min_window_ev/evolt)
       ! bands that may pair with a band within the window are at most 2 E_w + 10 k_BT from μ on the
-      ! adaptive mesh; on the GW k mesh they are taken up to 1 eV further away
+      ! adaptive mesh; on the GW k mesh they are first taken up to 1 eV further away
       band_reach = 2.0_dp*e_window + occupation_reach*kT
 
-      ALLOCATE (mu(n_spin), mu_scf(n_spin))
+      ALLOCATE (min_energy_above_window(n_spin), max_energy_below_window(n_spin), mu(n_spin), mu_scf(n_spin))
       electron_count = REAL(SUM(bs_env%n_electron(1:n_spin)), dp)/bs_env%spin_degeneracy
       mu_scf(:) = bs_env%e_fermi(1:n_spin)
+      mu(:) = mu_scf
       band_margin = band_margin_ev/evolt
 
       ! level 0: midpoints of the cubes of a uniform mesh, b_i in the columns of b_cart; the mesh is a
@@ -3566,24 +3579,30 @@ CONTAINS
       END DO
 
       ! bands n_lo, ..., n_hi come within band_reach + band_margin of μ on the GW k mesh; the bands
-      ! below are occupied. When a band outside comes within band_reach of μ on the adaptive k mesh,
-      ! band_margin is doubled and the adaptive k mesh is built again.
+      ! below are occupied. μ of the SCF can be wrong by 1 eV on a coarse k mesh. When a band outside
+      ! comes within band_reach of μ of the adaptive k mesh, the bands around this μ are added to the
+      ! window, band_margin is doubled and the adaptive k mesh is built again.
+      n_lo = bs_env%n_mo_retained + 1
+      n_hi = 0
       window: DO
-         n_lo = bs_env%n_mo_retained + 1
-         n_hi = 0
          DO i_spin = 1, n_spin
             DO n = bs_env%n_frozen_core_bands + 1, bs_env%n_mo_retained
                IF (MAXVAL(eigenvalues(n, 1:kpoints%nkp, i_spin)) > &
-                   mu_scf(i_spin) - band_reach - band_margin .AND. &
+                   mu(i_spin) - band_reach - band_margin .AND. &
                    MINVAL(eigenvalues(n, 1:kpoints%nkp, i_spin)) < &
-                   mu_scf(i_spin) + band_reach + band_margin) THEN
+                   mu(i_spin) + band_reach + band_margin) THEN
                   n_lo = MIN(n_lo, n)
                   n_hi = MAX(n_hi, n)
                END IF
             END DO
          END DO
          CPASSERT(n_lo <= n_hi)
-         mu(:) = mu_scf
+         max_energy_below_window(:) = -HUGE(1.0_dp)
+         min_energy_above_window(:) = HUGE(1.0_dp)
+         IF (n_lo > bs_env%n_frozen_core_bands + 1) max_energy_below_window(:) = &
+            MAXVAL(eigenvalues(n_lo - 1, 1:kpoints%nkp, 1:n_spin), 1)
+         IF (n_hi < bs_env%n_mo_retained) min_energy_above_window(:) = &
+            MINVAL(eigenvalues(n_hi + 1, 1:kpoints%nkp, 1:n_spin), 1)
 
          CALL half_of_level0_cubes(grid, grid_shift, mesh, cube_x, level0_neighbour)
          n_level0 = SIZE(cube_x, 2)
@@ -3593,8 +3612,8 @@ CONTAINS
          cube_parent(:) = 0
          cube_active(:) = .TRUE.
          CALL band_energies_and_velocities_at_k_points(bs_env, s_cols, h_cols, d_cols, index_to_cell, &
-                                                       cell_cartesian, n_ao, cube_x, n_lo, n_hi, mu_scf, &
-                                                       band_reach, eps, vel, vnorm, window_too_narrow)
+                                                       cell_cartesian, n_ao, cube_x, n_lo, n_hi, eps, vel, &
+                                                       vnorm, max_energy_below_window, min_energy_above_window)
          IF (bs_env%unit_nr > 0) THEN
             WRITE (bs_env%unit_nr, '(T2,A,T68,I3,A,I3,A,I3)') &
                'Γ-point correction: k mesh of the Fermi window, level 0:', mesh(1), ' x', mesh(2), &
@@ -3611,7 +3630,6 @@ CONTAINS
          steady = .FALSE.
          previous_level = 0
          DO
-            IF (window_too_narrow) EXIT
             IF (ALLOCATED(cube_weight)) DEALLOCATE (cube_k, cube_weight)
             ALLOCATE (cube_k(n_cubes), cube_weight(n_cubes))
             cube_k(:) = k_points_with_cells_around(kpoints, cube_x)
@@ -3620,16 +3638,27 @@ CONTAINS
             ! number per cube never decreases, so the loop ends.
             IF (ALLOCATED(cube_edge)) DEALLOCATE (cube_edge)
             ALLOCATE (cube_edge(n_cubes), SOURCE=min_sub_cubes_per_edge)
+            ! μ lies between the bands outside the window. If there are none, it is at most energy_margin away
+            ! from the energies at the cube centres: further away, all bands of the window are empty or full,
+            ! also where they are extrapolated to the sub-cubes
+            energy_margin = band_reach + half_diagonal*MAXVAL(NORM2(vel, 1))
+            mu_min = MAXVAL(max_energy_below_window)
+            IF (n_lo == bs_env%n_frozen_core_bands + 1) mu_min = MINVAL(eps) - energy_margin
+            mu_max = MINVAL(min_energy_above_window)
+            IF (n_hi == bs_env%n_mo_retained) mu_max = MAXVAL(eps) + energy_margin
             DO
                previous_mu = mu(1)
                cube_edge(:) = MAX(cube_edge, sub_cubes_per_edge(cube_level, cube_active, eps, vel, vnorm, &
                                                                 half_diagonal, kT, occupation_reach, mu))
                CALL chemical_potential_and_fermi_surface_integrals( &
                   bs_env%para_env, cube_active, cube_level, cube_edge, cube_weight, cube_k, eps, vel, mesh, b_cart, &
-                  n_lo - 1, bs_env%ri_rs_kp%index_of_minus_q(1:kpoints%nkp), kT, electron_count, e_window, &
+                  n_lo - 1, bs_env%ri_rs_kp%index_of_minus_q(1:kpoints%nkp), kT, electron_count, mu_min, mu_max, &
                   mu, cell_occupation, fermi_carriers, fermi_drude)
                IF (ABS(mu(1) - previous_mu) <= kT) EXIT
             END DO
+            window_too_narrow = ANY(max_energy_below_window > mu - band_reach) .OR. &
+                                ANY(min_energy_above_window < mu + band_reach)
+            IF (window_too_narrow) EXIT
             IF (MAXVAL(cube_level) > previous_level) THEN
                steady = ABS(fermi_carriers - previous_carriers) <= integral_tolerance*fermi_carriers .AND. &
                         MAXVAL(ABS(cell_occupation - previous_occupation)) <= max_occupation_change .AND. &
@@ -3681,9 +3710,8 @@ CONTAINS
             CALL MOVE_ALLOC(grown_active, cube_active)
             n_cubes = n_cubes + n_new
             CALL band_energies_and_velocities_at_k_points(bs_env, s_cols, h_cols, d_cols, index_to_cell, &
-                                                          cell_cartesian, n_ao, cube_x, n_lo, n_hi, mu_scf, &
-                                                          band_reach, eps, vel, vnorm, window_too_narrow)
-            IF (window_too_narrow) EXIT
+                                                          cell_cartesian, n_ao, cube_x, n_lo, n_hi, eps, vel, &
+                                                          vnorm, max_energy_below_window, min_energy_above_window)
             IF (bs_env%unit_nr > 0) THEN
                WRITE (bs_env%unit_nr, '(T2,A,I3,T71,I10)') &
                   'Γ-point correction: Fermi-window k points up to level', MAXVAL(cube_level), &
@@ -3753,7 +3781,7 @@ CONTAINS
       chemical_potential(:) = mu
       IF (ALLOCATED(cell_occupation)) DEALLOCATE (cell_occupation)
       DEALLOCATE (eps, cube_active, cube_edge, cube_k, cube_level, cube_parent, cube_weight, cube_x, &
-                  level0_neighbour, mu, mu_scf, split, vel, vnorm)
+                  min_energy_above_window, max_energy_below_window, level0_neighbour, mu, mu_scf, split, vel, vnorm)
 
       CALL timestop(handle)
 
@@ -4573,17 +4601,16 @@ CONTAINS
 !> \param xk k points in reduced coordinates
 !> \param n_lo ...
 !> \param n_hi ...
-!> \param mu ...
-!> \param band_reach the bands below n_lo and above n_hi must be further from μ
 !> \param eps on entry not allocated or ε_n at the first k points of the list, on exit at all k points
 !> \param vel the same for v_n
 !> \param vnorm the same for |U_n|
-!> \param window_too_narrow a band below n_lo that is no frozen core band or a band above n_hi comes
-!>        within band_reach of μ
+!> \param max_energy_below highest energy of band n_lo - 1 of each spin, updated with the new k points; not
+!>        updated if it is a frozen core band
+!> \param min_energy_above lowest energy of band n_hi + 1 of each spin, updated with the new k points
 ! **************************************************************************************************
    SUBROUTINE band_energies_and_velocities_at_k_points(bs_env, s_cols, h_cols, d_cols, index_to_cell, &
-                                                       cell_cartesian, n_ao, xk, n_lo, n_hi, mu, &
-                                                       band_reach, eps, vel, vnorm, window_too_narrow)
+                                                       cell_cartesian, n_ao, xk, n_lo, n_hi, eps, vel, &
+                                                       vnorm, max_energy_below, min_energy_above)
       TYPE(post_scf_bandstructure_type), POINTER         :: bs_env
       REAL(KIND=dp), INTENT(IN)                          :: s_cols(:, :, :, :), h_cols(:, :, :, :), &
                                                             d_cols(:, :, :, :)
@@ -4592,10 +4619,9 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: n_ao
       REAL(KIND=dp), INTENT(IN)                          :: xk(:, :)
       INTEGER, INTENT(IN)                                :: n_lo, n_hi
-      REAL(KIND=dp), INTENT(IN)                          :: mu(:), band_reach
       REAL(KIND=dp), ALLOCATABLE, INTENT(INOUT)          :: eps(:, :, :), vel(:, :, :, :), &
                                                             vnorm(:, :, :)
-      LOGICAL, INTENT(OUT)                               :: window_too_narrow
+      REAL(KIND=dp), INTENT(INOUT)                       :: max_energy_below(:), min_energy_above(:)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'band_energies_and_velocities_at_k_points'
 
@@ -4603,7 +4629,7 @@ CONTAINS
                                                             operators_k(:, :, :, :), u(:, :, :)
       INTEGER                                            :: first, first_of_rank, handle, i_local, &
                                                             i_point, i_spin, m, n, n_b, n_batch, &
-                                                            n_close, n_known, n_of_rank, n_points
+                                                            n_known, n_of_rank, n_points
       INTEGER, ALLOCATABLE                               :: n_mo(:)
       REAL(KIND=dp), ALLOCATABLE                         :: all_eps(:, :, :), all_vel(:, :, :, :), &
                                                             all_vnorm(:, :, :), &
@@ -4618,7 +4644,6 @@ CONTAINS
       ALLOCATE (all_eps(n_b, bs_env%n_spin, n_points), all_vel(3, n_b, bs_env%n_spin, n_points), &
                 all_vnorm(n_b, bs_env%n_spin, n_points), SOURCE=0.0_dp)
       ALLOCATE (u(3, n_b, n_b))
-      n_close = 0
       DO first = n_known + 1, n_points, k_points_per_batch(bs_env, n_ao)
          n_batch = MIN(k_points_per_batch(bs_env, n_ao), n_points - first + 1)
          CALL eigenvectors_and_k_derivatives_of_batch(bs_env, s_cols, h_cols, d_cols, index_to_cell, &
@@ -4631,10 +4656,10 @@ CONTAINS
             DO i_spin = 1, bs_env%n_spin
                ! bands outside the window; the frozen core bands never belong to it
                IF (n_hi < n_mo(i_local)) THEN
-                  IF (eigenvalues(n_hi + 1, i_spin, i_local) < mu(i_spin) + band_reach) n_close = n_close + 1
+                  min_energy_above(i_spin) = MIN(min_energy_above(i_spin), eigenvalues(n_hi + 1, i_spin, i_local))
                END IF
                IF (n_lo > bs_env%n_frozen_core_bands + 1) THEN
-                  IF (eigenvalues(n_lo - 1, i_spin, i_local) > mu(i_spin) - band_reach) n_close = n_close + 1
+                  max_energy_below(i_spin) = MAX(max_energy_below(i_spin), eigenvalues(n_lo - 1, i_spin, i_local))
                END IF
                ASSOCIATE (energies => eigenvalues(n_lo:n_hi, i_spin, i_local))
                   all_eps(:, i_spin, i_point) = energies
@@ -4664,8 +4689,8 @@ CONTAINS
       CALL MOVE_ALLOC(all_eps, eps)
       CALL MOVE_ALLOC(all_vel, vel)
       CALL MOVE_ALLOC(all_vnorm, vnorm)
-      CALL bs_env%para_env%sum(n_close)
-      window_too_narrow = n_close > 0
+      CALL bs_env%para_env%max(max_energy_below)
+      CALL bs_env%para_env%min(min_energy_above)
       DEALLOCATE (coeff, eigenvalues, n_mo, operators_k, u)
 
       CALL timestop(handle)
@@ -4826,8 +4851,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Chemical potential μ, one for both spins as in the SCF, with the electron count on the
-!>        adaptive k mesh of the Fermi window, by Newton steps kept inside a bisection bracket of ± E_w
-!>        around the previous μ; the bands below the window are occupied. The occupations are averaged over
+!>        adaptive k mesh of the Fermi window, by Newton steps kept inside a bisection bracket;
+!>        the bands below the window are occupied. The occupations are averaged over
 !>        the sub-cubes of each cube with the energies extrapolated linearly with the band velocities.
 !>        The cubes are distributed over the MPI ranks; Smearkp of smearing_utils needs all k points
 !>        and bands on every rank, which does not fit up to 2e6 k points with 64 sub-cubes each.
@@ -4848,7 +4873,9 @@ CONTAINS
 !> \param index_of_minus_k GW k point -k
 !> \param kT ...
 !> \param electron_count number of electrons divided by the spin degeneracy
-!> \param bracket ...
+!> \param mu_min lower end of the bracket; where a band below the window reaches, the electron count is
+!>        wrong: a μ that ends there is not the solution, and the caller needs a wider window
+!> \param mu_max upper end of the bracket, the same for the bands above the window
 !> \param mu μ, the same for each spin
 !> \param cell_occupation <f_nk'> over the cell of each GW k point, indexed (band of the window, k, spin)
 !> \param carriers Σ_k Σ_n (-∂f_nk/∂ε), summed over the spins
@@ -4857,7 +4884,7 @@ CONTAINS
    SUBROUTINE chemical_potential_and_fermi_surface_integrals( &
       para_env, cube_active, cube_level, cube_edge, cube_weight, cube_k, eps, vel, mesh, b_cart, n_below, &
       index_of_minus_k, kT, &
-      electron_count, bracket, mu, cell_occupation, carriers, drude)
+      electron_count, mu_min, mu_max, mu, cell_occupation, carriers, drude)
       TYPE(mp_para_env_type), POINTER                    :: para_env
       LOGICAL, INTENT(IN)                                :: cube_active(:)
       INTEGER, INTENT(IN)                                :: cube_level(:), cube_edge(:)
@@ -4867,15 +4894,14 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: mesh(3)
       REAL(KIND=dp), INTENT(IN)                          :: b_cart(3, 3)
       INTEGER, INTENT(IN)                                :: n_below, index_of_minus_k(:)
-      REAL(KIND=dp), INTENT(IN)                          :: kT, electron_count, bracket
+      REAL(KIND=dp), INTENT(IN)                          :: kT, electron_count, mu_min, mu_max
       REAL(KIND=dp), INTENT(INOUT)                       :: mu(:)
       REAL(KIND=dp), ALLOCATABLE, INTENT(OUT)            :: cell_occupation(:, :, :)
       REAL(KIND=dp), INTENT(OUT)                         :: carriers, drude(3, 3)
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'chemical_potential_and_fermi_surface_integrals'
       INTEGER, PARAMETER                                 :: max_iterations = 100
-      REAL(KIND=dp), PARAMETER :: electron_tolerance = 1.0E-11_dp, largest_shift = 0.99_dp, &
-         mu_tolerance = 1.0E-8_dp
+      REAL(KIND=dp), PARAMETER :: electron_tolerance = 1.0E-11_dp, mu_tolerance = 1.0E-8_dp
 
       INTEGER                                            :: a, b, handle, i_cube, i_mine, i_spin, &
                                                             iter, n, n_mine
@@ -4888,7 +4914,6 @@ CONTAINS
 
 ! μ is converged when its step is below mu_tolerance k_BT or the number of electrons is right within
 ! the fraction electron_tolerance, the accuracy of the sums over the cubes
-! largest_shift: μ further than this fraction of the bracket from the previous μ is an error
 
       CALL timeset(routineN, handle)
 
@@ -4896,9 +4921,9 @@ CONTAINS
       ALLOCATE (my_cubes(n_mine))
       my_cubes(:) = PACK([(i_cube, i_cube=para_env%mepos + 1, SIZE(cube_active), para_env%num_pe)], &
                          cube_active(para_env%mepos + 1::para_env%num_pe))
-      mu_low = mu(1) - bracket
-      mu_high = mu(1) + bracket
-      mu_new = mu(1)
+      mu_low = mu_min
+      mu_high = mu_max
+      mu_new = MIN(MAX(mu(1), mu_low), mu_high)
       DO iter = 1, max_iterations
          ! electron count and its derivative with respect to μ
          counts(:) = 0.0_dp
@@ -4939,9 +4964,6 @@ CONTAINS
       END DO
       IF (.NOT. converged) THEN
          CPABORT("μ of the Fermi-window k mesh did not converge.")
-      END IF
-      IF (ABS(mu_new - mu(1)) > largest_shift*bracket) THEN
-         CPABORT("μ of the Fermi-window k mesh is far from the μ of the SCF.")
       END IF
       mu(:) = mu_new
 
