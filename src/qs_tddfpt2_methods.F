@@ -709,7 +709,8 @@ CONTAINS
          END IF
          DO i_hf = 1, SIZE(x_data, 1)
             IF (ALLOCATED(x_data(i_hf, 1)%ri_rs_hfx_gamma%steep%steep_aos)) THEN
-               CPABORT("TDDFPT with RI_RS is not implemented for exponents above SEPARATE_CORE_VALENCE_BASIS")
+               CALL cp_abort(__LOCATION__, "TDDFPT with RI_RS is not implemented for exponents above "// &
+                             "SEPARATE_CORE_VALENCE_BASIS")
             END IF
          END DO
       END SELECT

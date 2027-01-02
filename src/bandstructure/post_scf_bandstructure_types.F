@@ -382,11 +382,13 @@ MODULE post_scf_bandstructure_types
       ! part h_μ = ϕ_μ - v_μ.
       ! basis_set_AO_valence holds the v_μ
       ! (RI-RS grid, χ, W, Σᶜ and the RI-RS part of Σˣ and E^EXX), basis_set_AO_steep the h_μ (exchange
-      ! terms on atom-centred grids); valence_aos(i) and steep_aos(i) are the indices μ in
+      ! terms on atom-centred grids), basis_set_AO_mean v_μ + ½ h_μ (products h_μ h_ν of two atoms);
+      ! valence_aos(i) and steep_aos(i) are the indices μ in
       ! basis_set_AO of the i-th diffuse and steep part
       TYPE(gto_basis_set_p_type), &
          DIMENSION(:), ALLOCATABLE                 :: basis_set_AO_valence, &
-                                                      basis_set_AO_steep
+                                                      basis_set_AO_steep, &
+                                                      basis_set_AO_mean
       INTEGER, DIMENSION(:), ALLOCATABLE           :: valence_aos, &
                                                       steep_aos
       TYPE(neighbor_list_3c_type)                  :: nl_3c = neighbor_list_3c_type()
@@ -642,6 +644,12 @@ CONTAINS
             CALL deallocate_gto_basis_set(bs_env%basis_set_AO_steep(ikind)%gto_basis_set)
          END DO
          DEALLOCATE (bs_env%basis_set_AO_steep)
+      END IF
+      IF (ALLOCATED(bs_env%basis_set_AO_mean)) THEN
+         DO ikind = 1, SIZE(bs_env%basis_set_AO_mean)
+            CALL deallocate_gto_basis_set(bs_env%basis_set_AO_mean(ikind)%gto_basis_set)
+         END DO
+         DEALLOCATE (bs_env%basis_set_AO_mean)
       END IF
       IF (ALLOCATED(bs_env%basis_set_RI)) DEALLOCATE (bs_env%basis_set_RI)
 

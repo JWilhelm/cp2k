@@ -1111,8 +1111,7 @@ CONTAINS
       IF (dft_control%do_admm) THEN
          DO ispin = 1, nspins
             DO img = 1, nimages
-               CALL dbcsr_add(matrix_ks_aux_fit_hfx_kp(ispin, img)%matrix, matrix_ks_aux_fit_kp(ispin, img)%matrix, &
-                              0.0_dp, 1.0_dp)
+               CALL dbcsr_copy(matrix_ks_aux_fit_hfx_kp(ispin, img)%matrix, matrix_ks_aux_fit_kp(ispin, img)%matrix)
             END DO
          END DO
       END IF

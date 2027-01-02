@@ -359,11 +359,14 @@ CONTAINS
 !>          2D: c = -π/A,   ⟨F⟩_BZ = A/(4√(πα)),           S = Σ_q Σ_G' exp(-α k²)/k,
 !>          1D: c = -1/L,   ⟨F⟩_BZ = 0,                     S = -Σ_{q≠0} ln(2|sin(qL/2)|),
 !>
-!>        k = q + G, α = 1/max_m |b_m|² in 3D and α = A/(2π)² in 2D, and optionally the strain
-!>        derivative of S. In 2D the result depends on α at small meshes, so α depends only on the
-!>        area: it does not change with the choice of the lattice vectors and keeps the symmetry of
-!>        the lattice. Under the strain ε, k -> (1 - εᵀ) k, dα/dε_ij = 2 α² b_i b_j (b the longest
-!>        b_m) in 3D and α P_ij in 2D with the projector P onto the plane; with
+!>        k = q + G, α = x/max_m |b_m|² in 3D (x = alpha_times_b2) and α = A/(2π)² in 2D, and
+!>        optionally the strain derivative of S. In 3D, C depends on α only by terms of the
+!>        order exp(-L²/(4α)), L: shortest lattice vector of the supercell of the q mesh,
+!>        at most exp(-π²/x) = 2E-11. In 2D the
+!>        result depends on α at small meshes, so α depends only on the area: it does not change
+!>        with the choice of the lattice vectors and keeps the symmetry of the lattice. Under the
+!>        strain ε, k -> (1 - εᵀ) k, dα/dε_ij = 2 α² b_i b_j/x (b the longest b_m) in 3D and α P_ij
+!>        in 2D with the projector P onto the plane; with
 !>        F = exp(-αk²)/k^p (p = 2 in 3D, 1 in 2D):
 !>
 !>          dS/dε_ij = Σ_q Σ_G' [2 k_i k_j (α + p/(2k²)) F - k² F dα/dε_ij]  (- dα/dε_ij for q = 0, 3D).
@@ -389,6 +392,8 @@ CONTAINS
       REAL(KIND=dp), INTENT(OUT)                         :: coupling, bz_average, alpha, mesh_sum
       LOGICAL, INTENT(OUT)                               :: gamma_on_mesh
       REAL(KIND=dp), INTENT(OUT), OPTIONAL               :: d_alpha(3, 3), d_mesh_sum(3, 3)
+
+      REAL(KIND=dp), PARAMETER                           :: alpha_times_b2 = 0.4_dp
 
       INTEGER                                            :: axes(2), axis, i, iq, j, k, longest, &
                                                             n_max(3), n_q
@@ -438,7 +443,7 @@ CONTAINS
       ELSE
          bmat = twopi*TRANSPOSE(inv_3x3(hmat))
          longest = MAXLOC(SUM(bmat**2, DIM=1), DIM=1)
-         alpha = 1.0_dp/SUM(bmat(:, longest)**2)
+         alpha = alpha_times_b2/SUM(bmat(:, longest)**2)
          coupling = -twopi/ABS(det_3x3(hmat))
          bz_average = 2.0_dp*pi**1.5_dp*ABS(det_3x3(hmat))/(SQRT(alpha)*twopi**3)
          power = 2.0_dp
@@ -450,7 +455,8 @@ CONTAINS
                d_alpha(i, i) = d_alpha(i, i) + alpha
             END DO
          ELSE
-            d_alpha(:, :) = 2.0_dp*alpha**2*SPREAD(bmat(:, longest), 2, 3)*SPREAD(bmat(:, longest), 1, 3)
+            d_alpha(:, :) = 2.0_dp*alpha**2/alpha_times_b2* &
+                            SPREAD(bmat(:, longest), 2, 3)*SPREAD(bmat(:, longest), 1, 3)
          END IF
          d_mesh_sum(:, :) = 0.0_dp
       END IF

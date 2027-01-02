@@ -79,7 +79,7 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL add_separate_core_valence_basis_keyword(section)
+      CALL add_separate_core_valence_basis_keyword(section, default_exponent=10.0_dp)
 
    END SUBROUTINE add_frozen_core_keywords
 
@@ -87,9 +87,11 @@ CONTAINS
 !> \brief Adds the keyword that splits the AO functions of all-electron basis sets into a diffuse
 !>        and a steep part
 !> \param section GW, RI_RS_RPA or HF%RI_RS input section
+!> \param default_exponent separating exponent without this keyword in the input (bohr^-2)
 ! **************************************************************************************************
-   SUBROUTINE add_separate_core_valence_basis_keyword(section)
+   SUBROUTINE add_separate_core_valence_basis_keyword(section, default_exponent)
       TYPE(section_type), POINTER                        :: section
+      REAL(KIND=dp), INTENT(IN)                          :: default_exponent
 
       TYPE(keyword_type), POINTER                        :: keyword
 
@@ -116,11 +118,13 @@ CONTAINS
                           "Hartree-Fock exchange splits the basis sets of all elements, "// &
                           "also of those with pseudopotentials, as soon as one element "// &
                           "is all-electron or this keyword is given. "// &
-                          "No value is best for all basis sets. For ZnO, start with 20 for "// &
+                          "In Hartree-Fock exchange, the value changes the run time, but "// &
+                          "hardly the result; small values such as the default are fast. "// &
+                          "In GW and RPA, no value is best for all basis sets. For ZnO, start with 20 for "// &
                           "small sets such as def2-SVP or cc-pVDZ and with 5 for "// &
                           "quadruple-zeta sets, and check the band gap with a second value.", &
                           usage="SEPARATE_CORE_VALENCE_BASIS 20.0", &
-                          n_var=-1, default_r_vals=[10.0_dp], type_of_var=real_t)
+                          n_var=-1, default_r_vals=[default_exponent], type_of_var=real_t)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 

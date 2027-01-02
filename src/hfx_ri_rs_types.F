@@ -137,8 +137,10 @@ MODULE hfx_ri_rs_types
       ! All-electron basis sets: diffuse and steep parts ϕ_μ = v_μ + h_μ of the AOs (allocated only
       ! with exponents above HF%RI_RS%SEPARATE_CORE_VALENCE_BASIS). The RI-RS grid, ao_on_grid and
       ! the AUTO_RI basis then have the diffuse parts only, valence_aos(i) is the AO μ of the i-th
+      ! diffuse part. basis_set_AO_mean: v_μ + ½ h_μ, for the products h_μ h_ν of two atoms
       TYPE(gto_basis_set_p_type), ALLOCATABLE            :: basis_set_AO_valence(:), &
-                                                            basis_set_AO_steep(:)
+                                                            basis_set_AO_steep(:), &
+                                                            basis_set_AO_mean(:)
       INTEGER, ALLOCATABLE                               :: valence_aos(:), steep_aos(:)
       TYPE(steep_exchange_type)                          :: steep_exchange = steep_exchange_type()
       ! potential W_lc(q) of the compensation Gaussians c of the steep parts at the grid points l of
@@ -214,10 +216,15 @@ CONTAINS
          DO i = 1, SIZE(ri_rs_hfx%basis_set_AO_valence)
             CALL deallocate_gto_basis_set(ri_rs_hfx%basis_set_AO_valence(i)%gto_basis_set)
             CALL deallocate_gto_basis_set(ri_rs_hfx%basis_set_AO_steep(i)%gto_basis_set)
+            CALL deallocate_gto_basis_set(ri_rs_hfx%basis_set_AO_mean(i)%gto_basis_set)
          END DO
       END IF
       IF (ASSOCIATED(ri_rs_hfx%steep_exchange%one_centre_expansions)) THEN
-         DEALLOCATE (ri_rs_hfx%steep_exchange%one_centre_expansions)
+         IF (ASSOCIATED(ri_rs_hfx%steep_exchange%compensation_coulomb%valence_functions_at_grid)) THEN
+            DEALLOCATE (ri_rs_hfx%steep_exchange%compensation_coulomb%valence_functions_at_grid)
+         END IF
+         DEALLOCATE (ri_rs_hfx%steep_exchange%one_centre_expansions, &
+                     ri_rs_hfx%steep_exchange%compensation_coulomb)
       END IF
       CALL release_basis_and_grid(ri_rs_hfx)
       DEALLOCATE (ri_rs_hfx)

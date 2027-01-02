@@ -876,7 +876,7 @@ CONTAINS
       CALL add_eps_filter_keyword(section)
       CALL add_ri_keywords(section)
       CALL add_restart_file_name_keyword(section, "HF_RI_RS")
-      CALL add_separate_core_valence_basis_keyword(section)
+      CALL add_separate_core_valence_basis_keyword(section, default_exponent=3.0_dp)
 
    END SUBROUTINE create_hf_ri_rs_section
 

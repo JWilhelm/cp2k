@@ -97,7 +97,7 @@
 # the one-centre part of the relaxed density with the background; 3e-8 Ha.
 "12_RIRS_RPA_PBE_Li_cation_all_electron_GAPW_stress.inp"                       = [
   {matcher = "M011", tol = 1e-6, ref = -7.130599498145098},
-  {matcher = "M031", tol = 1e-5, ref = -146263.17784}
+  {matcher = "M031", tol = 1e-5, ref = -146261.0568}
 ]
 # 12: wire (PERIODIC X) on an even mesh of 4 k points (q = k - k' on the Γ-centred mesh); 7e-7 Ha/bohr with DX 0.001 and
 # 3e-6 Ha/bohr with DX 0.002.

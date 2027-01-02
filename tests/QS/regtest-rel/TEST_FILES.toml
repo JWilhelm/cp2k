@@ -13,21 +13,21 @@
 "HBr-x2c-forces.inp"    = [{matcher = "DEBUG_force_sum", tol = 1e-5, ref = 0.0}]
 "HBr-x2c-kp-stress.inp" = [
   {matcher = "E_total", tol = 1e-10, ref = -2598.79173255983051},
-  {matcher = "M031", tol = 1e-7, ref = -8621.67001207},
+  {matcher = "M031", tol = 1e-7, ref = -8621.67095388},
   {matcher = "Band_first_eigenvalue", tol = 1e-8, ref = -13264.26671}
 ]
 # crystal of hydrogen fluoride with nearly linearly dependent Gaussians: smallest eigenvalue of the
 # overlap matrix 7e-8, where the smooth transition of the X2C Hamiltonian enters energy and stress
 "HF-x2c-kp-stress.inp"  = [
-  {matcher = "E_total", tol = 1e-10, ref = -93.48098961896551},
-  {matcher = "M031", tol = 1e-7, ref = 85080.6154126}
+  {matcher = "E_total", tol = 1e-10, ref = -93.48098959967743},
+  {matcher = "M031", tol = 1e-7, ref = 85080.9868462}
 ]
 # k-points of X2C: those of the SCF reduced by the point group of the crystal, for the stress tensor
 # without the reduction; own mesh for a coarse mesh (HBr-x2c-kp-stress) or a shifted mesh without -k
 # for every k
 "HBr-x2c-kp-sym.inp"    = [
   {matcher = "E_total", tol = 1e-10, ref = -2599.02363570835041},
-  {matcher = "M031", tol = 1e-7, ref = -23754.1130091}
+  {matcher = "M031", tol = 1e-7, ref = -23754.1097786}
 ]
 "HBr-x2c-kp-shift.inp"  = [{matcher = "E_total", tol = 1e-10, ref = -2599.007979802644059}]
 # DFT%SOC with RELATIVISTIC%METHOD X2C: spin-orbit matrices of the X2C Hamiltonian,

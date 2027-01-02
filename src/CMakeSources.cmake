@@ -488,6 +488,7 @@ list(
   nnp_gpu.F
   nnp_model.F
   nnp_neighbor_interface.F
+  nuclear_potential_hermite.F
   local_gemm_api.F
   offload/offload_api.F
   optbas_fenv_manipulation.F

@@ -173,6 +173,7 @@ CONTAINS
          bs_env%steep_exchange%ri_rs => bs_env%ri_rs_kp%ri_rs
          bs_env%steep_exchange%para_env => bs_env%para_env
          bs_env%steep_exchange%basis_set_AO_steep => bs_env%basis_set_AO_steep
+         bs_env%steep_exchange%basis_set_AO_mean => bs_env%basis_set_AO_mean
          bs_env%steep_exchange%valence_aos => bs_env%valence_aos
          bs_env%steep_exchange%steep_aos => bs_env%steep_aos
          bs_env%steep_exchange%i_ao_start_from_atom => bs_env%i_ao_start_from_atom
@@ -182,6 +183,7 @@ CONTAINS
          bs_env%steep_exchange%xkp => bs_env%kpoints_DOS%xkp
          bs_env%steep_exchange%mesh(:) = bs_env%kpoints_scf_desymm%nkp_grid
          bs_env%steep_exchange%nkp = bs_env%kpoints_DOS%nkp
+         bs_env%steep_exchange%n_density_kpoints = bs_env%kpoints_scf_desymm%nkp
          bs_env%steep_exchange%n_ao = bs_env%n_ao
          bs_env%steep_exchange%n_ao_images = bs_env%nimages_3c
          bs_env%steep_exchange%n_spin = bs_env%n_spin
@@ -1611,8 +1613,8 @@ CONTAINS
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'exchange_of_steep_functions_for_forces'
 
-      COMPLEX(KIND=dp), ALLOCATABLE :: potential_adjoint(:, :, :), &
-         potential_of_compensation(:, :, :), xi_own(:, :, :, :)
+      COMPLEX(KIND=dp), ALLOCATABLE :: block_buffer(:), column_buffer(:), &
+         potential_adjoint(:, :, :), potential_of_compensation(:, :, :), xi_own(:, :, :, :)
       INTEGER                                            :: first_own_point, handle, i_kp, ispin, nkp
       INTEGER, ALLOCATABLE                               :: owner_of_k(:)
       REAL(KIND=dp), ALLOCATABLE                         :: sigma_x_bands(:, :, :)
@@ -1648,7 +1650,8 @@ CONTAINS
                    bs_env%n_spin))
       DO ispin = 1, bs_env%n_spin
          CALL exchange_grid_blocks_and_columns(env, owner_of_k, xi(:, :, :, ispin), xi_own(:, :, :, ispin), &
-                                               to_blocks=.FALSE.)
+                                               to_blocks=.FALSE., &
+                                               column_buffer=column_buffer, block_buffer=block_buffer)
       END DO
       DEALLOCATE (xi_own)
       ALLOCATE (chi_z_adjoint(bs_env%ri_rs%n_grid_points, bs_env%n_RI, SIZE(bs_env%ri_rs_kp%Z_lP_q, 3)), &

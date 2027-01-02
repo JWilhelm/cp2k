@@ -966,9 +966,12 @@ CONTAINS
                   DO ipgf = 1, npgfa(iset)
                   DO ishell = 1, nshella(iset)
                      la = lshella(ishell, iset)
+                     ! the radius depends on l and the exponents only, not on the contraction
+                     IF (ANY(lshella(1:ishell - 1, iset) == la)) CYCLE
                      DO jset = 1, nsetb
                      DO jpgf = 1, npgfb(jset)
                      DO jshell = 1, nshellb(jset)
+                        IF (ANY(lshellb(1:jshell - 1, jset) == lshellb(jshell, jset))) CYCLE
                         zetp = zeta(ipgf, iset) + zetb(jpgf, jset)
                         lb = lshellb(jshell, jset) + la
                         lgrid_level = gaussian_gridlevel(pw_env%gridlevel_info, zetp)

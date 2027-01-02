@@ -124,11 +124,12 @@ CONTAINS
       INTEGER, DIMENSION(2)                              :: bo
       INTEGER, DIMENSION(:), POINTER                     :: lmax, lmin, npgf, o2nindex
       LOGICAL, ALLOCATABLE, DIMENSION(:, :)              :: done_vgg
-      REAL(dp)                                           :: c1, c2, cpc_h, cpc_s, rfun, rho_h, &
-                                                            rho_s, root_zet12, zet12
+      REAL(dp)                                           :: c1, c2, rfun, rho_h, rho_s, root_zet12, &
+                                                            zet12
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: erf_zet12, g1, g2, gg0, int1, int2
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: dgg, gg, gg_lm1, sfun_h, sfun_s
-      REAL(dp), ALLOCATABLE, DIMENSION(:, :, :)          :: g_rad, vgg
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :, :)          :: coeff_l, g_rad, vgg
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :, :, :)       :: coeff_dl
       REAL(dp), DIMENSION(:, :), POINTER                 :: coeff_h, coeff_s, zet
       REAL(dp), DIMENSION(:, :, :), POINTER              :: my_CG
       REAL(dp), DIMENSION(:, :, :, :), POINTER           :: my_CG_dxyz
@@ -171,6 +172,7 @@ CONTAINS
       ALLOCATE (erf_zet12(nr), vgg(nr, 0:2*maxl, 0:indso(1, max_iso_not0)))
       ALLOCATE (done_vgg(0:2*maxl, 0:indso(1, max_iso_not0)))
       ALLOCATE (int1(nr), int2(nr))
+      ALLOCATE (coeff_l(2, 0:2*maxl, max_iso_not0), coeff_dl(2, 3, 0:2*maxl, max_iso_not0))
       ALLOCATE (cg_list(2, nsoset(maxl)**2, max_s_harm), cg_n_list(max_s_harm), &
                 dacg_list(2, nsoset(maxl)**2, max_s_harm), dacg_n_list(max_s_harm))
       ALLOCATE (g_rad(nr, max_npgf, nset))
@@ -304,49 +306,43 @@ CONTAINS
                         coeff_h => rho_atom_set(iatom)%cpc_h(i)%r_coef
                         coeff_s => rho_atom_set(iatom)%cpc_s(i)%r_coef
 
+                        ! coefficients of r^l exp(-(α+β)r²) Y_iso, summed over all (iso1, iso2) with l1 + l2 = l
+                        coeff_l(:, :, :) = 0.0_dp
                         DO iso = 1, max_iso_not0_local
-                           l_iso = indso(1, iso)
                            DO icg = 1, cg_n_list(iso)
                               iso1 = cg_list(1, icg, iso)
                               iso2 = cg_list(2, icg, iso)
-
                               l = indso(1, iso1) + indso(1, iso2)
                               CPASSERT(l <= lmax_expansion)
                               iso1_coeff = iso1_first + iso1 - i1
                               iso2_coeff = iso2_first + iso2 - i2
-                              cpc_h = coeff_h(iso1_coeff, iso2_coeff)*my_CG(iso1, iso2, iso)
-                              cpc_s = coeff_s(iso1_coeff, iso2_coeff)*my_CG(iso1, iso2, iso)
-
-                              rho_atom_set(iatom)%rho_rad_h(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%rho_rad_h(i)%r_coef(1:nr, iso) + &
-                                 gg(1:nr, l)*cpc_h
-
-                              rho_atom_set(iatom)%rho_rad_s(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%rho_rad_s(i)%r_coef(1:nr, iso) + &
-                                 gg(1:nr, l)*cpc_s
-
-                              rho_atom_set(iatom)%drho_rad_h(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%drho_rad_h(i)%r_coef(1:nr, iso) + &
-                                 dgg(1:nr, l)*cpc_h
-
-                              rho_atom_set(iatom)%drho_rad_s(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%drho_rad_s(i)%r_coef(1:nr, iso) + &
-                                 dgg(1:nr, l)*cpc_s
-
-                              rho_atom_set(iatom)%vrho_rad_h(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%vrho_rad_h(i)%r_coef(1:nr, iso) + &
-                                 vgg(1:nr, l, l_iso)*cpc_h
-
-                              rho_atom_set(iatom)%vrho_rad_s(i)%r_coef(1:nr, iso) = &
-                                 rho_atom_set(iatom)%vrho_rad_s(i)%r_coef(1:nr, iso) + &
-                                 vgg(1:nr, l, l_iso)*cpc_s
-
+                              coeff_l(1, l, iso) = coeff_l(1, l, iso) + &
+                                                   coeff_h(iso1_coeff, iso2_coeff)*my_CG(iso1, iso2, iso)
+                              coeff_l(2, l, iso) = coeff_l(2, l, iso) + &
+                                                   coeff_s(iso1_coeff, iso2_coeff)*my_CG(iso1, iso2, iso)
                            END DO ! icg
-
                         END DO ! iso
+                        ASSOCIATE (rho_atom => rho_atom_set(iatom))
+                           DO iso = 1, max_iso_not0_local
+                              l_iso = indso(1, iso)
+                              DO l = lmin12, lmax12
+                                 IF (ALL(coeff_l(1:2, l, iso) == 0.0_dp)) CYCLE
+                                 CALL add_scaled(gg(:, l), coeff_l(1:2, l, iso), &
+                                                 rho_atom%rho_rad_h(i)%r_coef(:, iso), &
+                                                 rho_atom%rho_rad_s(i)%r_coef(:, iso))
+                                 CALL add_scaled(dgg(:, l), coeff_l(1:2, l, iso), &
+                                                 rho_atom%drho_rad_h(i)%r_coef(:, iso), &
+                                                 rho_atom%drho_rad_s(i)%r_coef(:, iso))
+                                 CALL add_scaled(vgg(:, l, l_iso), coeff_l(1:2, l, iso), &
+                                                 rho_atom%vrho_rad_h(i)%r_coef(:, iso), &
+                                                 rho_atom%vrho_rad_s(i)%r_coef(:, iso))
+                              END DO
+                           END DO ! iso
+                        END ASSOCIATE
 
+                        ! the same for the derivatives of Y_iso1 Y_iso2
+                        coeff_dl(:, :, :, :) = 0.0_dp
                         DO iso = 1, max_iso_not0 !damax_iso_not0_local
-                           l_iso = indso(1, iso)
                            DO icg = 1, dacg_n_list(iso)
                               iso1 = dacg_list(1, icg, iso)
                               iso2 = dacg_list(2, icg, iso)
@@ -354,21 +350,20 @@ CONTAINS
                               CPASSERT(l <= lmax_expansion)
                               iso1_coeff = iso1_first + iso1 - i1
                               iso2_coeff = iso2_first + iso2 - i2
-                              cpc_h = coeff_h(iso1_coeff, iso2_coeff)
-                              cpc_s = coeff_s(iso1_coeff, iso2_coeff)
-                              DO j = 1, 3
-                                 rho_atom_set(iatom)%rho_rad_h_d(j, i)%r_coef(1:nr, iso) = &
-                                    rho_atom_set(iatom)%rho_rad_h_d(j, i)%r_coef(1:nr, iso) + &
-                                    gg_lm1(1:nr, l)*cpc_h*my_CG_dxyz(j, iso1, iso2, iso)
-
-                                 rho_atom_set(iatom)%rho_rad_s_d(j, i)%r_coef(1:nr, iso) = &
-                                    rho_atom_set(iatom)%rho_rad_s_d(j, i)%r_coef(1:nr, iso) + &
-                                    gg_lm1(1:nr, l)*cpc_s*my_CG_dxyz(j, iso1, iso2, iso)
-                              END DO
+                              coeff_dl(1, :, l, iso) = coeff_dl(1, :, l, iso) + &
+                                                       coeff_h(iso1_coeff, iso2_coeff)*my_CG_dxyz(:, iso1, iso2, iso)
+                              coeff_dl(2, :, l, iso) = coeff_dl(2, :, l, iso) + &
+                                                       coeff_s(iso1_coeff, iso2_coeff)*my_CG_dxyz(:, iso1, iso2, iso)
                            END DO ! icg
-
+                           DO l = lmin12, lmax12
+                              DO j = 1, 3
+                                 IF (ALL(coeff_dl(1:2, j, l, iso) == 0.0_dp)) CYCLE
+                                 CALL add_scaled(gg_lm1(:, l), coeff_dl(1:2, j, l, iso), &
+                                                 rho_atom_set(iatom)%rho_rad_h_d(j, i)%r_coef(:, iso), &
+                                                 rho_atom_set(iatom)%rho_rad_s_d(j, i)%r_coef(:, iso))
+                              END DO
+                           END DO
                         END DO ! iso
-
                      END DO ! i
                   END DO ! iat
 
@@ -421,13 +416,35 @@ CONTAINS
 
       END DO ! iat
 
-      DEALLOCATE (g1, g2, gg0, gg, gg_lm1, dgg, vgg, done_vgg, erf_zet12, int1, int2, g_rad)
+      DEALLOCATE (g1, g2, gg0, gg, gg_lm1, dgg, vgg, done_vgg, erf_zet12, int1, int2, g_rad, coeff_l, &
+                  coeff_dl)
       DEALLOCATE (cg_list, cg_n_list, dacg_list, dacg_n_list)
       DEALLOCATE (o2nindex)
 
       CALL timestop(handle)
 
    END SUBROUTINE calculate_rho_atom
+
+! **************************************************************************************************
+!> \brief y_h = y_h + a_h x and y_s = y_s + a_s x on the radial grid.
+!> \param x radial function
+!> \param factors a_h and a_s
+!> \param y_h function of the hard density
+!> \param y_s function of the soft density
+! **************************************************************************************************
+   PURE SUBROUTINE add_scaled(x, factors, y_h, y_s)
+      REAL(dp), CONTIGUOUS, INTENT(IN)                   :: x(:)
+      REAL(dp), INTENT(IN)                               :: factors(2)
+      REAL(dp), CONTIGUOUS, INTENT(INOUT)                :: y_h(:), y_s(:)
+
+      INTEGER                                            :: ir
+
+      DO ir = 1, SIZE(x)
+         y_h(ir) = y_h(ir) + factors(1)*x(ir)
+         y_s(ir) = y_s(ir) + factors(2)*x(ir)
+      END DO
+
+   END SUBROUTINE add_scaled
 
 ! **************************************************************************************************
 !> \brief Replicate the radial hard/soft density data needed to evaluate one-center tails on

@@ -182,14 +182,12 @@ CONTAINS
 
       CALL split_ao_functions_into_diffuse_and_steep_parts( &
          basis_set_AO, particle_set, separating_exponent, unit_nr, &
-         steep%basis_set_AO_valence, steep%basis_set_AO_steep, steep%valence_aos, steep%steep_aos)
-      ALLOCATE (steep%basis_set_S(SIZE(basis_set_AO)), steep%basis_set_AO_mean(SIZE(basis_set_AO)))
+         steep%basis_set_AO_valence, steep%basis_set_AO_steep, steep%valence_aos, steep%steep_aos, &
+         steep%basis_set_AO_mean)
+      ALLOCATE (steep%basis_set_S(SIZE(basis_set_AO)))
       DO ikind = 1, SIZE(basis_set_AO)
          CALL init_interaction_radii_orb_basis(steep%basis_set_AO_valence(ikind)%gto_basis_set, &
                                                eps_filter)
-         CALL create_mean_of_full_and_diffuse_parts(basis_set_AO(ikind)%gto_basis_set, &
-                                                    steep%basis_set_AO_steep(ikind)%gto_basis_set, &
-                                                    steep%basis_set_AO_mean(ikind)%gto_basis_set)
          CALL init_interaction_radii_orb_basis(steep%basis_set_AO_mean(ikind)%gto_basis_set, &
                                                eps_filter)
          NULLIFY (steep%basis_set_S(ikind)%gto_basis_set)
@@ -212,40 +210,6 @@ CONTAINS
    END SUBROUTINE split_ao_basis_and_create_auxiliary_functions
 
 ! **************************************************************************************************
-!> \brief Basis set of the m_μ = ½ (ϕ_μ + v_μ) = ϕ_μ - ½ h_μ of one element
-!> \param basis_AO atomic orbitals ϕ_μ
-!> \param basis_steep steep parts h_μ with all primitives of their sets, not associated without
-!>        steep primitives
-!> \param basis_mean the m_μ
-! **************************************************************************************************
-   SUBROUTINE create_mean_of_full_and_diffuse_parts(basis_AO, basis_steep, basis_mean)
-      TYPE(gto_basis_set_type), INTENT(IN)               :: basis_AO
-      TYPE(gto_basis_set_type), POINTER                  :: basis_steep, basis_mean
-
-      INTEGER                                            :: iset, iset_steep, n_pgf
-
-      NULLIFY (basis_mean)
-      CALL copy_gto_basis_set(basis_AO, basis_mean)
-      IF (.NOT. ASSOCIATED(basis_steep)) RETURN
-      ! the sets of basis_steep are sets of basis_AO in the same order
-      iset_steep = 1
-      DO iset = 1, basis_AO%nset
-         IF (iset_steep > basis_steep%nset) EXIT
-         n_pgf = basis_AO%npgf(iset)
-         IF (basis_steep%npgf(iset_steep) /= n_pgf .OR. &
-             basis_steep%lmin(iset_steep) /= basis_AO%lmin(iset) .OR. &
-             basis_steep%lmax(iset_steep) /= basis_AO%lmax(iset)) CYCLE
-         IF (ANY(basis_steep%zet(1:n_pgf, iset_steep) /= basis_AO%zet(1:n_pgf, iset))) CYCLE
-         basis_mean%gcc(:, :, iset) = basis_mean%gcc(:, :, iset) - 0.5_dp*basis_steep%gcc(:, :, &
-                                                                                          iset_steep)
-         iset_steep = iset_steep + 1
-      END DO
-      CPASSERT(iset_steep == basis_steep%nset + 1)
-      CALL init_cphi_and_sphi(basis_mean, lccon=.TRUE.)
-
-   END SUBROUTINE create_mean_of_full_and_diffuse_parts
-
-! **************************************************************************************************
 !> \brief Steep auxiliary functions S of one element with l up to l_h + l_ϕ (l_h: largest l of a
 !>        steep primitive, l_ϕ: largest l of an atomic orbital). The normalised Gaussians g_i of
 !>        one l have exponents from smallest_exponent_factor times the separating exponent in
@@ -262,7 +226,7 @@ CONTAINS
 !>        two Fourier transforms).
 !> \param basis_AO atomic orbitals of the element
 !> \param basis_steep their steep parts
-!> \param separating_exponent largest exponent (bohr⁻²) of a diffuse primitive for each l
+!> \param separating_exponent value of SEPARATE_CORE_VALENCE_BASIS (bohr⁻²) for each l
 !> \param basis_S the functions S, one set for each l
 ! **************************************************************************************************
    SUBROUTINE create_steep_auxiliary_functions(basis_AO, basis_steep, separating_exponent, basis_S)

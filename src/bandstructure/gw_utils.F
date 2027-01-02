@@ -181,10 +181,11 @@ MODULE gw_utils
                                               distribution_3d_type,&
                                               neighbor_list_3c_type
    USE ri_rs_api,                       ONLY: &
-        build_3c_integral_block, eps_factor_for_large_Z_lP, eps_pseudo_inverse, full_k_mesh_of_scf, &
-        local_complex_power, min_screening_exponent, read_ri_rs_input, read_separating_exponents, &
-        ri_2c_matrix_gamma, ri_rs_set_basis_and_parallel_environment, set_ri_rs_gamma_defaults, &
-        set_ri_rs_kp_defaults, split_ao_functions_into_diffuse_and_steep_parts
+        build_3c_integral_block, eps_factor_for_large_Z_lP, eps_pseudo_inverse, &
+        full_k_mesh_of_scf, local_complex_power, min_screening_exponent, read_ri_rs_input, &
+        read_separating_exponents, ri_2c_matrix_gamma, ri_rs_set_basis_and_parallel_environment, &
+        set_ri_rs_gamma_defaults, set_ri_rs_kp_defaults, &
+        split_ao_functions_into_diffuse_and_steep_parts
    USE rpa_gw,                          ONLY: continuation_pade
    USE rpa_gw_im_time_util,             ONLY: build_ao_propagator
    USE scf_control_types,               ONLY: scf_control_type
@@ -1029,7 +1030,7 @@ CONTAINS
          CALL split_ao_functions_into_diffuse_and_steep_parts( &
             bs_env%basis_set_AO, particle_set, bs_env%core_valence_exponent_threshold, &
             bs_env%unit_nr, bs_env%basis_set_AO_valence, bs_env%basis_set_AO_steep, &
-            bs_env%valence_aos, bs_env%steep_aos)
+            bs_env%valence_aos, bs_env%steep_aos, bs_env%basis_set_AO_mean)
          ri_rs_basis_set_AO => bs_env%basis_set_AO_valence
       ELSE
          ri_rs_basis_set_AO => bs_env%basis_set_AO
@@ -2738,6 +2739,8 @@ CONTAINS
          ! all-electron GW: diffuse and steep parts of the AO functions
          IF (ALLOCATED(bs_env%basis_set_AO_valence)) THEN
             CALL init_interaction_radii_orb_basis(bs_env%basis_set_AO_valence(ibasis)%gto_basis_set, &
+                                                  bs_env%eps_filter)
+            CALL init_interaction_radii_orb_basis(bs_env%basis_set_AO_mean(ibasis)%gto_basis_set, &
                                                   bs_env%eps_filter)
             IF (ASSOCIATED(bs_env%basis_set_AO_steep(ibasis)%gto_basis_set)) THEN
                CALL init_interaction_radii_orb_basis(bs_env%basis_set_AO_steep(ibasis)%gto_basis_set, &

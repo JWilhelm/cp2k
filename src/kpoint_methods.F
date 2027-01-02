@@ -15,6 +15,7 @@
 MODULE kpoint_methods
    USE atomic_kind_types,               ONLY: get_atomic_kind
    USE cell_types,                      ONLY: cell_type,&
+                                              pbc,&
                                               pbc_stable,&
                                               real_to_scaled
    USE cp_blacs_env,                    ONLY: cp_blacs_env_create,&
@@ -620,12 +621,16 @@ CONTAINS
 !> \param kpoint       The kpoint environment
 !> \param particle_set Particle types and coordinates
 !> \param cell         Computational cell information
+!> \param stable_images periodic images of the atoms in the neighbor lists: from pbc_stable (default,
+!>                     SCF with k-point symmetry) or from pbc (SCF without k-point symmetry). They
+!>                     differ for atoms at half a lattice vector
 ! **************************************************************************************************
-   SUBROUTINE kpoint_initialize(kpoint, particle_set, cell)
+   SUBROUTINE kpoint_initialize(kpoint, particle_set, cell, stable_images)
 
       TYPE(kpoint_type), POINTER                         :: kpoint
       TYPE(particle_type), DIMENSION(:), POINTER         :: particle_set
       TYPE(cell_type), POINTER                           :: cell
+      LOGICAL, INTENT(IN), OPTIONAL                      :: stable_images
 
       CHARACTER(LEN=*), PARAMETER                        :: routineN = 'kpoint_initialize'
 
@@ -634,7 +639,7 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:)                 :: atype, kp_link_order, kp_link_start
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: agauge
       INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: frot_cache, krot_cache
-      LOGICAL                                            :: spez
+      LOGICAL                                            :: my_stable_images, spez
       REAL(KIND=dp)                                      :: eps_kpoint, wsum
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :)        :: coord, scoord
       REAL(KIND=dp), ALLOCATABLE, DIMENSION(:, :, :)     :: srot_cache
@@ -646,6 +651,8 @@ CONTAINS
       CALL timeset(routineN, handle)
 
       CPASSERT(ASSOCIATED(kpoint))
+      my_stable_images = .TRUE.
+      IF (PRESENT(stable_images)) my_stable_images = stable_images
 
       SELECT CASE (kpoint%kp_scheme)
       CASE ("NONE")
@@ -692,7 +699,11 @@ CONTAINS
          agauge = 0
          IF (kpoint%symmetry) THEN
             DO i = 1, natom
-               r_pbc(1:3) = pbc_stable(particle_set(i)%r(1:3), cell)
+               IF (my_stable_images) THEN
+                  r_pbc(1:3) = pbc_stable(particle_set(i)%r(1:3), cell)
+               ELSE
+                  r_pbc(1:3) = pbc(particle_set(i)%r(1:3), cell)
+               END IF
                CALL real_to_scaled(scoord_pbc, r_pbc, cell)
                agauge(1:3, i) = NINT(scoord_pbc(1:3) - scoord(1:3, i))
             END DO
@@ -805,7 +816,11 @@ CONTAINS
             kpoint%atype = atype
             ALLOCATE (agauge(3, natom))
             DO i = 1, natom
-               r_pbc(1:3) = pbc_stable(particle_set(i)%r(1:3), cell)
+               IF (my_stable_images) THEN
+                  r_pbc(1:3) = pbc_stable(particle_set(i)%r(1:3), cell)
+               ELSE
+                  r_pbc(1:3) = pbc(particle_set(i)%r(1:3), cell)
+               END IF
                CALL real_to_scaled(scoord_pbc, r_pbc, cell)
                agauge(1:3, i) = NINT(scoord_pbc(1:3) - scoord(1:3, i))
             END DO

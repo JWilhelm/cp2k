@@ -656,10 +656,9 @@ CONTAINS
       !Following the logic of sum_up_and_integrate to recover the pure DFT exchange contribution
       DO img = 1, dft_control%nimages
          DO ispin = 1, dft_control%nspins
+            CALL dbcsr_copy(matrix_ks_aux_fit_dft(ispin, img)%matrix, matrix_ks_aux_fit_hfx(ispin, img)%matrix)
             CALL dbcsr_add(matrix_ks_aux_fit_dft(ispin, img)%matrix, matrix_ks_aux_fit(ispin, img)%matrix, &
-                           0.0_dp, -1.0_dp)
-            CALL dbcsr_add(matrix_ks_aux_fit_dft(ispin, img)%matrix, matrix_ks_aux_fit_hfx(ispin, img)%matrix, &
-                           1.0_dp, 1.0_dp)
+                           1.0_dp, -1.0_dp)
          END DO
       END DO
 
