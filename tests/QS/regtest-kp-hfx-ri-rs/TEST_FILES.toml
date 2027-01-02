@@ -114,3 +114,4 @@
   {matcher = "M031", tol = 1e-4, ref = 1.86165582742e-05}
 ]
 "23_RIRS_HF_N2_steep_core_functions.inp"              = [{matcher = "M011", tol = 1e-6, ref = -104.454468692}]
+"24_RIRS_HF_H2_cubic_cell_1x1x1.inp"                  = [{matcher = "DEBUG_stress_sum", tol = 2.0E-5, ref = 0.0}]
